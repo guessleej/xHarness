@@ -27,7 +27,7 @@
 | 通知頻道與GitHub權杖 | Telegram bot權杖、LINE、Teams網址、GitHub權杖 | 機密 | `channels.json`、常駐代理設定 | AES-256-GCM加密落地；API永不回傳 | 頻道移除為止 | 管理頁移除 |
 | 加密主金鑰 | 上兩列的AES-256金鑰 | 機密 | `/run/secrets/xharness_channels_key`、`XHARNESS_CHANNELS_KEY_FILE`，否則`channels.key`（0600） | 檔案掛載優先；不進設定檔、不進環境變數 | 與部署同壽命 | 換金鑰前先由管理頁重新輸入各金鑰 |
 | 設定檔中的模型金鑰 | `api_key_env`指名的金鑰 | 機密 | `<VAR>_FILE`或`/run/secrets/<var>`，環境變數只當後備 | 機密防護檢查頁標出放在環境變數或網址裡的金鑰 | 依部署單位輪替 | 輪替 |
-| 代理記憶 | 代理寫下的事實與偏好 | 內部（可能含個資） | `memory/*.md` | 寫入與刪除走審批並記稽核 | `expire_days`（預設0） | `xharness memory`或直接刪檔 |
+| 代理記憶 | 代理寫下的事實與偏好 | 內部（可能含個資） | 開帳號後`memory/u/<帳號>/*.md`，每人一份；單機安裝`memory/*.md` | 寫入與刪除走審批並記稽核；他人與管理者都讀不到 | `expire_days`（預設0） | `xharness memory`或直接刪檔 |
 | 存取稽核 | 登入、拒絕、鎖定、管理動作 | 內部 | `access-audit.jsonl`（append-only） | 只記動作與結果，不記密碼、權杖、金鑰；寫入前過遮罩 | 至少6個月，由部署單位依機關規定歸檔 | 歸檔後刪除 |
 | A2A權杖 | 其他代理平台呼叫用 | 機密 | `a2a-token`（0600）或`[a2a] token_file` | 只綁本機回環；比對用constant-time | 與部署同壽命 | 刪檔後重啟即換新 |
 

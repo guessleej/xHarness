@@ -17,7 +17,7 @@ from .evals import format_report, load_cases, run_suite, write_results
 from .fleet import format_table, load_nodes, poll_all, poll_usage_all
 from .usage import format_history, history
 from .consolidate import apply_plan, apply_verdicts, build_plan, verify_plan
-from .memory import MemoryStore, default_memory_dir
+from .memory import MemoryStore, memory_dir
 from .identity import UserStore
 from .report import collect as collect_report, format_report as format_usage_report
 from .providers import PRESETS, probe_provider
@@ -62,6 +62,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--token", help="web: bearer token for the API (or XHARNESS_WEB_TOKEN / XHARNESS_WEB_TOKEN_FILE)")
     parser.add_argument("--no-open", action="store_true", dest="no_open", help="web: do not open a browser")
     parser.add_argument("--apply", action="store_true", help="memory consolidate: execute the plan (default: dry run)")
+    parser.add_argument("--user", dest="memory_user", help="memory: work on this account's store (with [auth] on, every account has its own; default: the machine-wide store used without [auth])")
     parser.add_argument("--llm", action="store_true", dest="use_llm", help="memory consolidate: also ask the model for proposals")
     parser.add_argument("--since", default="7d", help="usage: window such as 24h, 7d, 30d (default 7d)")
     parser.add_argument("--bucket", choices=["hour", "day"], help="usage: bucket size (default by window)")
@@ -152,8 +153,16 @@ def _run_providers(args: argparse.Namespace, config: Any) -> int:
 
 
 def _run_memory(args: argparse.Namespace, config: Any) -> int:
+    user = getattr(args, "memory_user", None)
+    try:
+        directory = memory_dir(config.memory, user)
+    except ValueError as error:
+        print(f"xharness: {error}", file=sys.stderr)
+        return 2
+    owner = f"account {user}" if user else "machine-wide, used without [auth]"
+    print(f"memory store: {directory} ({owner})", file=sys.stderr)
     store = MemoryStore(
-        str(config.memory.get("dir") or default_memory_dir()),
+        directory,
         stale_days=int(config.memory.get("stale_days", 90)),
         expire_days=int(config.memory.get("expire_days", 0)),
     )
@@ -268,7 +277,7 @@ def _run_memory(args: argparse.Namespace, config: Any) -> int:
         if not records:
             print("no audit records")
         return 0
-    print("usage: xharness memory [list | topics | show <name> | search <words> | audit | consolidate <topic|all> | stale | verify <name|topic|all> | expire] [--apply] [--llm]", file=sys.stderr)
+    print("usage: xharness memory [list | topics | show <name> | search <words> | audit | consolidate <topic|all> | stale | verify <name|topic|all> | expire] [--user <account>] [--apply] [--llm]", file=sys.stderr)
     return 2
 
 

@@ -1,6 +1,6 @@
 # xHarness威脅模型（STRIDE）
 
-> 版本：v1.1　日期：115年12月6日　依據：[SECURITY_PLAN.md](SECURITY_PLAN.md) v1.0第4節邊界清單
+> 版本：v1.2　日期：115年12月6日　依據：[SECURITY_PLAN.md](SECURITY_PLAN.md) v1.0第4節邊界清單
 > 每條跨邊界的資料流至少分析一次STRIDE，每個威脅對應控制措施與ASVS 5.0條號（AI類用AI-1～AI-5）。沒有控制措施的列進第9節缺口清單。
 > 功能層級的逐項威脅（子代理、討論、記憶、常駐代理等）與接受的殘餘風險在[ssdlc.zh.md](ssdlc.zh.md)第一節，本文件不重抄，只在相關邊界引用。
 > 「證據」欄指向會在CI失敗的測試，測試改壞了控制措施就擋得住。
@@ -36,7 +36,7 @@ S假冒（Spoofing）／T竄改（Tampering）／R否認（Repudiation）／I資
 | 跨帳號列出或刪除檔案 | I／T | 刪除`../teacher1/uploads/grades.txt` | 檔名白名單、比對實際路徑、只在呼叫者自己的目錄動作 | V8.2、V5.3 | `test_another_persons_files_cannot_be_listed_or_deleted` |
 | 請求帶別人的帳號名稱或角色 | E | body帶`"user":"admin1"`、`"role":"admin"` | 身分與角色只來自權杖對應的帳號檔與設定檔，從不讀請求 | V8.3 | `test_an_ordinary_account_cannot_reach_administrator_surfaces` |
 | 一般帳號打管理端點 | E | 學生直接呼叫`/api/users`新增管理者、`/api/model-providers`打開雲端模型、`/api/notify`對全校頻道推播 | 每個管理端點逐一檢查`admin`；`/api/notify`限管理者或節點權杖 | V8.3 | 同上 |
-| 共用記憶跨帳號流通 | I／T | 開帳號後代理記憶仍是全機一份：甲的代理寫下的記憶會出現在乙的提示裡，網頁「記憶」也看得到 | 寫入與刪除走審批並記稽核；只注入大小有上限的索引 | V8.2 | **缺口**，見第9節第1項 |
+| 跨帳號讀取或注入代理記憶 | I／T | 甲的代理寫下的記憶出現在乙的提示裡、乙用`memory_read`／`memory_search`讀到、網頁「記憶」列出全機索引；帳號取名`..`爬出自己的目錄 | 開帳號後每人一份記憶目錄`memory/u/<帳號>`，由伺服端以權杖身分組出，帳號名稱走白名單並拒絕`.`與`..`；`/api/memory`只列呼叫者自己的，管理者也一樣（記憶是使用者對代理說的話，管理權限不等於可以讀）；沒開帳號的單機安裝維持全機一份`memory/` | V8.2、V5.3 | `test_another_persons_agent_memory_cannot_be_read_or_reach_their_prompt`、`test_a_crafted_account_name_cannot_climb_out_of_its_memory_directory` |
 | 否認自己做過的動作 | R | 「我沒有刪那個檔」 | 存取稽核記帳號、動作、結果、時間；對話與工具呼叫寫進該帳號的session | V16.2 | `tests/test_identity.py::test_audit_records_outcomes_without_secrets` |
 
 ## 3. B3網頁介面 ↔ 身分驗證（認證回跳）
@@ -112,7 +112,7 @@ xHarness不使用OAuth／OIDC，沒有授權碼回跳、redirect_uri或state可�
 
 | # | 威脅 | 目前狀態 | 計畫 | 期限 |
 |---|---|---|---|---|
-| 1 | 開帳號後代理記憶是全機共用一份（第2節） | 缺口：甲寫的記憶會注入乙的提示，`/api/memory`對所有已登入帳號列出全機索引 | 開帳號時記憶目錄改為每人一份（`memory/users/<帳號>`），共用的機關知識另設唯讀層由管理者維護；`/api/memory`只列呼叫者自己的；補跨帳號測試 | 116年1月31日（2.1.x） |
+| 1 | 開帳號後代理記憶是全機共用一份（第2節） | 已修正（115年12月6日）：記憶改為每人一份`memory/u/<帳號>`，`/api/memory`只列呼叫者自己的，跨帳號測試已補。升級前寫在全機`memory/`的舊記憶不會自動分給任何人（無從判斷是誰教的），由管理者用`xharness memory list`檢視後把該歸屬的檔案搬進`memory/u/<帳號>/`，見`docs/deployment-school.zh.md`「代理記憶」 | 尚待決定：機關共用知識是否另設由管理者維護的唯讀層 | 已結案；唯讀層視需求另排 |
 | 2 | 管理者讀取他人對話沒有逐筆稽核（第7節） | 部分缺口：管理動作有稽核，讀取沒有 | 管理者開啟非本人的對話、匯出他人紀錄時寫存取稽核 | 116年3月31日 |
 | 3 | 客戶的弱點掃描器維持不住登入（AppScan、ZAP驗證掃描） | 已補（115年12月6日）：登入另發`HttpOnly; SameSite=Strict`的登入cookie（https時加`Secure`），標頭優先、沒有標頭才認cookie；只靠cookie的寫入請求必須帶本站`Origin`；登出刪cookie；第1節已加CSRF列與測試。剩餘：網頁仍把權杖另存一份在localStorage供標頭使用，XSS讀得到（ASVS 7.4） | 網頁改為只靠cookie、不再把權杖存進localStorage；反向代理改寫`Host`的部署要先確認`Origin`比對 | 116年3月31日 |
 | 4 | 網頁CSP允許`'unsafe-inline'` | 已知限制：介面是單一檔案內嵌腳本與樣式 | 改為nonce或拆出靜態檔；在此之前以`connect-src 'self'`、`frame-ancestors 'none'`、`base-uri 'none'`限縮 | 116年6月30日 |
@@ -121,5 +121,6 @@ xHarness不使用OAuth／OIDC，沒有授權碼回跳、redirect_uri或state可�
 
 | 版本 | 日期 | 變更 |
 |---|---|---|
+| v1.2 | 115年12月6日 | 缺口第1項結案：代理記憶改為每個帳號一份，`/api/memory`只列本人的；第2節改寫該列並補測試 |
 | v1.1 | 115年12月6日 | 第9節缺口3：登入cookie與`Origin`檢查上線，第1節加登入cookie的CSRF列；剩餘localStorage的權杖副本改列116年3月31日 |
 | v1.0 | 115年12月5日 | 初版：依SSDLC中級補齊STRIDE，涵蓋2.1.0網頁模型管理（金鑰加密、雲端開關、來源國政策、Anthropic轉接器）；`/api/notify`改限管理者；所有回應加上瀏覽器防護標頭 |

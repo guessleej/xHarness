@@ -39,7 +39,7 @@ from .context import Harness
 from .fleet import forward, load_nodes, node_name, poll_all, poll_usage_all
 from .identity import User, UserStore
 from .usage import choose_bucket, history, parse_since
-from .memory import MemoryStore, default_memory_dir
+from .memory import MemoryStore, memory_dir
 from .presets import build_harness
 from .quota import QuotaGuard
 from .redact import scrub
@@ -987,9 +987,13 @@ class WebApp:
         return 200, {"query": query, "engine": engine, "results": items, "problems": problems,
                      "seconds": round(time.monotonic() - started, 2)}
 
-    def memory_index(self) -> list[dict[str, Any]]:
-        """Read-only view of what the agent remembers, straight from disk."""
-        directory = str(self.config.memory.get("dir") or default_memory_dir())
+    def memory_index(self, principal: Any = None) -> list[dict[str, Any]]:
+        """Read-only view of what the caller's agent remembers, straight from disk.
+
+        Administrators get their own store too: memory holds what people told their
+        agent, so being an administrator is no reason to read it.
+        """
+        directory = memory_dir(self.config.memory, principal_name(principal))
         if not os.path.isdir(directory):
             return []
         store = MemoryStore(
@@ -1426,7 +1430,7 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 self._json(200, app.users.audit_tail(int((query.get("limit") or ["100"])[0] or 100)))
                 return
             if parts[1:] == ["memory"]:
-                self._json(200, app.memory_index())
+                self._json(200, app.memory_index(self.principal))
                 return
             if parts[1:] == ["tools"]:
                 self._json(200, app.tools(self.principal))

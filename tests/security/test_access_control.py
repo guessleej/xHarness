@@ -19,8 +19,10 @@ from xharness import web, workspace
 from xharness.config import ResolvedConfig
 from xharness.context import Harness
 from xharness.llm import AssistantTurn
+from xharness.memory import memory_dir
+from xharness.presets import build_harness
 from xharness.session import SessionLog
-from xharness.tools import tools_plugin
+from xharness.tools import ToolContext, tools_plugin
 from xharness.web import CSRF_HEADER, WebApp, make_handler
 
 PASSWORD = "a-long-password"
@@ -205,6 +207,50 @@ def test_another_persons_files_cannot_be_listed_or_deleted(server):
     client.sign_in("teacher1")
     names = [row["name"] for row in client.call("GET", "/api/files")[1]["files"]]
     assert any("grades" in name for name in names)
+
+
+def run_tool(harness, name, args):
+    tool = harness.ctx.get("tools").get(name)
+    return tool.execute(args, ToolContext(cwd=".", approve=lambda _summary: True))
+
+
+def system_prompt_seen_by_the_model(harness):
+    payload = {"messages": [{"role": "system", "content": "base"}, {"role": "user", "content": "hi"}]}
+    return harness.ctx.invoke("llm/stream", payload, lambda final: final)["messages"][0]["content"]
+
+
+def test_another_persons_agent_memory_cannot_be_read_or_reach_their_prompt(server):
+    client, app = server
+    teacher1 = build_harness(CONFIG, no_session=True, user=app.users.profile("teacher1"))
+    teacher2 = build_harness(CONFIG, no_session=True, user=app.users.profile("teacher2"))
+    try:
+        saved = run_tool(teacher1, "memory_write", {
+            "name": "exam-answers", "description": SECRET, "content": SECRET, "kind": "project"})
+        assert not saved.is_error, saved.output
+        assert SECRET in system_prompt_seen_by_the_model(teacher1)
+
+        assert SECRET not in system_prompt_seen_by_the_model(teacher2)
+        assert run_tool(teacher2, "memory_read", {"name": "exam-answers"}).is_error
+        for name, args in (("memory_search", {"query": "canary"}), ("memory_list", {})):
+            assert SECRET not in run_tool(teacher2, name, args).output, name
+        assert teacher1.ctx.get("memory").directory != teacher2.ctx.get("memory").directory
+    finally:
+        teacher1.dispose()
+        teacher2.dispose()
+
+    for user, sees in (("teacher2", False), ("admin1", False), ("teacher1", True)):
+        client.sign_in(user)
+        status, rows = client.call("GET", "/api/memory")
+        assert status == 200 and (SECRET in json.dumps(rows)) is sees, user
+
+
+@pytest.mark.parametrize("name", ["..", ".", "../teacher1", "a/b", ""])
+def test_a_crafted_account_name_cannot_climb_out_of_its_memory_directory(name, tmp_path):
+    if not name:
+        assert memory_dir({"dir": str(tmp_path)}, name) == str(tmp_path)
+        return
+    with pytest.raises(ValueError):
+        memory_dir({"dir": str(tmp_path)}, name)
 
 
 def test_a_cloud_model_key_never_reaches_an_ordinary_account(server):

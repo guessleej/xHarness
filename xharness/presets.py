@@ -67,7 +67,7 @@ def build_harness(
     user: Any | None = None,
 ) -> Harness:
     """`user` is an identity.User when [auth] is on: it gives this harness its own
-    session directory and its own spending allowance."""
+    session directory, its own memory and its own spending allowance."""
     harness = Harness()
     harness.use("tools", tools_plugin)
     harness.use("sandbox", sandbox_plugin(config.sandbox))  # before tool-bash
@@ -105,7 +105,7 @@ def build_harness(
     if (getattr(config, "lsp", None) or {}).get("enabled", True):
         harness.use("lsp", lsp_plugin(config.lsp))
     if config.memory.get("enabled", True):
-        harness.use("memory", memory_plugin(config.memory))
+        harness.use("memory", memory_plugin(config.memory, user.name if user else None))
     if config.webfetch:
         harness.use("tool-webfetch", webfetch_tool_plugin)
     if config.browser:
