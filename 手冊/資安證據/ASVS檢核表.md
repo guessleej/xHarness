@@ -31,7 +31,7 @@
 |---|---|---|---|---|
 | 3.1 | 防XSS的輸出編碼 | 介面以DOM節點組出內容，模型與使用者文字一律當文字放入，不經HTML解析 | `xharness/web.py`的`md()`、`h()` | 符合 |
 | 3.2 | CSP | 頁面：`default-src 'self'`、`connect-src 'self'`、`frame-ancestors 'none'`、`base-uri 'none'`、`form-action 'self'`，腳本與樣式仍為`'unsafe-inline'`；頁面以外的回應（API、錯誤）一律`default-src 'none'` | `xharness/web.py`的`PAGE_CSP`、`API_CSP`；`tests/security/test_access_control.py::test_every_response_carries_the_browser_hardening` | 部分：改nonce或拆出靜態檔，116年6月30日（威脅模型缺口第4項） |
-| 3.3 | Cookie旗標；弱點掃描器能維持登入 | 目前不用cookie，權杖走`Authorization`標頭 | — | 待補：登入cookie（`HttpOnly; SameSite=Strict`、https加`Secure`）與`Origin`檢查，116年1月31日（威脅模型缺口第3項） |
+| 3.3 | Cookie旗標；弱點掃描器能維持登入 | 登入另發登入cookie：`HttpOnly; SameSite=Strict; Path=/`，`X-Forwarded-Proto: https`時加`Secure`，不設效期；標頭優先、沒有標頭才認cookie；只靠cookie的POST必須帶本站`Origin`；登出撤銷權杖並刪cookie | `tests/security/test_access_control.py`（登入cookie四項） | 符合 |
 | 3.4 | 防點擊劫持 | `frame-ancestors 'none'`＋`X-Frame-Options: DENY`，所有回應都帶 | `tests/security/`的`test_every_response_carries_the_browser_hardening` | 符合 |
 | 3.5 | CORS與跨站請求 | 不送任何CORS標頭；POST必須帶`X-XHarness-Client`自訂標頭 | `tests/test_web.py::test_csrf_and_host_guards` | 符合 |
 | 3.6 | 機密不進網址 | 權杖只走標頭；SSE用60秒一次性票證 | `audit-secrets.sh`結果（本資料夾`機密稽核結果.txt`） | 符合 |
@@ -54,7 +54,7 @@
 | 7.1 | 會話有效期 | 權杖預設12小時（`session_hours`可調短）；不發長效refresh權杖 | `tests/test_identity.py::test_token_expiry` | 符合：權杖存在伺服端、可立即撤銷，與短效JWT等效 |
 | 7.2 | 登出使權杖失效 | 登出即從伺服端刪除 | `tests/security/`的`test_a_forged_or_revoked_token_is_anonymous` | 符合 |
 | 7.3 | 權限變更即時生效 | 改密碼、停用帳號即撤銷該人所有權杖；角色每次請求重新讀取 | `tests/test_identity.py::test_disable_keeps_history_and_kills_sessions`、`test_password_change_revokes_sessions` | 符合 |
-| 7.4 | 權杖不放在XSS可讀的地方 | 權杖存在瀏覽器localStorage；以DOM組畫面、不解析HTML降低XSS機會 | `xharness/web.py` | 部分：隨3.3改為HttpOnly cookie，116年1月31日 |
+| 7.4 | 權杖不放在XSS可讀的地方 | 登入cookie為HttpOnly，頁面腳本讀不到；網頁仍另存一份權杖在localStorage供`Authorization`標頭使用；以DOM組畫面、不解析HTML降低XSS機會 | `xharness/web.py` | 部分：網頁改為只靠cookie、移除localStorage副本，116年3月31日（威脅模型缺口第3項） |
 
 ## V8授權
 

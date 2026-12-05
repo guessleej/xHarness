@@ -1,6 +1,6 @@
 # xHarness威脅模型（STRIDE）
 
-> 版本：v1.0　日期：115年12月5日　依據：[SECURITY_PLAN.md](SECURITY_PLAN.md) v1.0第4節邊界清單
+> 版本：v1.1　日期：115年12月6日　依據：[SECURITY_PLAN.md](SECURITY_PLAN.md) v1.0第4節邊界清單
 > 每條跨邊界的資料流至少分析一次STRIDE，每個威脅對應控制措施與ASVS 5.0條號（AI類用AI-1～AI-5）。沒有控制措施的列進第9節缺口清單。
 > 功能層級的逐項威脅（子代理、討論、記憶、常駐代理等）與接受的殘餘風險在[ssdlc.zh.md](ssdlc.zh.md)第一節，本文件不重抄，只在相關邊界引用。
 > 「證據」欄指向會在CI失敗的測試，測試改壞了控制措施就擋得住。
@@ -13,7 +13,8 @@ S假冒（Spoofing）／T竄改（Tampering）／R否認（Repudiation）／I資
 
 | 威脅 | 類型 | 情境 | 控制措施 | ASVS | 證據 |
 |---|---|---|---|---|---|
-| 別的網站替使用者送出請求（CSRF） | S／T | 使用者開著xHarness又瀏覽惡意網頁，網頁對`/api/conversations/<id>/messages`送POST | 所有POST必須帶自訂標頭`X-XHarness-Client`，跨站請求會觸發CORS預檢而永不放行；不送任何CORS標頭；權杖只走`Authorization`標頭，不放cookie | V3.5 | `tests/test_web.py::test_csrf_and_host_guards` |
+| 別的網站替使用者送出請求（CSRF） | S／T | 使用者開著xHarness又瀏覽惡意網頁，網頁對`/api/conversations/<id>/messages`送POST | 所有POST必須帶自訂標頭`X-XHarness-Client`，跨站請求會觸發CORS預檢而永不放行；不送任何CORS標頭 | V3.5 | `tests/test_web.py::test_csrf_and_host_guards` |
+| 登入cookie被別的網站拿來送寫入請求（CSRF） | S／T | 為了讓弱點掃描器維持登入，登入另發cookie；惡意網頁讓瀏覽器帶著這個cookie對`/api/*`送POST | cookie設`HttpOnly; SameSite=Strict`（https加`Secure`），不設效期、關瀏覽器即失效；`X-XHarness-Client`檢查照舊；只靠cookie證明身分的POST必須帶本站`Origin`（與`Host`相同），沒帶或他站一律403；有`Authorization`標頭就只認標頭，標頭錯了不改用cookie；節點權杖不接受cookie；登出撤銷權杖並刪cookie | V3.3、V3.5 | `tests/security/test_access_control.py::test_sign_in_sets_a_session_cookie_a_scanner_can_keep`、`test_the_cookie_alone_signs_in_but_writes_need_this_sites_origin`、`test_the_header_wins_over_the_cookie`、`test_sign_out_clears_the_cookie_and_ends_the_session` |
 | DNS rebinding打到沒設權杖的本機實例 | S | 攻擊者網域解析到127.0.0.1 | 沒權杖、沒帳號時拒絕非回環的`Host` | V3.5 | `tests/test_web.py::test_csrf_and_host_guards` |
 | 頁面被嵌入別人的框架做點擊劫持 | T | 惡意網頁用iframe疊在核准按鈕上 | CSP `frame-ancestors 'none'`＋`X-Frame-Options: DENY`，所有回應都帶 | V3.4 | `tests/security/test_access_control.py::test_every_response_carries_the_browser_hardening` |
 | 對外以http裸奔被竊聽 | I | 綁到`0.0.0.0`直接給全校連 | 綁非回環位址沒有權杖或帳號就拒絕啟動；部署文件要求前面放TLS前端 | V12.1 | `tests/test_web.py`（綁定檢查） |
@@ -113,11 +114,12 @@ xHarness不使用OAuth／OIDC，沒有授權碼回跳、redirect_uri或state可�
 |---|---|---|---|---|
 | 1 | 開帳號後代理記憶是全機共用一份（第2節） | 缺口：甲寫的記憶會注入乙的提示，`/api/memory`對所有已登入帳號列出全機索引 | 開帳號時記憶目錄改為每人一份（`memory/users/<帳號>`），共用的機關知識另設唯讀層由管理者維護；`/api/memory`只列呼叫者自己的；補跨帳號測試 | 116年1月31日（2.1.x） |
 | 2 | 管理者讀取他人對話沒有逐筆稽核（第7節） | 部分缺口：管理動作有稽核，讀取沒有 | 管理者開啟非本人的對話、匯出他人紀錄時寫存取稽核 | 116年3月31日 |
-| 3 | 客戶的弱點掃描器維持不住登入（AppScan、ZAP驗證掃描） | 缺口：權杖存在瀏覽器的localStorage、靠`Authorization`標頭送出，爬蟲每開一頁都回到登入頁 | 登入另發`HttpOnly; SameSite=Strict`的登入cookie（https時加`Secure`），標頭優先、沒有標頭才認cookie；只靠cookie的寫入請求必須帶本站`Origin`；登出刪cookie；補對應測試並在第1節加CSRF列 | 116年1月31日 |
+| 3 | 客戶的弱點掃描器維持不住登入（AppScan、ZAP驗證掃描） | 已補（115年12月6日）：登入另發`HttpOnly; SameSite=Strict`的登入cookie（https時加`Secure`），標頭優先、沒有標頭才認cookie；只靠cookie的寫入請求必須帶本站`Origin`；登出刪cookie；第1節已加CSRF列與測試。剩餘：網頁仍把權杖另存一份在localStorage供標頭使用，XSS讀得到（ASVS 7.4） | 網頁改為只靠cookie、不再把權杖存進localStorage；反向代理改寫`Host`的部署要先確認`Origin`比對 | 116年3月31日 |
 | 4 | 網頁CSP允許`'unsafe-inline'` | 已知限制：介面是單一檔案內嵌腳本與樣式 | 改為nonce或拆出靜態檔；在此之前以`connect-src 'self'`、`frame-ancestors 'none'`、`base-uri 'none'`限縮 | 116年6月30日 |
 
 ## 10. 變更紀錄
 
 | 版本 | 日期 | 變更 |
 |---|---|---|
+| v1.1 | 115年12月6日 | 第9節缺口3：登入cookie與`Origin`檢查上線，第1節加登入cookie的CSRF列；剩餘localStorage的權杖副本改列116年3月31日 |
 | v1.0 | 115年12月5日 | 初版：依SSDLC中級補齊STRIDE，涵蓋2.1.0網頁模型管理（金鑰加密、雲端開關、來源國政策、Anthropic轉接器）；`/api/notify`改限管理者；所有回應加上瀏覽器防護標頭 |

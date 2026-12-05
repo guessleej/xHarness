@@ -42,7 +42,7 @@
 | Agent 失控（成本 / DoS） | `max_turns` 上限、逐指令逾時、每個工具的輸出大小上限，加上 telemetry 預算中介層（`max_total_tokens` / `max_llm_calls`）在下一次模型呼叫前硬停迴圈 | 已緩解 |
 | 不受信任 repo 的惡意 `AGENTS.md`/`CLAUDE.md` 引導 agent（system prompt 注入） | 指示檔是 repo 內容：載入它是信任決定。有大小上限（24k 字元）、可用 `--no-instructions` / `project_instructions = false` 關閉；有副作用的工具仍受審批策略把關 | 已緩解；不受信任 repo 配 `auto` 模式仍有殘餘風險 |
 | Web UI 被其他網站觸發（CSRF）或 DNS rebinding | 預設只綁 loopback；未設 token 時拒絕非 loopback 的 `Host`；所有 POST 必須帶 `X-XHarness-Client` 標頭（自訂標頭會觸發永不放行的 CORS 預檢）；不送 CORS 標頭；頁面有 CSP | 已緩解 |
-| Web UI 暴露到網路 | 綁非 loopback 位址沒有 `--token` 就拒絕啟動；token 只走 `Authorization` 標頭；SSE 串流用 60 秒一次性票證；沒認證就不准對外綁 | 已緩解 |
+| Web UI 暴露到網路 | 綁非 loopback 位址沒有 `--token` 就拒絕啟動；token 只走 `Authorization` 標頭；帳號登入另發`HttpOnly; SameSite=Strict`的登入cookie讓弱點掃描器維持登入，標頭優先，只靠cookie的寫入要帶本站`Origin`；SSE 串流用 60 秒一次性票證；沒認證就不准對外綁 | 已緩解 |
 | 子代理遞迴／失控分派 | 子代理看不到 `subagent` 工具；`max_workers` 限制平行數；每個子代理有 `max_turns`；子代理的每個副作用都走父代理審批；telemetry 預算連子代理一起算 | 已緩解 |
 | 代理之間的訊息被當成使用者指令、被拿來灌爆別的代理，或背景子代理在沒人看著時改東西 | 訊息只在同一段對話的代理之間送，內容標示為「來自代理 X」而不是使用者；單則上限 4,000 字元、每個代理收件匣上限 20 則，滿了就拒收；每則寫進 session（`agent-message`）；背景子代理一律唯讀（所有有副作用的工具收起，沒有人在審批畫面前等它）、同時最多 4 個；`interrupt_agent` 只能停自己啟動的代理（主代理可停全部）且走審批；討論參與者拿不到這些工具 | 已緩解 |
 | ralph 接力無止境或把過去的錯誤一路傳下去 | 輪數有上限（預設 5、最多 10，呼叫者要更多也不行）；每輪是全新子代理，只看到目標與上一輪交接，實際狀態以工作目錄為準；每輪的有副作用動作都走審批；任何一輪失敗立即停止回報 | 已緩解 |

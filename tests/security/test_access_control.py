@@ -78,6 +78,9 @@ def factory(resume, user=None):
 
 
 class Client:
+    """Sends the bearer token only and keeps no cookies, so the sign-in cookie can never
+    carry one of the anonymous checks after an earlier sign-in."""
+
     def __init__(self, port):
         self.port = port
         self.token = None
@@ -234,3 +237,62 @@ def test_every_response_carries_the_browser_hardening(server):
         assert ("script-src" in csp) is page, (method, path, csp)
         assert page or csp.startswith("default-src 'none'"), (method, path, csp)
     conn.close()
+
+
+def raw(port, method, path, headers=None, body=None):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    sent = {"Host": f"127.0.0.1:{port}", "Content-Type": "application/json", CSRF_HEADER: "1", **(headers or {})}
+    conn.request(method, path, body=json.dumps(body) if body is not None else None, headers=sent)
+    response = conn.getresponse()
+    response.read()
+    conn.close()
+    return response.status, response.getheader("Set-Cookie") or ""
+
+
+def cookie_sign_in(port, **headers):
+    status, set_cookie = raw(port, "POST", "/api/login", headers, {"user": "teacher1", "password": PASSWORD})
+    assert status == 200
+    return set_cookie, set_cookie.split(";")[0]
+
+
+def test_sign_in_sets_a_session_cookie_a_scanner_can_keep(server):
+    client, _ = server
+    set_cookie, _ = cookie_sign_in(client.port)
+    flags = [part.strip().lower() for part in set_cookie.split(";")]
+    assert flags[0].startswith(web.SESSION_COOKIE + "=") and len(flags[0]) > 40
+    assert {"httponly", "samesite=strict", "path=/"} <= set(flags)
+    assert "secure" not in flags and not any(f.startswith(("max-age", "expires")) for f in flags)
+    set_cookie, _ = cookie_sign_in(client.port, **{"X-Forwarded-Proto": "https"})
+    assert "secure" in [part.strip().lower() for part in set_cookie.split(";")]
+
+
+def test_the_cookie_alone_signs_in_but_writes_need_this_sites_origin(server):
+    client, _ = server
+    _, cookie = cookie_sign_in(client.port)
+    own = {"Cookie": cookie, "Origin": f"http://127.0.0.1:{client.port}"}
+    assert raw(client.port, "GET", "/api/me", {"Cookie": cookie})[0] == 200
+    assert raw(client.port, "POST", "/api/conversations", {"Cookie": cookie}, {})[0] == 403
+    assert raw(client.port, "POST", "/api/conversations", {"Cookie": cookie, "Origin": "https://evil.example"}, {})[0] == 403
+    assert raw(client.port, "POST", "/api/conversations", {"Cookie": cookie, "Origin": "null"}, {})[0] == 403
+    assert raw(client.port, "POST", "/api/conversations", own, {})[0] == 201
+    no_client_header = {**own, CSRF_HEADER: ""}
+    assert raw(client.port, "POST", "/api/conversations", no_client_header, {})[0] == 403
+
+
+def test_the_header_wins_over_the_cookie(server):
+    client, _ = server
+    _, cookie = cookie_sign_in(client.port)
+    assert raw(client.port, "GET", "/api/me", {"Cookie": cookie, "Authorization": "Bearer " + "0" * 43})[0] == 401
+    assert raw(client.port, "GET", "/api/me", {"Cookie": cookie, "Authorization": ""})[0] == 401
+    client.sign_in("teacher2")
+    assert raw(client.port, "POST", "/api/conversations", {"Authorization": "Bearer " + client.token}, {})[0] == 201
+
+
+def test_sign_out_clears_the_cookie_and_ends_the_session(server):
+    client, _ = server
+    _, cookie = cookie_sign_in(client.port)
+    own = {"Cookie": cookie, "Origin": f"http://127.0.0.1:{client.port}"}
+    status, set_cookie = raw(client.port, "POST", "/api/logout", own, {})
+    assert status == 200
+    assert set_cookie.startswith(web.SESSION_COOKIE + "=;") and "max-age=0" in set_cookie.lower()
+    assert raw(client.port, "GET", "/api/me", {"Cookie": cookie})[0] == 401

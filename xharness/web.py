@@ -7,8 +7,11 @@ Security posture (see docs/ssdlc.md):
   (defeats DNS rebinding); every POST must carry X-XHarness-Client
   (defeats cross-site form posts; fetch with a custom header needs CORS,
   which is never granted)
-- tokens travel only in the Authorization header; the SSE stream, which
+- tokens travel in the Authorization header; the SSE stream, which
   cannot set headers, uses a 60-second single-use ticket instead
+- sign-in also sets an HttpOnly, SameSite=Strict session cookie so a crawler
+  such as AppScan or ZAP stays signed in; the header wins over the cookie, and
+  a POST carried by the cookie alone must come with this site's Origin
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ import time
 import urllib.error
 import webbrowser
 from dataclasses import dataclass, field
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
@@ -79,6 +83,7 @@ MAX_BODY_BYTES = 1_000_000
 #: caller is authenticated, so nobody unknown can make the server read 30 MB.
 MAX_MESSAGE_BYTES = 30_000_000
 CSRF_HEADER = "X-XHarness-Client"
+SESSION_COOKIE = "xh_s"
 #: Change previews: files larger than this are named, not diffed, and a diff
 #: longer than this is cut. Enough to judge an edit, not a code review tool.
 MAX_CHANGE_SOURCE_BYTES = 512_000
@@ -1131,12 +1136,14 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
             sys.stderr.write(f"[web] {self.address_string()} {format % args}\n")
 
         # --- helpers -------------------------------------------------------
-        def _json(self, status: int, payload: Any) -> None:
+        def _json(self, status: int, payload: Any, cookie: str | None = None) -> None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            if cookie is not None:
+                self.send_header("Set-Cookie", cookie)
             self.end_headers()
             self.wfile.write(body)
 
@@ -1161,8 +1168,32 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
             return header.startswith("Bearer ") and secrets.compare_digest(header[7:], token or "")
 
         def _presented(self) -> str:
-            header = self.headers.get("Authorization") or ""
-            return header[7:] if header.startswith("Bearer ") else ""
+            """The Authorization header when there is one, even a wrong one; the session cookie only without it."""
+            header = self.headers.get("Authorization")
+            if header is not None:
+                return header[7:] if header.startswith("Bearer ") else ""
+            return self._cookie_token()
+
+        def _cookie_token(self) -> str:
+            try:
+                morsel = SimpleCookie(self.headers.get("Cookie") or "").get(SESSION_COOKIE)
+            except CookieError:
+                return ""
+            return morsel.value if morsel else ""
+
+        def _session_cookie(self, value: str) -> str:
+            """No Max-Age: closing the browser ends it, as a tab-held token did; the server-side expiry still applies."""
+            flags = "; Path=/; HttpOnly; SameSite=Strict"
+            if (self.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https":
+                flags += "; Secure"
+            return f"{SESSION_COOKIE}={value}{flags}" + ("" if value else "; Max-Age=0")
+
+        def _cross_site(self) -> bool:
+            """A write carried by the cookie alone must come from this site's own page."""
+            if self.command in ("GET", "HEAD") or self.headers.get("Authorization") is not None:
+                return False
+            origin = urlsplit(self.headers.get("Origin") or "").netloc.lower()
+            return not origin or origin != (self.headers.get("Host") or "").strip().lower()
 
         def _guard(self, sse_ticket: str | None = None) -> bool:
             """Decide the caller and record it on self.principal, or answer 401/403."""
@@ -1171,9 +1202,12 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 presented = self._presented()
                 user = app.users.resolve(presented) if presented else None
                 if user is not None:
+                    if self._cross_site():
+                        self._json(403, {"error": "cross-site request"})
+                        return False
                     self.principal = user
                     return True
-                if token and presented and secrets.compare_digest(presented, token):
+                if token and presented and self._bearer_ok():
                     self.principal = NODE  # a hub forwarding an action, not a person
                     return True
                 if sse_ticket:
@@ -1488,7 +1522,7 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 return
             if parts[1:] == ["logout"]:
                 app.users.revoke(self._presented())
-                self._json(200, {"ok": True})
+                self._json(200, {"ok": True}, cookie=self._session_cookie(""))
                 return
             if parts[1:] == ["tickets"]:
                 ticket = app.issue_ticket(principal_name(self.principal))
@@ -1678,7 +1712,8 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 # user" would tell an attacker which names exist.
                 self._json(401, {"error": detail if "try again" in detail else "登入失敗，請確認帳號與密碼"})
                 return
-            self._json(200, {"token": app.users.issue(user), "user": user.public()})
+            issued = app.users.issue(user)
+            self._json(200, {"token": issued, "user": user.public()}, cookie=self._session_cookie(issued))
 
         def _manage_user(self, body: dict[str, Any]) -> None:
             action = str(body.get("action") or "add")
@@ -4706,6 +4741,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     // file list used to race ahead without it, so a stored token was never
     // used and every reload asked again.
     loadToken();
+    // With no saved token the HttpOnly sign-in cookie carries this request, so the session resumes without the gate.
     try{applyMeta(await api('/api/meta'));}
     catch(e){if(!gateOn)addError(e.message);return;}
     loadFiles();   // also decides whether the attach button is shown
