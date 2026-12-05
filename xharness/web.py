@@ -445,6 +445,7 @@ class WebApp:
             "models": self.model_store.list(),
             "file_models": file_models,
             "default": self.config.provider_name,
+            "routed": sorted((self.config.routing or {}).get("models") or {}) if routing_on(self.config) else None,
         }
 
     def reload_models(self) -> None:
@@ -4434,6 +4435,9 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
       else if(m.key_from==='env')alerts.appendChild(checkRow('warn','建議','模型'+m.name+'的金鑰放在環境變數',
         '環境變數會出現在docker inspect、/proc與任何一次環境傾印。','修法：在本頁重新加入這個模型，或改用檔案掛載（變數名稱加_FILE指向金鑰檔）。'));
     });
+    if(d.routed&&d.models.some(m=>!d.routed.includes(m.name)))alerts.appendChild(checkRow('warn','注意','這台開著自動路由',
+      '自動路由只在設定檔 [routing.models] 列出的模型之間挑選（目前是'+d.routed.join('、')+'），所以本頁加入、沒列在裡面的模型使用者還選不到。',
+      '要讓它參與路由，請主機管理者在設定檔加上 [routing.models.<代號>]（標明位置、能力與成本）後重新啟動。'));
     renderPolicy();
     if(!d.models.length){
       const e=h('div','empty');

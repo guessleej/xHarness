@@ -112,3 +112,12 @@ def test_the_last_model_cannot_be_switched_off(tmp_path, monkeypatch):
     assert not app.models_would_remain(without="xvita")
     assert not app.models_would_remain({**app.model_store.settings(), "deny_origins": ["tw"]})
     app.dispose()
+
+
+def test_the_page_says_when_routing_hides_its_models(tmp_path, monkeypatch):
+    monkeypatch.setenv("XHARNESS_HOME", str(tmp_path))
+    config = dataclasses.replace(AUTH_CONFIG, providers={}, managed=set(),
+                                 routing={"enabled": True, "models": {"fake": {"where": "local"}}})
+    app = WebApp(config, approval_mode="auto", harness_factory=factory)
+    assert app.model_overview()["routed"] == ["fake"]
+    app.dispose()
