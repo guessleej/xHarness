@@ -4421,6 +4421,8 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     try{mdData=await api('/api/model-providers');}catch(e){$('#md-list').textContent='讀取失敗：'+e.message;return;}
     renderModelAdmin();
   }
+  // The cause first; the service's own message is kept for the tooltip.
+  function mdCause(note){return String(note||'').split('。')[0];}
   async function mdPost(body){const r=await api('/api/model-providers',{method:'POST',body});loadModels();return r;}
   async function mdAct(body,done){
     try{await mdPost(body);toast(done);}catch(e){toast(e.message,true);}
@@ -4511,12 +4513,14 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     card.appendChild(h('div','ln','金鑰：'+(m.key_set?(m.key_last4?'末四碼：'+m.key_last4:'已設定'):'未設定')
       +(m.price_in!=null||m.price_out!=null?'・每百萬token輸入NT$'+(m.price_in??'-')+'／輸出NT$'+(m.price_out??'-'):'')));
     const t=m.last_test;
-    card.appendChild(h('div','ln'+(t&&!t.ok?' bad':''),t?('最近測試'+(t.ok?'成功':'失敗')+'，'+fmtTaipei(t.at)+'，'+(t.ok?(t.ms/1000).toFixed(1)+'秒，回答：':'')+t.note):'還沒測試；按「測試連線」問它一題。'));
+    const tl=h('div','ln'+(t&&!t.ok?' bad':''),t?('最近測試'+(t.ok?'成功':'失敗')+'，'+fmtTaipei(t.at)+'，'+(t.ok?(t.ms/1000).toFixed(1)+'秒，回答：'+t.note:mdCause(t.note))):'還沒測試；按「測試連線」問它一題。');
+    if(t&&!t.ok)tl.title=t.note;
+    card.appendChild(tl);
     const acts=h('div','acts');
     const test=h('button','btn sm','測試連線');
     test.onclick=async()=>{
       test.disabled=true;test.textContent='詢問中…';
-      try{const r=await mdPost({action:'test',name:m.name});toast(r.ok?'接得通，'+(r.ms/1000).toFixed(1)+'秒回答：'+r.text:'接不通：'+r.text,!r.ok);}
+      try{const r=await mdPost({action:'test',name:m.name});toast(r.ok?'接得通，'+(r.ms/1000).toFixed(1)+'秒回答：'+r.text:'接不通：'+mdCause(r.text),!r.ok);}
       catch(e){toast(e.message,true);}
       await loadModelAdmin();
     };
@@ -4638,7 +4642,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
         closeMdForm();await loadModelAdmin();
         toast((m?'已儲存 ':'已加入 ')+saved.label+'，正在問它一題確認接得通…');
         const r=await mdPost({action:'test',name:saved.name});
-        toast(r.ok?saved.label+'接得通，'+(r.ms/1000).toFixed(1)+'秒回答：'+r.text:saved.label+'接不通：'+r.text,!r.ok);
+        toast(r.ok?saved.label+'接得通，'+(r.ms/1000).toFixed(1)+'秒回答：'+r.text:saved.label+'接不通：'+mdCause(r.text),!r.ok);
         await loadModelAdmin();
       }catch(x){err.textContent=x.message;save.disabled=false;save.textContent=text;}
     });
