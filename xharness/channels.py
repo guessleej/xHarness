@@ -40,6 +40,7 @@ CHANNELS_FILE = "channels.json"
 KEY_FILE = "channels.key"
 KEY_SECRET_PATH = "/run/secrets/xharness_channels_key"  # nosec B105 - where the key is mounted, not the key
 PREFIX = "enc:v1:"
+AAD = b"xharness-channel"
 
 TYPES = {"telegram": "Telegram", "line": "LINE", "teams": "Microsoft Teams"}
 #: What can trigger a message, in the order the page lists them.
@@ -122,18 +123,19 @@ def _key() -> bytes:
     return key
 
 
-def encrypt(text: str) -> str:
+def encrypt(text: str, aad: bytes = AAD) -> str:
+    """aad ties a value to what it is for: a channel's ciphertext copied into a model entry does not decrypt."""
     nonce = secrets.token_bytes(12)
-    sealed = _aesgcm()(_key()).encrypt(nonce, text.encode("utf-8"), b"xharness-channel")
+    sealed = _aesgcm()(_key()).encrypt(nonce, text.encode("utf-8"), aad)
     return PREFIX + base64.b64encode(nonce + sealed).decode("ascii")
 
 
-def decrypt(value: str) -> str:
+def decrypt(value: str, aad: bytes = AAD) -> str:
     if not value.startswith(PREFIX):
         raise ChannelError("頻道金鑰不是加密格式；請重新輸入一次。")
     blob = base64.b64decode(value[len(PREFIX):])
     try:
-        return _aesgcm()(_key()).decrypt(blob[:12], blob[12:], b"xharness-channel").decode("utf-8")
+        return _aesgcm()(_key()).decrypt(blob[:12], blob[12:], aad).decode("utf-8")
     except ChannelError:
         raise
     except Exception as error:  # noqa: BLE001 - InvalidTag: wrong key, or the file was edited

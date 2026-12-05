@@ -2,6 +2,30 @@
 
 中文 | English below
 
+## 2.1.0（開發中）
+
+交談功能的第一段：模型管理。之後的同事、群組、核准卡與手機版都建立在這一段上。
+
+- **管理頁「模型」**：管理者在網頁上加入地端與雲端模型，不必改設定檔、不必重新啟動。選服務類型（llama.cpp、Ollama、vLLM、LM Studio、LiteLLM、xStudio閘道、Anthropic、Azure OpenAI、Google Gemini、OpenAI、Mistral等）後填網址、金鑰與模型名稱；「列出可用模型」向服務查詢、點一下填入。存好後自動問一題確認接得通（不是只看 `/models`：模型當掉的伺服器照樣會列出它），記下耗時與回答。
+- **金鑰加密保存**：金鑰以AES-256-GCM加密後寫入 `~/.xharness/providers.json`（0600），在記憶體裡也保持加密，只在送出請求的那一刻解開；頁面只顯示末四碼，稽核紀錄不含金鑰。換金鑰後24小時內可以還原舊的。加密時綁定用途，通知頻道的密文搬到模型欄位解不開。網址帶帳密或 `?` 參數、金鑰含空白換行（可被拿來插入請求標頭）一律擋下。
+- **雲端模型出廠關閉**：這個網路以外的模型可以先加入、先測試，管理者按「開放雲端模型」並確認警示後，使用者才看得到；開關寫入稽核。關掉時，正在用雲端模型的對話自動改回預設模型，對話裡會註明。
+- **來源國**：依模型名稱與服務廠商自動判斷（xVITA、TAIDE為台灣，Claude、GPT、Gemma、Llama、Nemotron為美國，Mistral為法國），認不出來就要管理者選。中國廠商的模型（Qwen、DeepSeek、GLM、Kimi、MiniMax等）一律標為中國、不能改，預設不允許加入。`[models]` 可以在設定檔固定這兩項政策，固定後網頁不能改。
+- **Anthropic原生轉接器**（`api = "anthropic"`）：走Messages API，不走OpenAI相容層，因為只有原生介面有提示快取，群組交談每輪都要重送長歷史。支援串流、工具呼叫、看圖、思考區塊原樣回送（對話被整理過、簽章對不上時自動拿掉思考區塊重送一次）、拒答標示與伺服器端備援模型。預設組新增 `anthropic`、`gemini`、`xstudio`。
+- **模型自我介紹**：系統提示原本一律要模型說自己跑在地端；接雲端模型時改成照實說出模型名稱。
+- **金鑰檔優先**：`api_key_env` 會先讀 `<變數>_FILE` 指的檔案或 `/run/secrets/<變數小寫>`，最後才讀環境變數。機密防護檢查新增兩項：設定檔模型的金鑰放在環境變數時提醒，任何模型的網址夾帶金鑰時列為必修。
+
+**English**
+
+First part of conversations: model management. Colleagues, groups, approval cards and the phone view build on it.
+
+- **Admin page "Models"**: administrators add local and cloud models on the web page, with no config edit and no restart. Pick a service (llama.cpp, Ollama, vLLM, LM Studio, LiteLLM, the xStudio gateway, Anthropic, Azure OpenAI, Google Gemini, OpenAI, Mistral and more), fill in the address, key and model name; "list models" asks the service and fills the name in with a click. After saving, one question is asked to prove the model answers (not just `/models`: a server whose model crashed still lists it); the time and answer are kept.
+- **Keys sealed**: AES-256-GCM before they reach `~/.xharness/providers.json` (0600), still sealed in memory, opened only as a request goes out; the page shows the last four characters and the audit trail never holds a key. The previous key can be restored for 24 hours. Sealing is bound to its use: a channel's ciphertext copied into a model entry does not open. Addresses with credentials or a query string, and keys containing whitespace or line breaks (header injection), are refused.
+- **Cloud models off by default**: models outside this network can be added and tested, and reach users only after an administrator turns cloud models on past a warning; the switch is audited. Turning it off moves conversations on a cloud model back to the default model, with a note in the conversation.
+- **Country of origin**: detected from the model name and the vendor (xVITA and TAIDE Taiwan; Claude, GPT, Gemma, Llama and Nemotron US; Mistral France), otherwise the administrator picks. Chinese models (Qwen, DeepSeek, GLM, Kimi, MiniMax and others) are always marked China, cannot be relabelled, and are refused by default. `[models]` in the config file can pin both policies, which the page then cannot change.
+- **Native Anthropic adapter** (`api = "anthropic"`): the Messages API rather than the OpenAI-compatible layer, since only the native one caches prompts and group conversations resend a long history every turn. Streaming, tools, images, thinking blocks replayed as received (dropped and resent once when an edited history breaks their signature), refusals and server-side fallback. New presets `anthropic`, `gemini` and `xstudio`.
+- **Model identity**: the system prompt used to make every model say it runs on-premises; a cloud model now states its real name.
+- **Key files first**: `api_key_env` reads the file named by `<VAR>_FILE` or `/run/secrets/<var>` before the variable. Two new security checks: a config-file model taking its key from the environment (advice), and any model address carrying a key (must fix).
+
 ## 2.0.0 — 2026-11-23
 
 整併 OpenManus（MIT）有、xHarness 沒有的能力，用 xHarness 自己的架構重寫，保留零相依、審批與稽核。OpenManus的評測集（GAIA類與Office類）待有裝Office的Windows測試機再補跑。

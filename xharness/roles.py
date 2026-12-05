@@ -209,9 +209,9 @@ class RoleStore:
             return None, f"role {role.name} names model {role.model!r}, which is not configured here; using the caller's model"
         if self.allowed and role.model not in self.allowed:
             return None, f"role {role.name} names model {role.model!r}, which this account may not use; using the caller's model"
-        from .llm import OpenAIAdapter
+        from .llm import make_adapter
 
-        return OpenAIAdapter(**entry), ""
+        return make_adapter(entry), ""
 
 
 def exclusions(registry: Any, role: Role | None, always: set[str]) -> set[str]:

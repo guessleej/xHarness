@@ -16,7 +16,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from .llm import OpenAIAdapter, endpoint_host, hosting_of
+from .llm import endpoint_host, hosting_of, make_adapter
 from .session import clean_title
 
 FEEDBACK_RATINGS = {"up": "up", "down": "down", "好": "up", "讚": "up", "不好": "down", "差": "down"}
@@ -123,7 +123,7 @@ def switch_model(host: CommandHost, name: str) -> CommandResult:
         return CommandResult(f"已指定 {name}（{router.model}）。個資與本機檔案的規則仍然有效；用 /model auto 回到自動路由。",
                              data={"provider": name, "model": router.model})
     entry = host.config.providers[name]
-    adapter = OpenAIAdapter(**entry)
+    adapter = make_adapter(entry)
     host.ctx.replace("llm", adapter)
     host.agent.refresh_system_prompt()   # the identity line names the model
     session = host.ctx.optional("session")

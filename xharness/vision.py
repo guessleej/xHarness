@@ -19,7 +19,7 @@ import hashlib
 import os
 from typing import Any, Callable
 
-from .llm import OpenAIAdapter
+from .llm import make_adapter
 
 IMAGE_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -81,7 +81,7 @@ def describer_from_config(config: Any) -> tuple[str, Callable[[str, str], str]] 
     entry = (getattr(config, "providers", {}) or {}).get(name)
     if not name or not entry or not entry.get("model"):
         return None
-    adapter = OpenAIAdapter(**{**entry, "vision": True})
+    adapter = make_adapter({**entry, "vision": True})
 
     def describe(path: str, request: str) -> str:
         message = {"role": "user", "content": DESCRIBE_PROMPT + request[:500], "images": [path]}

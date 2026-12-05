@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .context import Context, Plugin
-from .llm import AssistantTurn, OpenAIAdapter, endpoint_host, hosting_of
+from .llm import AssistantTurn, OpenAIAdapter, endpoint_host, hosting_of, make_adapter
 from .providers import PROVIDER_KEYS
 from .redact import PATTERNS as SECRET_PATTERNS, scrub
 
@@ -159,7 +159,7 @@ class RouteConfig:
                 raise ValueError(f"[routing.models.{name}] strength is 1-3 and cost a number") from error
             if not 1 <= strength <= 3 or cost < 0:
                 raise ValueError(f"[routing.models.{name}] strength is 1-3 and cost is not negative")
-            adapter = OpenAIAdapter(**{k: v for k, v in provider.items() if k in PROVIDER_KEYS})
+            adapter = make_adapter({k: v for k, v in provider.items() if k in PROVIDER_KEYS})
             models.append(Candidate(name, adapter, where, strength, cost, str(entry.get("origin") or "").lower(),
                                     bool(entry.get("tools", True)), order))
         prefer = str(raw.get("prefer") or "cost")
@@ -377,8 +377,8 @@ class Router:
         if key in self._decided:
             return self._decided[key]
         if self._decider is None:
-            self._decider = OpenAIAdapter(**{**self.config.decider_entry, "timeout_seconds": DECIDER_TIMEOUT,
-                                             "max_tokens": 24, "temperature": 0})
+            self._decider = make_adapter({**self.config.decider_entry, "timeout_seconds": DECIDER_TIMEOUT,
+                                           "max_tokens": 24, "temperature": 0})
         messages = [{"role": "system", "content": DECIDER_SYSTEM},
                     {"role": "user", "content": scrub(request)[:MAX_DECIDER_CHARS]}]
         decider = self._decider

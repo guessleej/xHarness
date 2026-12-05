@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import os
+import sys
 import tomllib
 from dataclasses import dataclass, field
 from typing import Any
 
+from .modelstore import ModelError, ModelStore
 from .providers import apply_preset
 from .session import harness_home
 
@@ -72,6 +74,10 @@ class ResolvedConfig:
     board: dict[str, Any] = field(default_factory=dict)
     #: [superagent] enabled -- the resident agent (Sources, tickets, workers), see superagent/
     superagent: dict[str, Any] = field(default_factory=dict)
+    #: [models] cloud_enabled, deny_origins: pins the web model page's policies (see modelstore.py)
+    models: dict[str, Any] = field(default_factory=dict)
+    #: Names in providers that came from the web model page, not from xharness.toml
+    managed: set[str] = field(default_factory=set)
 
 
 def _find_config_file(explicit_path: str | None) -> str | None:
@@ -105,7 +111,13 @@ def load_config(
         with open(path, "rb") as handle:
             raw = tomllib.load(handle)
 
-    providers: dict[str, dict[str, Any]] = raw.get("providers", {})
+    toml_providers: dict[str, dict[str, Any]] = raw.get("providers", {})
+    try:
+        managed = ModelStore(raw.get("models") or {}, reserved=toml_providers).active()
+    except ModelError as error:   # a damaged page file must not stop the models in xharness.toml
+        print(f"xharness: {error}", file=sys.stderr)
+        managed = {}
+    providers = {**{name: apply_preset(entry) for name, entry in toml_providers.items()}, **managed}
     provider_name = provider_override or raw.get("default_provider") or next(iter(providers), "env")
     provider = providers.get(provider_name)
     if provider_override and provider is None:
@@ -134,7 +146,9 @@ def load_config(
         system_prompt=raw.get("system_prompt"),
         max_turns=raw.get("max_turns"),
         approval=approval,
-        providers={name: apply_preset(entry) for name, entry in providers.items()},
+        providers=providers,
+        models=raw.get("models", {}) or {},
+        managed=set(managed),
         project_instructions=bool(raw.get("project_instructions", True)),
         telemetry=raw.get("telemetry", {}) or {},
         subagent=raw.get("subagent", {}) or {},

@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any, Callable
 
 from .context import Context
-from .llm import AssistantTurn, Usage
+from .llm import AssistantTurn, Usage, hosting_of
 from .session import SessionLog
 from .tools import ToolContext, ToolRegistry, ToolResult
 
@@ -175,15 +175,17 @@ def is_context_overflow(error: Exception) -> bool:
     return bool(_CONTEXT_OVERFLOW.search(str(error)))
 
 
-def default_system_prompt(cwd: str, model: str | None = None) -> str:
-    identity = (
-        f"You run on the model '{model}', an open-weight model served on the operator's own "
-        "infrastructure. If asked which model or vendor you are, state exactly that; never claim "
-        "to be GPT, Claude, Gemini, or any other vendor's model."
-        if model
-        else "You run on a model served on the operator's own infrastructure; never claim to be "
-        "GPT, Claude, Gemini, or any other vendor's model."
-    )
+def default_system_prompt(cwd: str, model: str | None = None, external: bool = False) -> str:
+    if model and external:
+        identity = (f"You run on the model '{model}', reached through its vendor's API. If asked which "
+                    "model you are, state exactly that model name.")
+    elif model:
+        identity = (f"You run on the model '{model}', an open-weight model served on the operator's own "
+                    "infrastructure. If asked which model or vendor you are, state exactly that; never claim "
+                    "to be GPT, Claude, Gemini, or any other vendor's model.")
+    else:
+        identity = ("You run on a model chosen per request by the operator's routing rules. If asked which "
+                    "model you are, say that it depends on the request.")
     return "\n".join(
         [
             "You are xHarness, a coding agent by xCloudinfo.",
@@ -344,8 +346,10 @@ class Agent:
         cwd = self.options.cwd or os.getcwd()
         llm = self.llm
         # A routed model changes between tasks, so the identity line must not name one of them.
+        routed = getattr(llm, "routed", False)
         system = self.options.system_prompt or default_system_prompt(
-            cwd, None if getattr(llm, "routed", False) else getattr(llm, "model", None))
+            cwd, None if routed else getattr(llm, "model", None),
+            external=not routed and hosting_of(getattr(llm, "base_url", "")) == "external")
         # Always, even under a custom system prompt: without it the model
         # assumes a date from its training data. Measured 2026-10-14 -- asked
         # to move a notice to "next Friday", granite stated today was
@@ -609,6 +613,8 @@ class Agent:
             assistant: dict[str, Any] = {"role": "assistant", "content": reply.content}
             if reply.tool_calls:
                 assistant["tool_calls"] = reply.tool_calls
+            if reply.blocks:
+                assistant["blocks"] = reply.blocks
             self.messages.append(assistant)
             if session:
                 session.append(

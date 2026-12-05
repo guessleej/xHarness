@@ -55,6 +55,9 @@ from .session import (SessionLog, clean_title, export_markdown, messages_from_ev
 from .telegram import TelegramBridge, load_token, telegram_settings
 from .channels import EVENTS as CHANNEL_EVENTS, TYPES as CHANNEL_TYPES, ChannelError, ChannelHub, crypto_available
 from .telemetry import BudgetExceeded
+from .llm import endpoint_host, make_adapter
+from .modelstore import ModelError, ModelStore, clean_url, where_of
+from .providers import ORIGINS, PRESETS, chat_test, probe_provider
 from .tools.browser import MAX_RESULTS as SEARCH_MAX_RESULTS, Browser
 
 #: `POST /api/tools/web_search`: how long a query may be, and how many searches run at once
@@ -297,6 +300,11 @@ class WebApp:
         self.channels.on_telegram_change = self._mount_telegram
         self.channels.telegram_offer = self._offer_approval
         self.users = UserStore(getattr(config, "auth", {}) or {})
+        managed = config.managed
+        #: Page models taken away since start: conversations still on one move to the default.
+        self.retired_models: set[str] = set()
+        self.model_store = ModelStore(getattr(config, "models", {}) or {},
+                                      reserved=[name for name in config.providers if name not in managed])
         self.file_rules = workspace.FileRules.from_config(getattr(config, "files", None))
         #: Recorded for the security self-check, which has to know how we are exposed.
         self.bound_host: str | None = None
@@ -411,6 +419,83 @@ class WebApp:
             "telegram_running": bridge is not None,
             "strangers": strangers,
         }
+
+    def model_overview(self) -> dict[str, Any]:
+        """The model page: models added here (never their keys) and the ones from xharness.toml."""
+        managed = self.config.managed
+        file_models = []
+        for name, entry in self.config.providers.items():
+            if name in managed:
+                continue
+            env = str(entry.get("api_key_env") or "")
+            mounted = bool(env) and any(os.path.isfile(path) for path in
+                                        (os.environ.get(f"{env}_FILE") or "", os.path.join("/run/secrets", env.lower())))
+            key_from = ("inline" if entry.get("api_key") else "file" if mounted
+                        else "env" if env and os.environ.get(env) else "none")
+            file_models.append({"name": name, "model": entry.get("model") or "", "endpoint": endpoint_host(entry.get("base_url")),
+                                "where": where_of(entry.get("base_url")), "key_from": key_from})
+        return {
+            "available": crypto_available(),
+            "settings": self.model_store.settings(),
+            "presets": [{"id": key, "label": value.get("label") or key, "base_url": value.get("base_url") or "",
+                         "api": value.get("api") or "openai", "origin": value.get("origin") or "",
+                         "key_hint": value.get("api_key_env") or "", "notes": value.get("notes") or ""}
+                        for key, value in PRESETS.items()],
+            "origins": ORIGINS,
+            "models": self.model_store.list(),
+            "file_models": file_models,
+            "default": self.config.provider_name,
+        }
+
+    def reload_models(self) -> None:
+        """Put the page's models into config.providers in place: routers and pickers hold that dict."""
+        active = self.model_store.active()
+        providers, managed = self.config.providers, self.config.managed
+        default_was_managed = self.config.provider_name in managed
+        self.retired_models |= managed - set(active)
+        self.retired_models -= set(active)
+        for name in managed:
+            providers.pop(name, None)
+        providers.update(active)
+        managed.clear()
+        managed.update(active)
+        if self.config.provider_name in active:
+            self.config.provider = active[self.config.provider_name]
+        elif default_was_managed and providers:
+            self.config.provider_name = next(iter(providers))
+            self.config.provider = providers[self.config.provider_name]
+        with self.lock:
+            convs = list(self.conversations.values())
+        for conv in convs:
+            with conv.cond:
+                if conv.running:
+                    continue    # send() catches up before its next request
+                self.follow_models(conv)
+
+    def follow_models(self, conv: Conversation) -> None:
+        """A conversation on a page model picks up a new key, or moves to the default when it was taken away."""
+        name = conv.provider
+        if name in self.config.managed:
+            entry, llm = self.config.providers[name], conv.harness.ctx.optional("llm")
+            if (getattr(llm, "api_key", None), getattr(llm, "model", None), getattr(llm, "base_url", None)) != \
+                    (entry.get("api_key"), entry.get("model"), str(entry.get("base_url") or "").rstrip("/")):
+                conv.harness.ctx.replace("llm", make_adapter(entry))
+            return
+        if name not in self.retired_models:
+            return
+        adapter = make_adapter(self.config.provider)
+        conv.harness.ctx.replace("llm", adapter)
+        conv.agent.refresh_system_prompt()
+        conv.provider = self.config.provider_name
+        conv.push({"type": "model", "provider": conv.provider, "model": adapter.model,
+                   "note": f"管理者停用了模型{name}，這段對話改用{conv.provider}（{adapter.model}）。"})
+
+    def models_would_remain(self, settings: dict[str, Any] | None = None, without: str = "") -> bool:
+        """Would anything be left to answer with after this change?"""
+        managed = self.config.managed
+        if self.config.provider_name not in managed or any(name not in managed for name in self.config.providers):
+            return True
+        return any(name != without for name in self.model_store.active(settings))
 
     def announce(self, conv: Conversation, event: str, detail: str, approval_id: str | None = None) -> int:
         """Tell the notification channels that a task finished, failed or is waiting for a person."""
@@ -618,6 +703,7 @@ class WebApp:
                 return False
             conv.running = True
             conv.started_at = time.time()
+        self.follow_models(conv)
         conv.preview = text[:80]
         conv.requests += 1
         turn = conv.requests
@@ -1255,6 +1341,14 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                     return
                 self._json(200, app.channel_overview())
                 return
+            if parts[1:] == ["model-providers"]:
+                if not self._admin_only():
+                    return
+                try:
+                    self._json(200, app.model_overview())
+                except ModelError as error:
+                    self._json(500, {"error": str(error)})
+                return
             if parts[1:2] == ["superagent"]:
                 if not self._admin_only():
                     return
@@ -1381,6 +1475,11 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 if not self._admin_only():
                     return
                 self._manage_channel(body)
+                return
+            if parts[1:] == ["model-providers"]:
+                if not self._admin_only():
+                    return
+                self._manage_model(body)
                 return
             if parts[1:] == ["superagent"]:
                 if not self._admin_only():
@@ -1623,6 +1722,89 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 self._json(400, {"error": scrub(error)})
                 return
             self._json(400, {"error": "action must be save, enable, disable, delete, test, authorize or import"})
+
+        def _manage_model(self, body: dict[str, Any]) -> None:
+            action = str(body.get("action") or "")
+            name = str(body.get("name") or "")[:40]
+            who = principal_name(self.principal) or "operator"
+            store = app.model_store
+            form = body.get("model") if isinstance(body.get("model"), dict) else {}
+            # The key is write-only: it is never echoed, logged or put into the audit trail.
+            key = body.get("key")
+            key = None if key is None else str(key)
+            try:
+                if action in ("create", "update"):
+                    saved = store.save(name, form, who, create=action == "create", key=key)
+                    app.reload_models()
+                    detail = f"{saved['name']} {saved['model']} @ {saved['endpoint']}" + ("（換金鑰）" if key is not None else "")
+                    app.users.audit(f"model-{action}", who, True, detail)
+                    self._json(200, saved)
+                    return
+                if action == "key":
+                    saved = store.set_key(name, key or "")
+                    app.reload_models()
+                    app.users.audit("model-key", who, True, f"{name}末四碼{saved['key_last4'] or '-'}")
+                    self._json(200, saved)
+                    return
+                if action == "restore_key":
+                    saved = store.restore_key(name)
+                    app.reload_models()
+                    app.users.audit("model-key-restore", who, True, name)
+                    self._json(200, saved)
+                    return
+                if action in ("enable", "disable"):
+                    if action == "disable" and not app.models_would_remain(without=name):
+                        raise ModelError("這是目前唯一能用的模型，停用後系統就沒有模型可以回答。請先加入另一個模型。")
+                    saved = store.set_enabled(name, action == "enable")
+                    app.reload_models()
+                    app.users.audit(f"model-{action}", who, True, name)
+                    self._json(200, saved)
+                    return
+                if action == "delete":
+                    if not app.models_would_remain(without=name):
+                        raise ModelError("這是目前唯一能用的模型，刪除後系統就沒有模型可以回答。請先加入另一個模型。")
+                    store.delete(name)
+                    app.reload_models()
+                    app.users.audit("model-delete", who, True, name)
+                    self._json(200, {"ok": True})
+                    return
+                if action == "settings":
+                    cloud = body.get("cloud_enabled")
+                    deny = body.get("deny_origins")
+                    deny = [str(code) for code in deny] if isinstance(deny, list) else None
+                    after = {**store.settings(), **({"cloud_enabled": bool(cloud)} if cloud is not None else {}),
+                             **({"deny_origins": deny} if deny is not None else {})}
+                    if not app.models_would_remain(after):
+                        raise ModelError("這樣設定之後沒有任何模型可以用，請先加入一個地端模型。")
+                    saved = store.set_settings(None if cloud is None else bool(cloud), deny)
+                    app.reload_models()
+                    app.users.audit("model-settings", who, True,
+                                    f"雲端模型{'開放' if saved['cloud_enabled'] else '關閉'}；拒絕來源{','.join(saved['deny_origins']) or '無'}")
+                    self._json(200, saved)
+                    return
+                if action == "test":
+                    ok, text, ms = chat_test(store.entry(name))
+                    saved = store.record_test(name, ok, ms, scrub(text))
+                    app.users.audit("model-test", who, ok, f"{name} {ms} ms")
+                    self._json(200, {"ok": ok, "text": scrub(text), "ms": ms, "model": saved})
+                    return
+                if action == "probe":
+                    entry = {"base_url": form.get("base_url") or (PRESETS.get(str(form.get("preset") or "")) or {}).get("base_url"),
+                             "api": form.get("api") or (PRESETS.get(str(form.get("preset") or "")) or {}).get("api") or "openai"}
+                    if key:
+                        entry["api_key"] = key
+                    elif name in store.names():
+                        entry["api_key"] = store.entry(name).get("api_key")
+                    entry["base_url"] = clean_url(entry["base_url"])
+                    found = probe_provider(name or "new", entry, timeout=10)
+                    app.users.audit("model-probe", who, found.ok, f"{endpoint_host(entry['base_url'])} {len(found.models)}個")
+                    self._json(200, {"ok": found.ok, "models": found.models[:500], "detail": scrub(found.detail)})
+                    return
+            except (ModelError, ChannelError, RuntimeError, OSError) as error:
+                app.users.audit(f"model-{action or 'unknown'}", who, False, f"{name} {scrub(error)}"[:200])
+                self._json(400, {"error": scrub(error)})
+                return
+            self._json(400, {"error": "action must be create, update, key, restore_key, enable, disable, delete, settings, test or probe"})
 
     return Handler
 
@@ -2219,7 +2401,7 @@ body:not(.view-agent) #agent{display:none}
 .chcard.off{opacity:.72}
 .chcard .hd{display:flex;align-items:center;gap:8px}
 .chcard h3{margin:0;font-size:16px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.chcard .ln{font-size:13.5px;color:var(--ink-2);word-break:break-word}
+.chcard .ln{font-size:14px;color:var(--ink-2);word-break:break-word}
 .chcard .ln.bad{color:var(--brand)}
 .chcard .acts,.chform .acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
 .chform .acts{justify-content:flex-end;margin-top:10px}
@@ -2232,13 +2414,25 @@ body:not(.view-agent) #agent{display:none}
 .chtype{text-align:left;border:0;cursor:pointer;background:var(--surface-2);border-radius:14px;padding:12px 14px;font:inherit;color:var(--ink);transition:background .2s,transform .15s}
 .chtype:hover:not(:disabled){transform:translateY(-1px)}
 .chtype:disabled{cursor:not-allowed;opacity:.6}
-.chtype b{display:block;font-size:15px;margin-bottom:2px}.chtype span{font-size:13px;color:var(--ink-2)}
+.chtype b{display:block;font-size:15px;margin-bottom:2px}.chtype span{font-size:14px;color:var(--ink-2)}
 .chtype.on{background:var(--tint-2);box-shadow:var(--shadow-xs)}
 .chhow{margin:0 0 16px;padding:12px 16px 12px 34px;background:var(--surface-2);border-radius:12px;font-size:13.5px;color:var(--ink-2);line-height:1.75}
 .chrow{display:grid;grid-template-columns:150px 1fr;gap:6px 14px;align-items:start;margin-bottom:12px}
 .chrow>label{font-size:13.5px;font-weight:700;color:var(--ink-2);padding-top:9px}
 .chrow .field{width:100%;box-sizing:border-box}
-.chrow .chhint{font-size:12.5px;color:var(--ink-3);margin-top:4px;line-height:1.6}
+.chrow .chhint{font-size:14px;color:var(--ink-2);margin-top:4px;line-height:1.6}
+.mdpol{background:var(--surface);border-radius:16px;padding:14px 18px;box-shadow:var(--shadow-sm);margin-bottom:14px;display:flex;flex-direction:column;gap:10px}
+.mdpol .prow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:15px}
+.mdpol .prow b{min-width:7em}
+.mdpol .ph{font-size:14px;color:var(--ink-2);line-height:1.6}
+.mdpol .deny{display:flex;gap:6px 14px;flex-wrap:wrap;font-size:15px}
+.mdgroup{font-size:14px;font-weight:700;color:var(--ink-2);margin:12px 0 2px}
+.mdpick{display:flex;gap:8px;align-items:center}
+.mdpick .field{flex:1;min-width:0}
+.mdfound{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.mdfound button{border:0;background:var(--surface-2);border-radius:999px;padding:4px 10px;font:inherit;font-size:14px;color:var(--ink);cursor:pointer}
+.mdfound button:hover{background:var(--tint-2)}
+#md-file h3{font-size:16px;margin:22px 0 8px}
 .chevents{display:flex;gap:6px 16px;flex-wrap:wrap;padding-top:8px;font-size:14px}
 .chevents label,.chinc{display:flex;align-items:center;gap:6px;font-size:14px;padding-top:8px}
 .chevents label{padding-top:0}
@@ -2506,16 +2700,27 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
 
     <section class="page" id="admin">
       <div class="page-in">
-        <div class="page-head"><div><h1>管理</h1><p>只有管理者看得到：這台機器的資安狀態、全體用量、帳號與通知頻道。</p></div>
+        <div class="page-head"><div><h1>管理</h1><p>只有管理者看得到：模型、這台機器的資安狀態、全體用量、帳號與通知頻道。</p></div>
           <span class="grow"></span>
           <div class="seg admseg" id="adm-seg">
-            <button class="on" data-adm="sec">機密防護檢查</button>
+            <button class="on" data-adm="mdl">模型</button>
+            <button data-adm="sec">機密防護檢查</button>
             <button data-adm="rep">服務使用報告</button>
             <button data-adm="usr">帳號</button>
             <button data-adm="ch">通知頻道</button>
           </div></div>
 
-        <div id="adm-sec">
+        <div id="adm-mdl">
+          <div class="sect"><h2>模型</h2><span class="m">地端與雲端模型都在這裡加入。金鑰加密保存，存好之後本頁只顯示末四碼。</span>
+            <span class="grow"></span><button class="btn sm primary" id="md-add">加入模型</button></div>
+          <div id="md-alerts"></div>
+          <div class="mdpol" id="md-policy"></div>
+          <div class="chform" id="md-form" hidden></div>
+          <div class="chgrid" id="md-list"></div>
+          <div id="md-file"></div>
+        </div>
+
+        <div id="adm-sec" hidden>
           <div class="sect"><h2 id="sec-verdict">檢查中…</h2><span class="m">檢查機密放在哪裡、誰讀得到。本頁永遠不顯示機密內容。</span>
             <span class="grow"></span><button class="btn sm" id="sec-rerun">重新檢查</button></div>
           <div id="sec-list"></div>
@@ -3062,7 +3267,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     else if(t==='workflow'){if(ev.state==='start')addNote('工作流程開始：'+ev.steps.length+' 個步驟（'+ev.steps.join('、')+'），沒有相依的步驟會同時進行。','users');
       else addNote('工作流程結束：'+(ev.ok?'全部完成':'有步驟沒有完成，請看結果'),ev.ok?'check':'warn');}
     else if(t==='title'){convTitle=ev.title||'';showTitle();refreshTasks();}
-    else if(t==='model')setModelShown(ev.provider,ev.model);   // the command block or a toast already says so
+    else if(t==='model'){setModelShown(ev.provider,ev.model);if(ev.note)addNote(ev.note,'shield');}   // the command block or a toast already says so
     else if(t==='delta'){
       if(!assistantEl){closeSteps();assistantEl=h('div','m-ai');transcript.appendChild(assistantEl);lastAiEl=assistantEl;}
       assistantText+=ev.text;renderAssistant(false);toBottom();
@@ -3502,7 +3707,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     view=name;['chat','fleet','admin','agent'].forEach(k=>{document.body.classList.toggle('view-'+k,k===name);$('#nav-'+k).classList.toggle('on',k===name);});
     if(fleetTimer){clearInterval(fleetTimer);fleetTimer=null;}
     if(name==='fleet'){renderFleet();loadUsage();fleetTimer=setInterval(()=>{if(!document.hidden)renderFleet();},2500);}
-    if(name==='admin')admShow('sec');
+    if(name==='admin')admShow('mdl');
     if(agTimer){clearInterval(agTimer);agTimer=null;}
     if(name==='agent'){agShow(agTab,true);agTimer=setInterval(()=>{if(!document.hidden&&(agTab==='inbox'||agTab==='tickets'))agRefresh();},5000);}
   }
@@ -3930,8 +4135,9 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     f.appendChild(form);
   }
   function admShow(which){
-    ['sec','rep','usr','ch'].forEach(k=>{$('#adm-'+k).hidden=(k!==which);});
+    ['mdl','sec','rep','usr','ch'].forEach(k=>{$('#adm-'+k).hidden=(k!==which);});
     document.querySelectorAll('[data-adm]').forEach(b=>b.classList.toggle('on',b.dataset.adm===which));
+    if(which==='mdl')loadModelAdmin();
     if(which==='sec')loadSecurity();
     if(which==='rep')loadReport();
     if(which==='usr')loadUsers();
@@ -4203,6 +4409,231 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     (c?name:secret).focus({preventScroll:true});
   }
   $('#ch-add').onclick=()=>openChForm(null);
+
+  // ---- models (admin) -------------------------------------------------------------------
+  let mdData=null,mdEditing=null;
+  const WHERE_LABEL={local:'本機',private:'私有雲',public:'雲端'};
+  const LOCAL_PRESETS=['llama-cpp','ollama','vllm','lmstudio','litellm','xstudio'];
+  async function loadModelAdmin(){
+    try{mdData=await api('/api/model-providers');}catch(e){$('#md-list').textContent='讀取失敗：'+e.message;return;}
+    renderModelAdmin();
+  }
+  async function mdPost(body){const r=await api('/api/model-providers',{method:'POST',body});loadModels();return r;}
+  async function mdAct(body,done){
+    try{await mdPost(body);toast(done);}catch(e){toast(e.message,true);}
+    await loadModelAdmin();
+  }
+  function renderModelAdmin(){
+    const d=mdData,alerts=$('#md-alerts'),list=$('#md-list');alerts.textContent='';list.textContent='';
+    $('#md-add').disabled=!d.available;
+    if(!d.available)alerts.appendChild(checkRow('fail','必修','這台伺服器缺少加密套件','沒有它就無法安全保存金鑰，所以先不開放加入模型。',
+      '修法：在執行xharness的環境執行pip install cryptography，然後重新啟動xharness。'));
+    d.file_models.forEach(m=>{
+      if(m.key_from==='inline')alerts.appendChild(checkRow('fail','必修','模型'+m.name+'的金鑰明文寫在設定檔',
+        '設定檔常被備份、複製或傳給別人，金鑰會跟著外流。','修法：在本頁用同一個服務重新加入這個模型（金鑰會加密保存），再把設定檔裡的那一段刪掉。'));
+      else if(m.key_from==='env')alerts.appendChild(checkRow('warn','建議','模型'+m.name+'的金鑰放在環境變數',
+        '環境變數會出現在docker inspect、/proc與任何一次環境傾印。','修法：在本頁重新加入這個模型，或改用檔案掛載（變數名稱加_FILE指向金鑰檔）。'));
+    });
+    renderPolicy();
+    if(!d.models.length){
+      const e=h('div','empty');
+      e.append(h('b',null,'還沒有從網頁加入的模型'),document.createTextNode('按「加入模型」選地端服務（llama.cpp、vLLM、xStudio…）或雲端廠商；加入後會自動問一題確認接得通。'));
+      list.appendChild(e);
+    }
+    d.models.forEach(m=>list.appendChild(modelCard(m)));
+    const file=$('#md-file');file.textContent='';
+    if(d.file_models.length){
+      file.appendChild(h('h3',null,'設定檔裡的模型'));
+      file.appendChild(h('div','chhint','寫在xharness.toml，由主機管理者維護，本頁只能看。'));
+      const g=h('div','chgrid');
+      d.file_models.forEach(m=>{
+        const c=h('div','chcard'),hd=h('div','hd');
+        hd.append(h('span','pill',WHERE_LABEL[m.where]||m.where),h('h3',null,m.name));
+        if(m.name===d.default)hd.appendChild(h('span','pill idle','預設'));
+        c.append(hd,h('div','ln','模型：'+m.model),h('div','ln','位置：'+(m.endpoint||'未設定')),
+          h('div','ln'+(m.key_from==='inline'||m.key_from==='env'?' bad':''),'金鑰：'+({inline:'明文寫在設定檔',env:'環境變數',file:'檔案掛載',none:'不需要或未設定'}[m.key_from])));
+        g.appendChild(c);
+      });
+      file.appendChild(g);
+    }
+  }
+  function renderPolicy(){
+    const st=mdData.settings,box=$('#md-policy');box.textContent='';
+    const cloud=h('div','prow');
+    cloud.append(h('b',null,'雲端模型'),h('span','pill '+(st.cloud_enabled?'waiting':'idle'),st.cloud_enabled?'已開放':'未開放'));
+    if(st.cloud_locked)cloud.appendChild(h('span','m','由設定檔[models] cloud_enabled決定'));
+    else{
+      const b=h('button','btn sm'+(st.cloud_enabled?' quiet':' primary'),st.cloud_enabled?'關閉雲端模型':'開放雲端模型');
+      b.onclick=async()=>{
+        if(!st.cloud_enabled&&!await askConfirm('開放雲端模型？',
+          '開放後，本頁加入的雲端模型會出現在使用者的模型清單。用雲端模型時，對話內容（含使用者貼上的資料）會送到該廠商的伺服器處理；公務或含個資的內容，請搭配自動路由規則讓它留在地端。這個動作會寫入稽核紀錄。','開放'))return;
+        mdAct({action:'settings',cloud_enabled:!st.cloud_enabled},st.cloud_enabled?'已關閉雲端模型，使用中的對話改回地端模型':'已開放雲端模型');
+      };
+      cloud.appendChild(b);
+    }
+    box.appendChild(cloud);
+    box.appendChild(h('div','ph',st.cloud_enabled?'雲端模型目前可以使用。關閉後，正在用雲端模型的對話會自動改回預設模型。'
+      :'雲端模型可以先加入、先測試，但要開放後使用者才看得到。地端與私有雲（這個網路內）的模型不受影響。'));
+    const deny=h('div','prow');deny.appendChild(h('b',null,'不允許的來源國'));
+    const boxes=h('div','deny'),chosen=new Set(st.deny_origins);
+    Object.entries(mdData.origins).forEach(([k,label])=>{
+      const l=h('label'),cb=document.createElement('input');cb.type='checkbox';cb.value=k;cb.checked=chosen.has(k);cb.disabled=st.deny_locked;
+      l.append(cb,document.createTextNode(label));boxes.appendChild(l);
+    });
+    deny.appendChild(boxes);
+    if(st.deny_locked)deny.appendChild(h('span','m','由設定檔[models] deny_origins決定'));
+    else{
+      const save=h('button','btn sm quiet','儲存');
+      save.onclick=async()=>{
+        const next=[...boxes.querySelectorAll('input:checked')].map(x=>x.value);
+        if(!next.includes('cn')&&chosen.has('cn')&&!await askConfirm('允許中國來源的模型？',
+          '政府、學校與醫療單位的交付環境不得使用中國來源的模型。只有內部測試才建議這樣設定。','允許'))return;
+        mdAct({action:'settings',deny_origins:next},'已更新來源國限制');
+      };
+      deny.appendChild(save);
+    }
+    box.appendChild(deny);
+  }
+  function modelCard(m){
+    const card=h('div','chcard'+(m.blocked?' off':'')),hd=h('div','hd');
+    hd.append(h('span','pill',WHERE_LABEL[m.where]||m.where),h('h3',null,m.label));
+    hd.appendChild(h('span','pill '+(m.blocked?'skipped':'idle'),m.blocked||'可使用'));
+    if(m.name===mdData.default)hd.appendChild(h('span','pill idle','預設'));
+    card.appendChild(hd);
+    card.appendChild(h('div','ln','代號：'+m.name+'・模型：'+m.model+(m.api==='anthropic'?'・Anthropic原生介面':'')));
+    card.appendChild(h('div','ln','位置：'+m.endpoint+'・來源國：'+m.origin_label+(m.vision?'・看得懂圖片':'')));
+    card.appendChild(h('div','ln','金鑰：'+(m.key_set?(m.key_last4?'末四碼：'+m.key_last4:'已設定'):'未設定')
+      +(m.price_in!=null||m.price_out!=null?'・每百萬token輸入NT$'+(m.price_in??'-')+'／輸出NT$'+(m.price_out??'-'):'')));
+    const t=m.last_test;
+    card.appendChild(h('div','ln'+(t&&!t.ok?' bad':''),t?('最近測試'+(t.ok?'成功':'失敗')+'，'+fmtTaipei(t.at)+'，'+(t.ok?(t.ms/1000).toFixed(1)+'秒，回答：':'')+t.note):'還沒測試；按「測試連線」問它一題。'));
+    const acts=h('div','acts');
+    const test=h('button','btn sm','測試連線');
+    test.onclick=async()=>{
+      test.disabled=true;test.textContent='詢問中…';
+      try{const r=await mdPost({action:'test',name:m.name});toast(r.ok?'接得通，'+(r.ms/1000).toFixed(1)+'秒回答：'+r.text:'接不通：'+r.text,!r.ok);}
+      catch(e){toast(e.message,true);}
+      await loadModelAdmin();
+    };
+    const edit=h('button','btn sm quiet','編輯');edit.onclick=()=>openMdForm(m);
+    acts.append(test,edit);
+    if(m.key_restorable_until){
+      const back=h('button','btn sm quiet','還原舊金鑰');
+      back.onclick=async()=>{
+        if(!await askConfirm('還原上一把金鑰？','換金鑰後24小時內可以還原（期限'+fmtTaipei(m.key_restorable_until)+'）。','還原'))return;
+        mdAct({action:'restore_key',name:m.name},'已還原'+m.label+'的舊金鑰');
+      };
+      acts.appendChild(back);
+    }
+    const tog=h('button','btn sm quiet',m.enabled?'停用':'啟用');
+    tog.onclick=()=>mdAct({action:m.enabled?'disable':'enable',name:m.name},m.enabled?'已停用'+m.label:'已啟用'+m.label);
+    const del=h('button','btn sm quiet','刪除');
+    del.onclick=async()=>{
+      if(!await askConfirm('刪除「'+m.label+'」？','金鑰會一起刪掉；正在用它的對話會改用預設模型。','刪除'))return;
+      mdAct({action:'delete',name:m.name},'已刪除'+m.label);
+    };
+    acts.append(tog,del);card.appendChild(acts);
+    return card;
+  }
+  function openMdForm(m){
+    mdEditing=m?{preset:m.preset||'_other',m}:{preset:''};
+    renderMdForm();
+    const f=$('#md-form');f.hidden=false;f.scrollIntoView({behavior:'smooth',block:'nearest'});
+  }
+  function closeMdForm(){mdEditing=null;const f=$('#md-form');f.hidden=true;f.textContent='';}
+  function renderMdForm(){
+    const f=$('#md-form'),m=mdEditing.m,pid=mdEditing.preset;f.textContent='';
+    const preset=mdData.presets.find(p=>p.id===pid)||null;
+    f.appendChild(h('h3',null,m?'編輯「'+m.label+'」':'加入模型'));
+    if(!m){
+      const pick=(title,ids)=>{
+        f.appendChild(h('div','mdgroup',title));
+        const g=h('div','chtypes');
+        ids.forEach(id=>{
+          const p=id==='_other'?{label:'其他OpenAI相容服務',notes:'自己填網址'}:mdData.presets.find(x=>x.id===id);if(!p)return;
+          const b=h('button','chtype'+(pid===id?' on':''));b.type='button';
+          b.append(h('b',null,p.label),h('span',null,id==='_other'?'自己填網址與模型名稱。':p.origin?'來源國：'+mdData.origins[p.origin]:LOCAL_PRESETS.includes(id)?'裝在自己的機器上':'轉接多家模型，依模型判斷來源國'));
+          b.onclick=()=>{mdEditing.preset=id;renderMdForm();};g.appendChild(b);
+        });
+        f.appendChild(g);
+      };
+      pick('地端與私有雲',LOCAL_PRESETS.concat('_other'));
+      pick('雲端廠商',mdData.presets.map(p=>p.id).filter(id=>!LOCAL_PRESETS.includes(id)));
+    }
+    if(!pid){
+      const a=h('div','acts'),x=h('button','btn quiet','取消');x.type='button';x.onclick=closeMdForm;a.appendChild(x);f.appendChild(a);
+      return;
+    }
+    const form=document.createElement('form');form.autocomplete='off';
+    function row(label,input,hint){
+      const r=h('div','chrow'),l=h('label',null,label),w=h('div');
+      if(input.id&&/^(INPUT|TEXTAREA|SELECT)$/.test(input.tagName))l.htmlFor=input.id;
+      w.appendChild(input);if(hint)w.appendChild(typeof hint==='string'?h('div','chhint',hint):hint);r.append(l,w);form.appendChild(r);return input;
+    }
+    const field=(tag,props)=>Object.assign(h(tag,'field'),props);
+    const placeholderUrl=preset&&/YOUR-/.test(preset.base_url);
+    const name=row('代號',field('input',{id:'mdf-name',value:m?m.name:'',disabled:!!m,maxLength:40,autocapitalize:'off',spellcheck:false,
+      placeholder:pid==='_other'?'例如my-model':pid.replace(/[^a-z0-9]+/g,'-')}),m?'代號建立後不能改。':'小寫英文、數字、- 與_；使用者切換模型時看到的就是它。');
+    const label=row('顯示名稱',field('input',{id:'mdf-label',value:m?m.label:'',maxLength:80,placeholder:preset?preset.label:'例如 公司vLLM'}));
+    const url=row('服務網址',field('input',{id:'mdf-url',value:m?m.base_url:(preset&&!placeholderUrl?preset.base_url:''),autocapitalize:'off',spellcheck:false,
+      placeholder:preset?preset.base_url:'https://主機/v1'}),
+      pid==='azure-openai'?'換成你的資源名稱，例如https://my-team.openai.azure.com/openai/v1。':
+      pid==='xstudio'?'xStudio閘道的網址，例如https://xstudio.example.com/v1；雲端廠商金鑰與額度由閘道管。':
+      preset&&preset.notes&&LOCAL_PRESETS.includes(pid)?'預設是本機；裝在別台就換成那台的位址。':'');
+    const key=row('金鑰',field('input',{id:'mdf-key',type:'password',autocomplete:'new-password',
+      placeholder:m?(m.key_set?'已加密保存（末四碼'+(m.key_last4||'－')+'）；留空表示不變':'未設定'):(LOCAL_PRESETS.includes(pid)&&pid!=='xstudio'&&pid!=='litellm'?'本機服務多半不需要，可以留空':'貼上API金鑰')}),
+      m&&m.key_set?'填新金鑰就會換掉；舊金鑰保留24小時可還原。':'存好之後本頁不會再顯示，只用來呼叫這個模型。');
+    const modelWrap=h('div','mdpick'),model=field('input',{id:'mdf-model',value:m?m.model:'',autocapitalize:'off',spellcheck:false,
+      placeholder:pid==='anthropic'?'claude-opus-5-5':pid==='azure-openai'?'部署名稱':'服務端認得的模型名稱'});
+    const list=h('button','btn sm quiet','列出可用模型');list.type='button';modelWrap.append(model,list);
+    const found=h('div','mdfound');
+    const modelHint=h('div');modelHint.append(h('div','chhint',pid==='azure-openai'?'Azure OpenAI填你在Azure建立的部署名稱。':'按「列出可用模型」向服務查詢，點一下就填入。'),found);
+    row('模型名稱',modelWrap,modelHint);
+    list.onclick=async()=>{
+      list.disabled=true;list.textContent='查詢中…';found.textContent='';
+      try{
+        const r=await mdPost({action:'probe',name:m?m.name:'',key:key.value.trim()||undefined,model:{preset:pid==='_other'?'':pid,base_url:url.value.trim()}});
+        if(!r.ok)found.appendChild(h('span','chhint','查不到：'+(r.detail||'服務沒有回應')));
+        else if(!r.models.length)found.appendChild(h('span','chhint','服務有回應，但沒有列出模型；請直接填名稱。'));
+        r.models.slice(0,60).forEach(id=>{const b=h('button',null,id);b.type='button';b.onclick=()=>{model.value=id;};found.appendChild(b);});
+      }catch(e){found.appendChild(h('span','chhint',e.message));}
+      finally{list.disabled=false;list.textContent='列出可用模型';}
+    };
+    const origin=field('select',{id:'mdf-origin'});
+    origin.appendChild(Object.assign(document.createElement('option'),{value:'',textContent:'自動判斷'}));
+    Object.entries(mdData.origins).forEach(([k,l])=>origin.appendChild(Object.assign(document.createElement('option'),{value:k,textContent:l})));
+    origin.value=m?m.origin:'';
+    row('來源國',origin,'自動判斷依模型名稱與服務廠商；認不出來時請選。中國廠商的模型一律標為中國，不能改。');
+    const ctx=row('上下文長度',field('input',{id:'mdf-ctx',type:'number',min:1024,step:1024,value:m&&m.context_tokens?m.context_tokens:'',placeholder:'例如131072'}),
+      'token數；用來判斷對話何時要整理。不知道可以留空。');
+    const vis=document.createElement('input');vis.type='checkbox';vis.checked=m?m.vision:false;
+    const vl=h('label','chinc');vl.append(vis,document.createTextNode('這個模型看得懂圖片'));row('圖片',vl);
+    const priceWrap=h('div','mdpick'),pin=field('input',{id:'mdf-pin',type:'number',min:0,step:'any',value:m&&m.price_in!=null?m.price_in:'',placeholder:'輸入'}),
+      pout=field('input',{type:'number',min:0,step:'any',value:m&&m.price_out!=null?m.price_out:'',placeholder:'輸出'});
+    pout.setAttribute('aria-label','輸出價格');priceWrap.append(pin,pout);
+    row('價格',priceWrap,'新台幣，每百萬token；用來算用量報告裡的花費。地端模型可以留空。');
+    const err=h('div','err');form.appendChild(err);
+    const acts=h('div','acts'),cancel=h('button','btn quiet','取消'),save=h('button','btn primary',m?'儲存並測試':'加入並測試');
+    cancel.type='button';save.type='submit';cancel.onclick=closeMdForm;acts.append(cancel,save);form.appendChild(acts);
+    form.addEventListener('submit',async e=>{
+      e.preventDefault();err.textContent='';save.disabled=true;const text=save.textContent;save.textContent='儲存中…';
+      const target=m?m.name:name.value.trim().toLowerCase();
+      const body={action:m?'update':'create',name:target,model:{preset:pid==='_other'?'':pid,label:label.value.trim(),base_url:url.value.trim(),
+        model:model.value.trim(),origin:origin.value,context_tokens:ctx.value,vision:vis.checked,price_in:pin.value,price_out:pout.value}};
+      if(key.value.trim())body.key=key.value.trim();
+      try{
+        const saved=await mdPost(body);key.value='';
+        closeMdForm();await loadModelAdmin();
+        toast((m?'已儲存 ':'已加入 ')+saved.label+'，正在問它一題確認接得通…');
+        const r=await mdPost({action:'test',name:saved.name});
+        toast(r.ok?saved.label+'接得通，'+(r.ms/1000).toFixed(1)+'秒回答：'+r.text:saved.label+'接不通：'+r.text,!r.ok);
+        await loadModelAdmin();
+      }catch(x){err.textContent=x.message;save.disabled=false;save.textContent=text;}
+    });
+    imeGuard([name,label,url,key,model,ctx,pin,pout]);
+    f.appendChild(form);
+    (m?label:(placeholderUrl?url:name)).focus({preventScroll:true});
+  }
+  $('#md-add').onclick=()=>openMdForm(null);
 
   // ---- menus and keys -------------------------------------------------------------------
   const whoMenu=$('#who-menu');

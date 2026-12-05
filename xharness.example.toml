@@ -52,12 +52,21 @@ max_turns = 40
 # """
 
 [providers.local]
-# preset = "llama-cpp"   # or: ollama, vllm, lmstudio, litellm, openai, openrouter, groq, mistral, together
+# preset = "llama-cpp"   # or: ollama, vllm, lmstudio, litellm, xstudio, anthropic, azure-openai, gemini,
+#                        #     openai, openrouter, groq, mistral, together
 base_url = "http://localhost:8080/v1"
 model = "your-model-id"
-# api_key_env = "XHARNESS_API_KEY"   # omit for open local endpoints
+# api_key_env = "XHARNESS_API_KEY"   # omit for open local endpoints; XHARNESS_API_KEY_FILE or
+#                                    # /run/secrets/xharness_api_key is read first
 # temperature = 0.6
 # max_tokens = 8192
+# Easier: add models on the web page (管理 > 模型). Keys are sealed with AES-256-GCM in
+# ~/.xharness/providers.json, and cloud models stay off until an administrator turns them on.
+
+# Pin the web model page's policies; set here, the page cannot change them.
+# [models]
+# cloud_enabled = false          # models outside this network
+# deny_origins = ["cn"]          # tw, us, fr, eu, cn, other
 
 # Sandbox for the bash tool: sandbox-exec on macOS, bwrap on Linux; on Windows only with mode = "require"
 # (Low integrity + job object; network cannot be cut there). The desktop app defaults to "off".

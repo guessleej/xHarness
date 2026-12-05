@@ -195,9 +195,9 @@ def _run_memory(args: argparse.Namespace, config: Any) -> int:
             return 0
         llm = None
         if args.use_llm:
-            from .llm import OpenAIAdapter
+            from .llm import make_adapter
 
-            llm = OpenAIAdapter(**config.provider)
+            llm = make_adapter(config.provider)
         changed = 0
         for topic in topics:
             plan = build_plan(store, topic, llm=llm)
@@ -227,9 +227,9 @@ def _run_memory(args: argparse.Namespace, config: Any) -> int:
             return 0 if memory else 1
         llm = None
         if args.use_llm:
-            from .llm import OpenAIAdapter
+            from .llm import make_adapter
 
-            llm = OpenAIAdapter(**config.provider)
+            llm = make_adapter(config.provider)
         topics = list(store.topics()) if target == "all" else [target]
         total: list[Any] = []
         for topic in topics:

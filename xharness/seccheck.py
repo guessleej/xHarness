@@ -196,7 +196,7 @@ def run(config: Any, *, bound_host: str | None = None, has_token: bool = False, 
                 "config-inline-secret", "設定檔裡有明文機密", FAIL,
                 f"設定檔 {config_path} 有 {len(real)} 個欄位直接寫著機密值（欄位名：{', '.join(sorted(set(real)))}）。"
                 "設定檔常被複製、進版控、貼進工單，機密一起跟著走。",
-                "改用 api_key_env = \"XHARNESS_API_KEY\" 或 token_file = \"~/.xharness/…\"，把值移到 0600 的檔案裡。",
+                "模型金鑰到管理頁「模型」重新加入（加密保存）；其他機密改用 token_file = \"~/.xharness/…\"，把值移到 0600 的檔案裡。",
             ))
         else:
             items.append(_item(
@@ -217,17 +217,44 @@ def run(config: Any, *, bound_host: str | None = None, has_token: bool = False, 
         ))
 
     # --- 2. secrets in URLs ----------------------------------------------
-    base_url = str((getattr(config, "provider", {}) or {}).get("base_url") or "")
-    if SECRET_IN_URL.search(base_url):
+    providers = {"(預設)": getattr(config, "provider", {}) or {}, **(getattr(config, "providers", {}) or {})}
+    leaking = sorted({name for name, entry in providers.items() if SECRET_IN_URL.search(str(entry.get("base_url") or ""))})
+    if leaking:
         items.append(_item(
             "secret-in-url", "模型端點網址裡帶著機密", FAIL,
-            "base_url 的查詢字串含有金鑰參數。網址會留在反向代理的 access log、錯誤訊息與瀏覽器歷史裡。",
-            "把金鑰改走 api_key_env，讓它只出現在 Authorization 標頭。",
+            f"{'、'.join(leaking)}的base_url查詢字串含有金鑰參數。網址會留在反向代理的access log、錯誤訊息與瀏覽器歷史裡。",
+            "把金鑰從網址拿掉，到管理頁「模型」的金鑰欄位填入，讓它只出現在請求標頭。",
         ))
     else:
         items.append(_item(
             "secret-in-url", "機密只走標頭不進網址", PASS,
             "模型端點網址沒有夾帶金鑰；xHarness 一律把憑證放在 Authorization 標頭。", "",
+        ))
+
+    # --- 2b. where model keys come from -----------------------------------
+    managed = getattr(config, "managed", set()) or set()
+    from_env = sorted(name for name, entry in (getattr(config, "providers", {}) or {}).items()
+                      if name not in managed and entry.get("api_key_env") and os.environ.get(str(entry["api_key_env"]))
+                      and not any(os.path.isfile(path) for path in (os.environ.get(f"{entry['api_key_env']}_FILE") or "",
+                                                                    os.path.join("/run/secrets", str(entry["api_key_env"]).lower()))))
+    if from_env:
+        items.append(_item(
+            "model-keys", "模型金鑰放在環境變數", WARN,
+            f"{'、'.join(from_env)}的金鑰取自環境變數。環境變數會出現在docker inspect、/proc/<pid>/environ與任何一次env dump。",
+            "到管理頁「模型」重新加入這些模型（金鑰以AES-256-GCM加密保存），或把變數名稱加_FILE指向0600的金鑰檔。",
+        ))
+    else:
+        items.append(_item(
+            "model-keys", "模型金鑰加密或以檔案保存", PASS,
+            f"網頁加入的{len(managed)}個模型金鑰加密保存；設定檔裡的模型沒有從環境變數取金鑰。", "",
+        ))
+
+    from .modelstore import store_path
+    models_file = store_path()
+    if os.path.exists(models_file) and _group_or_world_readable(models_file):
+        items.append(_item(
+            "model-file", "模型設定檔權限", WARN,
+            f"{models_file}其他使用者讀得到。金鑰雖已加密，檔案仍應只有擁有者能讀。", f"chmod 600 {models_file}",
         ))
 
     # --- 3. account and token files ---------------------------------------

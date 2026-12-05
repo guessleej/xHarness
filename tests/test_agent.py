@@ -167,7 +167,9 @@ def test_system_prompt_states_the_real_model_identity():
     assert "never claim to be GPT" in system
     from xharness.agent import default_system_prompt
 
-    assert "operator's own infrastructure" in default_system_prompt(".")
+    assert "routing rules" in default_system_prompt(".")
+    external = default_system_prompt(".", "claude-opus-5-5", external=True)
+    assert "vendor's API" in external and "never claim" not in external
 
 
 def test_site_instructions_reach_a_user_working_elsewhere(tmp_path):
