@@ -115,6 +115,13 @@
 | SAST | bandit（任何發現即失敗） | `security.yml` |
 | 相依稽核 | pip-audit | `security.yml`（另有每週排程） |
 | 密鑰掃描，全歷史 | gitleaks | `security.yml` |
+| 跨帳號存取控制（未登入、一般帳號打管理端點、IDOR） | pytest `tests/security/` | `ci.yml` |
+| SBOM（原始碼與安裝後環境，CycloneDX） | syft | `security.yml` |
+| SBOM弱點（critical即失敗） | grype | `security.yml` |
+| DAST基線（警告也算失敗） | OWASP ZAP | `security.yml` |
+| 依賴與Actions版本更新 | Dependabot（每週） | `.github/dependabot.yml` |
+
+防護等級、資料分類、事件應變與STRIDE威脅模型見[SECURITY_PLAN.md](SECURITY_PLAN.md)與[THREAT_MODEL.md](THREAT_MODEL.md)；交付用的對照表在`手冊/資安證據/`。
 
 會縮減信任邊界覆蓋的 pull request（移除驗證、放寬權限），必須在描述中明說。
 

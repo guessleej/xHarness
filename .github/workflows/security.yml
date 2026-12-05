@@ -5,6 +5,8 @@ on:
   pull_request:
   schedule:
     - cron: "0 20 * * 1" # weekly, Tuesday 04:00 Taipei time
+permissions:
+  contents: read
 jobs:
   sast:
     name: SAST (bandit)
@@ -49,3 +51,86 @@ jobs:
       # Whole-repository scan via the pinned CLI: independent of push-event
       # ranges, so it keeps working after a history rewrite or force push.
       - run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.21.2 git /repo --no-banner --redact --exit-code 1
+  sbom:
+    name: SBOM (syft) + Vulns (grype)
+    # 同一儲存庫的 PR、push、排程走 .50 自建 runner；來自 fork 的 PR 一律留在 GitHub 代管機器，外人的程式不進公司內網
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-latest"' || '["self-hosted","xharness"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          python -m venv "$RUNNER_TEMP/venv" && echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install -q --disable-pip-version-check --upgrade pip
+      # 安裝後的環境就是交付出去會跑的東西：執行期只有加密金鑰用的 cryptography（secure 選配）
+      - run: python -m pip install ".[secure]"
+      # syft 與 grype 直接下載鎖定版本的發行檔、核對 SHA-256，裝進這次工作的暫存目錄（不跑遠端安裝腳本）
+      - run: |
+          mkdir -p "$RUNNER_TEMP/bin" && cd "$RUNNER_TEMP"
+          curl -sSfL -o syft.tgz https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_linux_amd64.tar.gz
+          echo "ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b  syft.tgz" | sha256sum -c -
+          curl -sSfL -o grype.tgz https://github.com/anchore/grype/releases/download/v0.122.1/grype_0.122.1_linux_amd64.tar.gz
+          echo "f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538  grype.tgz" | sha256sum -c -
+          tar -xzf syft.tgz -C "$RUNNER_TEMP/bin" syft
+          tar -xzf grype.tgz -C "$RUNNER_TEMP/bin" grype
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: SBOM — 原始碼與安裝後的環境（CycloneDX JSON）
+        run: |
+          syft dir:. -o cyclonedx-json=sbom-source.cdx.json --exclude './build/**' --exclude './dist/**'
+          syft dir:"$RUNNER_TEMP/venv" -o cyclonedx-json=sbom-installed.cdx.json
+      - name: grype 掃 SBOM（critical 即失敗）
+        run: |
+          export GRYPE_DB_CACHE_DIR="${XDG_CACHE_HOME:-$RUNNER_TEMP}/grype"
+          for f in sbom-source sbom-installed; do
+            grype "sbom:$f.cdx.json" --fail-on critical -o table | tee "grype-$f.txt"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sbom-cyclonedx-${{ github.sha }}
+          retention-days: 90
+          path: |
+            sbom-*.cdx.json
+            grype-*.txt
+  dast:
+    name: DAST (OWASP ZAP baseline)
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-latest"' || '["self-hosted","xharness"]') }}
+    # .50 同一時間只起一個受測實例，埠固定才不互撞
+    concurrency: xharness-dast-50
+    env:
+      # .50 的 CI 用 rootless Docker，容器連主機回環要走 10.0.2.2；GitHub 代管機器用 host 網路
+      ZAP_TARGET: ${{ github.event.pull_request.head.repo.fork && 'http://127.0.0.1:3981/' || 'http://10.0.2.2:3981/' }}
+      ZAP_NET: ${{ github.event.pull_request.head.repo.fork && '--network=host' || '--network=bridge' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          python -m venv "$RUNNER_TEMP/venv" && echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install -q --disable-pip-version-check --upgrade pip
+      - run: python -m pip install .
+      # 受測實例開帳號登入（學校與機關部署的型態），模型位址指到不存在的埠：掃的是網頁與 API 的對外面，不呼叫模型
+      - name: 起受測實例
+        run: |
+          export XHARNESS_HOME="$RUNNER_TEMP/xharness-home"
+          mkdir -p "$XHARNESS_HOME"
+          printf '%s\n' 'default_provider = "local"' '[providers.local]' 'base_url = "http://127.0.0.1:9/v1"' 'model = "none"' \
+            '[auth]' 'backend = "local"' > "$RUNNER_TEMP/zap.toml"
+          nohup xharness --config "$RUNNER_TEMP/zap.toml" --port 3981 --no-open web > "$RUNNER_TEMP/xharness.log" 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:3981/ >/dev/null && break; sleep 1; done
+          curl -sf http://127.0.0.1:3981/ >/dev/null || { cat "$RUNNER_TEMP/xharness.log"; exit 1; }
+      # 不加 -I：警告也算失敗。已審視的規則寫在 .zap/rules.tsv，降級一律附理由
+      # ZAP 在容器裡以非 root 使用者寫報告
+      - run: |
+          chmod a+w .zap
+          docker run --rm $ZAP_NET -v "$PWD/.zap:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py -t "$ZAP_TARGET" -c rules.tsv -r zap-report.html -J zap-report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zap-report-${{ github.sha }}
+          path: |
+            .zap/zap-report.html
+            .zap/zap-report.json

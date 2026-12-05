@@ -1087,10 +1087,30 @@ class WebApp:
             self.telegram.stop()
 
 
+SECURITY_HEADERS = (
+    ("X-Content-Type-Options", "nosniff"),
+    ("Referrer-Policy", "no-referrer"),
+    ("X-Frame-Options", "DENY"),
+    ("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()"),
+    ("Cross-Origin-Opener-Policy", "same-origin"),
+    ("Cross-Origin-Resource-Policy", "same-origin"),
+)
+
+
 def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
-        server_version = f"xharness/{__version__}"
+        # No version in the Server header: it only tells a scanner which advisories to try.
+        server_version = "xharness"
         protocol_version = "HTTP/1.1"
+
+        def version_string(self) -> str:
+            return self.server_version
+
+        def end_headers(self) -> None:
+            # Every response, error pages from the standard library included, gets the same hardening.
+            for name, value in SECURITY_HEADERS:
+                self.send_header(name, value)
+            super().end_headers()
 
         def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
             # Polling GETs from the UI would flood the terminal; log writes and problems only.
@@ -1118,9 +1138,7 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
             self.send_header("Content-Length", str(len(data)))
             # Revalidate on every load: after an upgrade a cached page kept running the old interface.
             self.send_header("Cache-Control", "no-cache")
-            self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
             self.end_headers()
             self.wfile.write(data)
 
@@ -1508,6 +1526,8 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 self._json(status, payload)
                 return
             if parts[1:] == ["notify"]:
+                if not self._admin_only():  # reaches every mounted channel: an operator's or another system's call
+                    return
                 text = str(body.get("text") or "").strip()
                 if not text:
                     self._json(400, {"error": "text is required"})

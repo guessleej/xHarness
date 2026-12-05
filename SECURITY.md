@@ -18,6 +18,22 @@ Do not open a public issue for security problems. Report privately to
 You will receive an acknowledgement within 3 business days and a fix or
 mitigation plan within 14 days for confirmed issues.
 
+## Fix deadlines
+
+Counted from the day a report is confirmed (CVSS 3.1 severity):
+
+| Severity | Fixed or mitigated in a release within |
+|---|---|
+| Critical | 7 days |
+| High | 30 days |
+| Medium | 90 days |
+| Low | the next scheduled release |
+
+For a deployment at a government agency or school, a confirmed incident is
+reported to the agency's security contact within 1 hour of our knowing, so the
+agency can meet its own notification duty. The full plan is in
+[docs/SECURITY_PLAN.md](docs/SECURITY_PLAN.md).
+
 ## Scope notes
 
 - The `bash`, `write`, and `edit` tools execute model-chosen actions **by

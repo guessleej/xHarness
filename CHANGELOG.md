@@ -12,6 +12,9 @@
 - **來源國**：依模型名稱與服務廠商自動判斷（xVITA、TAIDE為台灣，Claude、GPT、Gemma、Llama、Nemotron為美國，Mistral為法國），認不出來就要管理者選。中國廠商的模型（Qwen、DeepSeek、GLM、Kimi、MiniMax等）一律標為中國、不能改，預設不允許加入。`[models]` 可以在設定檔固定這兩項政策，固定後網頁不能改。
 - **Anthropic原生轉接器**（`api = "anthropic"`）：走Messages API，不走OpenAI相容層，因為只有原生介面有提示快取，群組交談每輪都要重送長歷史。支援串流、工具呼叫、看圖、思考區塊原樣回送（對話被整理過、簽章對不上時自動拿掉思考區塊重送一次）、拒答標示與伺服器端備援模型。預設組新增 `anthropic`、`gemini`、`xstudio`。
 - **模型自我介紹**：系統提示原本一律要模型說自己跑在地端；接雲端模型時改成照實說出模型名稱。
+- **SSDLC中級合規**：新增安全計畫（`docs/SECURITY_PLAN.md`，防護等級中、資料分類、事件應變）與STRIDE威脅模型（`docs/THREAT_MODEL.md`）；CI加上SBOM（syft，CycloneDX）、grype弱點掃描、OWASP ZAP基線與Dependabot；`tests/security/`逐條驗證未登入一律401、一般帳號打管理端點403、跨帳號讀寫刪對話、紀錄與檔案一律擋下；交付用的SSDF、ASVS、OWASP Top 10對照表在`手冊/資安證據/`。
+- **`/api/notify`限管理者**：原本任何已登入帳號都能對所有通知頻道推播，改為只有管理者與節點權杖可用。
+- **瀏覽器防護標頭**：每個回應（含錯誤頁）都帶 `X-Frame-Options: DENY`、`X-Content-Type-Options`、`Referrer-Policy`、`Permissions-Policy` 與跨來源隔離標頭，CSP加上 `frame-ancestors 'none'`；`Server` 標頭不再透露版本。
 - **金鑰檔優先**：`api_key_env` 會先讀 `<變數>_FILE` 指的檔案或 `/run/secrets/<變數小寫>`，最後才讀環境變數。機密防護檢查新增兩項：設定檔模型的金鑰放在環境變數時提醒，任何模型的網址夾帶金鑰時列為必修。
 
 **English**
@@ -24,6 +27,9 @@ First part of conversations: model management. Colleagues, groups, approval card
 - **Country of origin**: detected from the model name and the vendor (xVITA and TAIDE Taiwan; Claude, GPT, Gemma, Llama and Nemotron US; Mistral France), otherwise the administrator picks. Chinese models (Qwen, DeepSeek, GLM, Kimi, MiniMax and others) are always marked China, cannot be relabelled, and are refused by default. `[models]` in the config file can pin both policies, which the page then cannot change.
 - **Native Anthropic adapter** (`api = "anthropic"`): the Messages API rather than the OpenAI-compatible layer, since only the native one caches prompts and group conversations resend a long history every turn. Streaming, tools, images, thinking blocks replayed as received (dropped and resent once when an edited history breaks their signature), refusals and server-side fallback. New presets `anthropic`, `gemini` and `xstudio`.
 - **Model identity**: the system prompt used to make every model say it runs on-premises; a cloud model now states its real name.
+- **SSDLC (medium level)**: a security plan (`docs/SECURITY_PLAN.md`: protection level, data classification, incident response) and a STRIDE threat model (`docs/THREAT_MODEL.md`); CI adds an SBOM (syft, CycloneDX), grype, an OWASP ZAP baseline and Dependabot; `tests/security/` checks route by route that anonymous calls get 401, an ordinary account gets 403 on admin routes, and nobody reaches another person's conversations, transcripts or files; the SSDF, ASVS and OWASP Top 10 checklists for delivery are in `手冊/資安證據/`.
+- **`/api/notify` for administrators only**: any signed-in account could push to every notification channel; now only administrators and the node token can.
+- **Browser hardening headers**: every response, error pages included, carries `X-Frame-Options: DENY`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy` and cross-origin isolation headers; the CSP adds `frame-ancestors 'none'`; the `Server` header no longer gives the version.
 - **Key files first**: `api_key_env` reads the file named by `<VAR>_FILE` or `/run/secrets/<var>` before the variable. Two new security checks: a config-file model taking its key from the environment (advice), and any model address carrying a key (must fix).
 
 ## 2.0.0 — 2026-11-23

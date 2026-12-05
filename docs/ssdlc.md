@@ -173,6 +173,13 @@ CI gates on every push and pull request (`.github/workflows/`):
 | SAST | bandit (fails on any finding) | `security.yml` |
 | Dependency audit | pip-audit | `security.yml` (also weekly, scheduled) |
 | Secret scan, full history | gitleaks | `security.yml` |
+| Cross-account access control (anonymous, ordinary account on admin routes, IDOR) | pytest `tests/security/` | `ci.yml` |
+| SBOM (source and installed environment, CycloneDX) | syft | `security.yml` |
+| SBOM vulnerabilities (fail on critical) | grype | `security.yml` |
+| DAST baseline (warnings fail too) | OWASP ZAP | `security.yml` |
+| Dependency and Actions updates | Dependabot (weekly) | `.github/dependabot.yml` |
+
+Protection level, data classification, incident response and the STRIDE threat model are in [SECURITY_PLAN.md](SECURITY_PLAN.md) and [THREAT_MODEL.md](THREAT_MODEL.md) (Traditional Chinese); the delivery checklists are in `手冊/資安證據/`.
 
 A pull request that reduces coverage of a trust boundary (removing a
 validation, widening a permission) must say so explicitly in its description.
