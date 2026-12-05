@@ -96,11 +96,13 @@ jobs:
   dast:
     name: DAST (OWASP ZAP baseline)
     runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-latest"' || '["self-hosted","xharness"]') }}
-    # .50 同一時間只起一個受測實例，埠固定才不互撞
-    concurrency: xharness-dast-50
+    # 共用一個群組時，第三支排隊的工作會把第二支取消；改成每個分支一組，埠改成執行時挑空的，多支同時跑才不互撞
+    concurrency:
+      group: dast-${{ github.ref }}
+      cancel-in-progress: true
     env:
       # .50 的 CI 用 rootless Docker，容器連主機回環要走 10.0.2.2；GitHub 代管機器用 host 網路
-      ZAP_TARGET: ${{ github.event.pull_request.head.repo.fork && 'http://127.0.0.1:3981/' || 'http://10.0.2.2:3981/' }}
+      ZAP_HOST: ${{ github.event.pull_request.head.repo.fork && '127.0.0.1' || '10.0.2.2' }}
       ZAP_NET: ${{ github.event.pull_request.head.repo.fork && '--network=host' || '--network=bridge' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
@@ -118,15 +120,17 @@ jobs:
           mkdir -p "$XHARNESS_HOME"
           printf '%s\n' 'default_provider = "local"' '[providers.local]' 'base_url = "http://127.0.0.1:9/v1"' 'model = "none"' \
             '[auth]' 'backend = "local"' > "$RUNNER_TEMP/zap.toml"
-          nohup xharness --config "$RUNNER_TEMP/zap.toml" --port 3981 --no-open web > "$RUNNER_TEMP/xharness.log" 2>&1 &
-          for i in $(seq 1 30); do curl -sf http://127.0.0.1:3981/ >/dev/null && break; sleep 1; done
-          curl -sf http://127.0.0.1:3981/ >/dev/null || { cat "$RUNNER_TEMP/xharness.log"; exit 1; }
+          PORT=$(python -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+          echo "PORT=$PORT" >> "$GITHUB_ENV"
+          nohup xharness --config "$RUNNER_TEMP/zap.toml" --port "$PORT" --no-open web > "$RUNNER_TEMP/xharness.log" 2>&1 &
+          for i in $(seq 1 30); do curl -sf "http://127.0.0.1:$PORT/" >/dev/null && break; sleep 1; done
+          curl -sf "http://127.0.0.1:$PORT/" >/dev/null || { cat "$RUNNER_TEMP/xharness.log"; exit 1; }
       # 不加 -I：警告也算失敗。已審視的規則寫在 .zap/rules.tsv，降級一律附理由
       # ZAP 在容器裡以非 root 使用者寫報告
       - run: |
           chmod a+w .zap
           docker run --rm $ZAP_NET -v "$PWD/.zap:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable \
-            zap-baseline.py -t "$ZAP_TARGET" -c rules.tsv -r zap-report.html -J zap-report.json
+            zap-baseline.py -t "http://$ZAP_HOST:$PORT/" -c rules.tsv -r zap-report.html -J zap-report.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: always()
         with:
