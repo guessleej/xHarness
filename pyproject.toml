@@ -35,7 +35,7 @@ xharness = "xharness.cli:main"
 dev = ["pytest>=9.2.0", "cryptography>=50.0.2"]
 desktop = ["pywebview>=6"]
 secure = ["cryptography>=50.0.2"]
-build = ["pywebview>=6", "pyinstaller>=6.16", "cryptography>=50.0.2"]
+build = ["pywebview>=6", "pyinstaller>=6.22.3", "cryptography>=50.0.2"]
 
 [tool.setuptools.packages.find]
 include = ["xharness*"]
