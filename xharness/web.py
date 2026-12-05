@@ -1093,6 +1093,7 @@ SECURITY_HEADERS = (
     ("X-Frame-Options", "DENY"),
     ("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()"),
     ("Cross-Origin-Opener-Policy", "same-origin"),
+    ("Cross-Origin-Embedder-Policy", "require-corp"),
     ("Cross-Origin-Resource-Policy", "same-origin"),
 )
 
@@ -2526,7 +2527,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
 <div class="gate" id="gate"><span class="glow"></span><div class="card">
   <div class="logo"><span class="mark"><svg viewBox="0 0 16 16"><path d="M3 3 13 13M13 3 3 13"/></svg></span><span class="word">xHarness</span></div>
   <p id="gate-sub">請以你的帳號登入。</p>
-  <form id="gate-form" autocomplete="on">
+  <form id="gate-form" method="post" autocomplete="on">
     <div id="gate-users">
       <label for="gate-user">帳號</label>
       <input id="gate-user" name="username" autocomplete="username" autocapitalize="off" spellcheck="false" required>
@@ -2763,7 +2764,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
 
         <div id="adm-usr" hidden>
           <div class="sect"><h2>帳號</h2><span class="m">停用不刪除，歷史用量才歸得了戶。</span></div>
-          <form class="uform" id="usr-form">
+          <form class="uform" id="usr-form" method="post">
             <input class="field" id="usr-name" placeholder="帳號" autocapitalize="off" spellcheck="false" required>
             <input class="field" id="usr-display" placeholder="顯示名稱">
             <input class="field" id="usr-pass" type="password" placeholder="密碼（至少 8 字）" autocomplete="new-password" required>

@@ -5,9 +5,14 @@ updates:
     directory: /
     schedule: { interval: weekly, day: monday, time: "09:00", timezone: Asia/Taipei }
     open-pull-requests-limit: 10
+    # 新發行的版本先放一週再升：被植入的套件多半在幾天內就會被發現下架
+    cooldown:
+      default-days: 7
     groups:
       minor-and-patch:
         update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly, day: monday, time: "09:00", timezone: Asia/Taipei }
+    cooldown:
+      default-days: 7

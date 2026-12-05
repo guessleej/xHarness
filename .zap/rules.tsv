@@ -1,1 +1,6 @@
 # .zap/rules.tsv — 已審視的 ZAP 規則調整。格式：規則id<TAB>WARN|IGNORE|FAIL<TAB>理由
+10055	IGNORE	CSP的script-src與style-src仍為unsafe-inline：介面是單一檔案內嵌，已列威脅模型缺口第4項（116年6月30日改nonce）；其餘指令（default-src、connect-src、frame-ancestors、base-uri、form-action）已收緊
+10111	IGNORE	Authentication Request Identified：資訊性，只是辨識出登入表單
+10027	IGNORE	Suspicious Comments：內嵌腳本的變數名稱含token、password等字，已人工檢視，無內部資訊
+10109	IGNORE	Modern Web Application：資訊性，單頁應用
+10049	IGNORE	Cacheability：資訊性；API回應已設no-store，頁面設no-cache以便升級後立即換新
