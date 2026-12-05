@@ -1737,7 +1737,8 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 if action in ("create", "update"):
                     saved = store.save(name, form, who, create=action == "create", key=key)
                     app.reload_models()
-                    detail = f"{saved['name']} {saved['model']} @ {saved['endpoint']}" + ("（換金鑰）" if key is not None else "")
+                    detail = f"{saved['name']} {saved['model']} @ {saved['endpoint']}" + \
+                        ("" if key is None else "（含金鑰）" if action == "create" else "（換金鑰）")
                     app.users.audit(f"model-{action}", who, True, detail)
                     self._json(200, saved)
                     return
@@ -2423,6 +2424,7 @@ body:not(.view-agent) #agent{display:none}
 .chrow .field{width:100%;box-sizing:border-box}
 .chrow .chhint{font-size:14px;color:var(--ink-2);margin-top:4px;line-height:1.6}
 .mdpol{background:var(--surface);border-radius:16px;padding:14px 18px;box-shadow:var(--shadow-sm);margin-bottom:14px;display:flex;flex-direction:column;gap:10px}
+.chform>.prow{display:flex;align-items:center;gap:10px;margin:8px 0 14px}
 .mdpol .prow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:15px}
 .mdpol .prow b{min-width:7em}
 .mdpol .ph{font-size:14px;color:var(--ink-2);line-height:1.6}
@@ -4548,14 +4550,21 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     const f=$('#md-form'),m=mdEditing.m,pid=mdEditing.preset;f.textContent='';
     const preset=mdData.presets.find(p=>p.id===pid)||null;
     f.appendChild(h('h3',null,m?'編輯「'+m.label+'」':'加入模型'));
-    if(!m){
+    if(!m&&pid){
+      const p=pid==='_other'?{label:'其他OpenAI相容服務'}:preset,bar=h('div','prow');
+      bar.append(h('span','pill',p.label));
+      const again=h('button','btn sm quiet','換一個服務');again.type='button';again.onclick=()=>{mdEditing.preset='';renderMdForm();};
+      bar.appendChild(again);f.appendChild(bar);
+    }
+    if(!m&&!pid){
       const pick=(title,ids)=>{
         f.appendChild(h('div','mdgroup',title));
         const g=h('div','chtypes');
         ids.forEach(id=>{
           const p=id==='_other'?{label:'其他OpenAI相容服務',notes:'自己填網址'}:mdData.presets.find(x=>x.id===id);if(!p)return;
           const b=h('button','chtype'+(pid===id?' on':''));b.type='button';
-          b.append(h('b',null,p.label),h('span',null,id==='_other'?'自己填網址與模型名稱。':p.origin?'來源國：'+mdData.origins[p.origin]:LOCAL_PRESETS.includes(id)?'裝在自己的機器上':'轉接多家模型，依模型判斷來源國'));
+          b.append(h('b',null,p.label),h('span',null,id==='_other'?'自己填網址與模型名稱。':id==='xstudio'?'公司的模型閘道，金鑰與額度由它管':
+            p.origin?'來源國：'+mdData.origins[p.origin]:LOCAL_PRESETS.includes(id)?'裝在自己的機器上':'轉接多家模型，依模型判斷來源國'));
           b.onclick=()=>{mdEditing.preset=id;renderMdForm();};g.appendChild(b);
         });
         f.appendChild(g);

@@ -115,3 +115,11 @@ def test_azure_openai_preset_needs_your_resource():
                            "base_url": "https://xcloud.openai.azure.com/openai/v1"})
     assert merged == {"base_url": "https://xcloud.openai.azure.com/openai/v1", "api_key_env": "AZURE_OPENAI_API_KEY",
                       "model": "gpt-4o-deploy"}
+
+
+def test_failed_tests_are_explained():
+    from xharness.providers import explain
+
+    assert explain("LLM request failed: 401 Unauthorized {...}").startswith("金鑰不對或已失效（服務回401）")
+    assert explain("LLM request failed: 503 Service Unavailable").startswith("服務端出錯（503）")
+    assert explain("LLM request failed: cannot reach http://x (refused)").startswith("連不到服務")

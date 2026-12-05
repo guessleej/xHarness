@@ -31,7 +31,7 @@ PRESETS: dict[str, dict[str, Any]] = {
     "vllm": {"label": "vLLM", "base_url": "http://127.0.0.1:8000/v1", "local": True, "notes": "vllm serve --enable-auto-tool-choice --tool-call-parser <parser>"},
     "lmstudio": {"label": "LM Studio", "base_url": "http://127.0.0.1:1234/v1", "local": True, "notes": "LM Studio local server"},
     "litellm": {"label": "LiteLLM", "base_url": "http://127.0.0.1:4000/v1", "api_key_env": "LITELLM_API_KEY", "local": True, "notes": "LiteLLM proxy / gateway"},
-    "xstudio": {"label": "xStudio 閘道", "base_url": "https://YOUR-XSTUDIO/v1", "api_key_env": "XSTUDIO_API_KEY", "local": True,
+    "xstudio": {"label": "xStudio閘道", "base_url": "https://YOUR-XSTUDIO/v1", "api_key_env": "XSTUDIO_API_KEY", "local": True,
                 "notes": "set base_url to your xStudio gateway; it keeps the vendor keys, quotas and billing"},
     "anthropic": {"label": "Anthropic", "base_url": "https://api.anthropic.com/v1", "api": "anthropic", "api_key_env": "ANTHROPIC_API_KEY",
                   "local": False, "origin": "us", "notes": "native Messages API: prompt caching and signed thinking blocks"},
@@ -130,6 +130,24 @@ def probe_provider(name: str, provider: dict[str, Any], timeout: float = 5.0) ->
 
 
 TEST_PROMPT = "Reply with the single word OK."
+#: What an administrator can do about a failed test, by HTTP status.
+FAILURES = {401: "金鑰不對或已失效", 403: "這把金鑰沒有使用這個模型的權限", 404: "網址或模型名稱不對",
+            429: "服務限流或額度用完", 400: "服務不接受這個請求，多半是模型名稱不對"}
+
+
+def explain(error: str) -> str:
+    """The cause in words the model page can show, with the service's own message kept after it."""
+    found = re.search(r"failed: (\d{3}) ", error)
+    code = int(found.group(1)) if found else 0
+    if code in FAILURES:
+        head = f"{FAILURES[code]}（服務回{code}）"
+    elif code >= 500:
+        head = f"服務端出錯（{code}），稍後再試"
+    elif "cannot reach" in error or "timed out" in error.lower():
+        head = "連不到服務：確認網址、連接埠與防火牆"
+    else:
+        head = "測試失敗"
+    return f"{head}。{error}"[:300]
 
 
 def chat_test(provider: dict[str, Any], timeout: float = 60.0) -> tuple[bool, str, int]:
@@ -145,7 +163,7 @@ def chat_test(provider: dict[str, Any], timeout: float = 60.0) -> tuple[bool, st
     try:
         reply = adapter.stream([{"role": "user", "content": TEST_PROMPT}], [])
     except (RuntimeError, ValueError, OSError) as error:
-        return False, str(error)[:300], int((time.monotonic() - started) * 1000)
+        return False, explain(str(error)), int((time.monotonic() - started) * 1000)
     took = int((time.monotonic() - started) * 1000)
     text = (reply.content or "").strip()
     return True, (text[:80] or "（有回應，但沒有文字）"), took
