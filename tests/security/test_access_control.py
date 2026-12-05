@@ -221,11 +221,16 @@ def test_a_cloud_model_key_never_reaches_an_ordinary_account(server):
 def test_every_response_carries_the_browser_hardening(server):
     client, _ = server
     conn = http.client.HTTPConnection("127.0.0.1", client.port, timeout=10)
-    for path in ("/", "/api/conversations", "/nope"):
-        conn.request("GET", path)
+    # One kept-alive connection, page first: the page's looser policy must not carry over to the next response.
+    for method, path in (("GET", "/"), ("GET", "/api/conversations"), ("GET", "/nope"), ("POST", "/")):
+        conn.request(method, path, body=b"" if method == "POST" else None)
         response = conn.getresponse()
         response.read()
         assert response.getheader("X-Frame-Options") == "DENY", path
         assert response.getheader("X-Content-Type-Options") == "nosniff", path
         assert response.getheader("Server") == "xharness", path
+        csp = response.getheader("Content-Security-Policy") or ""
+        page = method == "GET" and path == "/"
+        assert ("script-src" in csp) is page, (method, path, csp)
+        assert page or csp.startswith("default-src 'none'"), (method, path, csp)
     conn.close()

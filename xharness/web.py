@@ -1096,6 +1096,12 @@ SECURITY_HEADERS = (
     ("Cross-Origin-Embedder-Policy", "require-corp"),
     ("Cross-Origin-Resource-Policy", "same-origin"),
 )
+PAGE_CSP = (
+    "default-src 'self'; img-src 'self' data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+    "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+)
+# JSON, errors and everything else that is not the page itself: nothing in them may load or run.
+API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 
 
 def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]:
@@ -1111,6 +1117,8 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
             # Every response, error pages from the standard library included, gets the same hardening.
             for name, value in SECURITY_HEADERS:
                 self.send_header(name, value)
+            # Popped so a kept-alive connection's next response falls back to the strict policy.
+            self.send_header("Content-Security-Policy", self.__dict__.pop("_csp", API_CSP))
             super().end_headers()
 
         def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
@@ -1139,7 +1147,7 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
             self.send_header("Content-Length", str(len(data)))
             # Revalidate on every load: after an upgrade a cached page kept running the old interface.
             self.send_header("Cache-Control", "no-cache")
-            self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+            self._csp = PAGE_CSP
             self.end_headers()
             self.wfile.write(data)
 

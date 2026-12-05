@@ -30,7 +30,7 @@
 | 條 | 要求 | 做法 | 證據 | 狀態 |
 |---|---|---|---|---|
 | 3.1 | 防XSS的輸出編碼 | 介面以DOM節點組出內容，模型與使用者文字一律當文字放入，不經HTML解析 | `xharness/web.py`的`md()`、`h()` | 符合 |
-| 3.2 | CSP | `default-src 'self'`、`connect-src 'self'`、`frame-ancestors 'none'`、`base-uri 'none'`、`form-action 'self'`；腳本與樣式仍為`'unsafe-inline'` | `xharness/web.py`的`_html` | 部分：改nonce或拆出靜態檔，116年6月30日（威脅模型缺口第4項） |
+| 3.2 | CSP | 頁面：`default-src 'self'`、`connect-src 'self'`、`frame-ancestors 'none'`、`base-uri 'none'`、`form-action 'self'`，腳本與樣式仍為`'unsafe-inline'`；頁面以外的回應（API、錯誤）一律`default-src 'none'` | `xharness/web.py`的`PAGE_CSP`、`API_CSP`；`tests/security/test_access_control.py::test_every_response_carries_the_browser_hardening` | 部分：改nonce或拆出靜態檔，116年6月30日（威脅模型缺口第4項） |
 | 3.3 | Cookie旗標；弱點掃描器能維持登入 | 目前不用cookie，權杖走`Authorization`標頭 | — | 待補：登入cookie（`HttpOnly; SameSite=Strict`、https加`Secure`）與`Origin`檢查，116年1月31日（威脅模型缺口第3項） |
 | 3.4 | 防點擊劫持 | `frame-ancestors 'none'`＋`X-Frame-Options: DENY`，所有回應都帶 | `tests/security/`的`test_every_response_carries_the_browser_hardening` | 符合 |
 | 3.5 | CORS與跨站請求 | 不送任何CORS標頭；POST必須帶`X-XHarness-Client`自訂標頭 | `tests/test_web.py::test_csrf_and_host_guards` | 符合 |

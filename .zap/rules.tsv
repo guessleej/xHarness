@@ -4,3 +4,4 @@
 10027	IGNORE	Suspicious Comments：內嵌腳本的變數名稱含token、password等字，已人工檢視，無內部資訊
 10109	IGNORE	Modern Web Application：資訊性，單頁應用
 10049	IGNORE	Cacheability：資訊性；API回應已設no-store，頁面設no-cache以便升級後立即換新
+10202	IGNORE	Absence of Anti-CSRF Tokens：防CSRF不靠表單權杖。兩張表單由腳本送出，所有POST必須帶自訂標頭X-XHarness-Client，跨站請求會觸發CORS預檢而永不放行，伺服器也不送CORS標頭（tests/test_web.py::test_csrf_and_host_guards）；method=post只為腳本載入失敗時密碼不進網址。見威脅模型第1節CSRF列
