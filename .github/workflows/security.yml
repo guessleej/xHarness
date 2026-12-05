@@ -85,7 +85,7 @@ jobs:
           for f in sbom-source sbom-installed; do
             grype "sbom:$f.cdx.json" --fail-on critical -o table | tee "grype-$f.txt"
           done
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
           name: sbom-cyclonedx-${{ github.sha }}
@@ -131,7 +131,7 @@ jobs:
           chmod a+w .zap
           docker run --rm $ZAP_NET -v "$PWD/.zap:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable \
             zap-baseline.py -t "http://$ZAP_HOST:$PORT/" -c rules.tsv -r zap-report.html -J zap-report.json
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
           name: zap-report-${{ github.sha }}
