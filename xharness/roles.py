@@ -101,29 +101,31 @@ class Role:
     max_tokens: int | None
     source: str
     path: str
-    avatar: str = ""                # "<shape> <color>", see AVATAR_SHAPES and AVATAR_COLORS
+    avatar: str = ""                # "<shape> <color> [<eyes>]", see AVATAR_SHAPES, AVATAR_COLORS, AVATAR_EYES
     section: str = ""               # the chat-list section this colleague is filed under
 
     def public(self) -> dict[str, Any]:
-        shape, color = avatar_of(self)
+        shape, color, eyes = avatar_of(self)
         return {"name": self.name, "description": self.description, "tools": list(self.tools) if self.tools else None,
                 "model": self.model, "max_turns": self.max_turns, "max_tokens": self.max_tokens, "source": self.source,
-                "avatar": {"shape": shape, "color": color}, "section": self.section}
+                "avatar": {"shape": shape, "color": color, "eyes": eyes}, "section": self.section}
 
 
 AVATAR_SHAPES = ("circle", "square", "cloud", "triangle")
 #: Soft colours an avatar may take; the face on top is drawn, so no text sits on them.
 AVATAR_COLORS = ("#8fa3b8", "#9cb7a7", "#c9b89c", "#a896aa", "#c7a08e", "#8db3c7", "#a5abb1")
+AVATAR_EYES = ("dot", "oval", "sleepy", "bean")
 MAX_SECTION_CHARS = 20
 
 
-def avatar_of(role: Role) -> tuple[str, str]:
-    """The role's avatar, or a stable one derived from its name."""
-    shape, _, color = role.avatar.partition(" ")
-    if shape in AVATAR_SHAPES and color in AVATAR_COLORS:
-        return shape, color
+def avatar_of(role: Role) -> tuple[str, str, str]:
+    """The role's avatar, or a stable one derived from its name; a missing eye style is derived too."""
     seed = sum(ord(ch) for ch in role.name)
-    return AVATAR_SHAPES[seed % len(AVATAR_SHAPES)], AVATAR_COLORS[seed % len(AVATAR_COLORS)]
+    parts = role.avatar.split()
+    eyes = parts[2] if len(parts) > 2 and parts[2] in AVATAR_EYES else AVATAR_EYES[seed // 7 % len(AVATAR_EYES)]
+    if len(parts) >= 2 and parts[0] in AVATAR_SHAPES and parts[1] in AVATAR_COLORS:
+        return parts[0], parts[1], eyes
+    return AVATAR_SHAPES[seed % len(AVATAR_SHAPES)], AVATAR_COLORS[seed % len(AVATAR_COLORS)], eyes
 
 
 def _int(value: str | None) -> int | None:
@@ -176,10 +178,11 @@ def render_role(fields: dict[str, Any]) -> str:
     if prompt.startswith("---"):
         raise RoleError("負責的事不能用---開頭")
     shape, color = str(fields.get("shape") or ""), str(fields.get("color") or "")
-    if shape not in AVATAR_SHAPES or color not in AVATAR_COLORS:
-        raise RoleError("請從清單裡挑頭像的形狀與顏色")
+    eyes = str(fields.get("eyes") or AVATAR_EYES[0])
+    if shape not in AVATAR_SHAPES or color not in AVATAR_COLORS or eyes not in AVATAR_EYES:
+        raise RoleError("請從清單裡挑頭像的形狀、顏色與眼睛")
     lines = ["---", f"name: {name}", f"description: {_one_line(fields.get('description'), MAX_DESCRIPTION_CHARS)}",
-             f"avatar: {shape} {color}"]
+             f"avatar: {shape} {color} {eyes}"]
     section = _one_line(fields.get("section"), MAX_SECTION_CHARS)
     if section:
         lines.append(f"section: {section}")

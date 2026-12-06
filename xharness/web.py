@@ -867,7 +867,7 @@ class WebApp:
 
     def colleagues(self, user: Any) -> dict[str, Any]:
         """The colleague page: everyone this person can talk to, and what a new one may use."""
-        from .roles import AVATAR_COLORS, AVATAR_SHAPES
+        from .roles import AVATAR_COLORS, AVATAR_EYES, AVATAR_SHAPES
 
         own, shared = self._colleague_roots(user)
         items = []
@@ -882,6 +882,7 @@ class WebApp:
                   if p["name"] != "auto"]
         tools = sorted(t["name"] for t in self.tools(user)["tools"])
         return {"items": items, "models": usable, "shapes": list(AVATAR_SHAPES), "colors": list(AVATAR_COLORS),
+                "eyes": list(AVATAR_EYES),
                 "tools": tools, "can_share": shared is not None}
 
     def _role_store(self, user: Any) -> Any:
@@ -963,9 +964,12 @@ class WebApp:
         items = sorted(rows.values(), key=lambda r: (-int(r["pending"] > 0), -float(r["time"] or 0)))
         for name, info in colleagues.items():
             if name not in talked:
+                path = roles[name].path
+                since = os.path.getmtime(path) if os.path.isfile(path) else None
                 items.append({"session": None, "conv": None, "chat": {"kind": "colleague", "name": name, "colleague": name},
                               "colleague": info, "section": chats.section_of({"kind": "colleague", "colleague": name}, colleagues),
-                              "title": "", "last": "", "time": None, "state": "idle", "pending": 0, "unread": False})
+                              "title": "", "last": "", "time": None, "since": since, "state": "idle", "pending": 0,
+                              "unread": False})
         sections = list(dict.fromkeys(["助手", "群組"] + [i["section"] for i in items] + ["外部頻道"]))
         return {"sections": sections, "items": items, "modes": chats.GROUP_MODES,
                 "limits": {"members": [chats.MIN_MEMBERS, chats.MAX_MEMBERS], "rounds": chats.MAX_ROUNDS}}
@@ -2562,10 +2566,10 @@ body:not(.view-agent) #agent{display:none}
 body:not(.view-team) #team{display:none}
 body:not(.view-group) #groupnew{display:none}
 .page-in.narrow{max-width:760px}
-.chathead{display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap;margin:6px 4px 12px}
-.chathead .eyebrow{font-size:14px;font-weight:700;color:var(--brand);letter-spacing:.04em}
+.chathead{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:10px 4px 12px}
+.chathead .eyebrow{display:none}
 .chathead h1{margin:2px 0 2px;font-size:28px;line-height:1.25}
-.chathead p{margin:0;color:var(--ink-2);font-size:15px}
+.chathead p{margin:0;color:var(--warn);font-size:15px;font-weight:700}
 .chathead .grow{flex:1}
 .newwrap{position:relative}
 .newwrap .menu{min-width:300px}
@@ -2574,32 +2578,42 @@ body:not(.view-group) #groupnew{display:none}
 .newwrap .mitem span{font-size:14px;color:var(--ink-2)}
 .lsearch{margin:0 0 10px}
 .lsearch input{font-size:16px}
-.clist{background:var(--surface);border-radius:20px;box-shadow:var(--shadow-sm);padding:6px 6px 10px}
+.clist{padding:0 0 10px}
 .drawer .clist{background:transparent;box-shadow:none;padding:0}
-.csec-h{display:flex;align-items:center;gap:6px;width:100%;border:0;background:transparent;cursor:pointer;
-  font:inherit;font-size:15px;font-weight:700;color:var(--ink-2);padding:14px 12px 6px}
-.csec-h svg{width:16px;height:16px;transition:transform .2s var(--ease)}
-.csec.shut .csec-h svg{transform:rotate(-90deg)}
+.csec-h{display:flex;align-items:center;gap:6px;padding:18px 4px 4px 8px}
+.csec:first-child .csec-h{padding-top:6px}
+.csec-t{display:inline-flex;align-items:center;gap:7px;border:0;background:transparent;cursor:pointer;font:inherit;
+  font-size:16px;font-weight:700;color:var(--ink-2);padding:4px;border-radius:8px}
+.csec-t:hover{color:var(--ink)}
+.csec-t svg{width:18px;height:18px;flex:none}
+.csec-t .chev{width:16px;height:16px;transition:transform .2s var(--ease)}
+.csec.shut .csec-t .chev{transform:rotate(-90deg)}
 .csec.shut .crows{display:none}
-.csec-h .n{font-weight:400;color:var(--ink-2)}
+.csec-t .n{font-weight:500;font-size:14px;color:var(--ink-2)}
+.csec-t .n:empty{display:none}
+.csec-hit{font-size:16px;font-weight:700;color:var(--ink-2)}
+.csec-m{position:relative;margin-left:auto}
+.csec-m .iconbtn svg{fill:currentColor;stroke:none}
+.csec-m .menu{min-width:max-content}
+.csec-m .mitem{font-size:16px;white-space:nowrap}
 .crow{display:flex;gap:14px;align-items:center;width:100%;text-align:left;border:0;background:transparent;cursor:pointer;
-  padding:10px 12px;border-radius:14px;color:inherit;font:inherit;transition:background .15s}
+  padding:12px 10px;border-radius:16px;color:inherit;font:inherit;transition:background .15s}
 .crow:hover{background:var(--surface-2)}
 .crow.on{background:var(--tint)}
 .cav{display:inline-grid;place-items:center;flex:none}
 .cav svg{width:100%;height:100%;display:block}
-.cstack{position:relative;width:52px;height:52px;flex:none}
+.cstack{position:relative;width:56px;height:56px;flex:none}
 .cstack .cav{position:absolute}
 .cstack .cav:nth-child(1){left:0;top:0}.cstack .cav:nth-child(2){right:0;top:2px}.cstack .cav:nth-child(3){left:6px;bottom:0}
 .cstack .more{position:absolute;right:-2px;bottom:-2px;min-width:26px;height:26px;border-radius:13px;background:var(--surface-3);
   color:var(--ink);font-size:14px;font-weight:700;display:grid;place-items:center;padding:0 5px;box-shadow:0 0 0 2px var(--surface)}
 .cb{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .cb .ct,.cb .cl{display:flex;align-items:baseline;gap:8px;min-width:0}
-.cb .ct .cn{font-size:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none;max-width:70%}
-.cb .ct .cm{font-size:15px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.cb .ct .cn{font-size:20px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none;max-width:70%}
+.cb .ct .cm{font-size:16px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .cb .ct .grow{flex:1}
-.cb .ct .cd{font-size:14px;color:var(--ink-2);white-space:nowrap;flex:none}
-.cb .cl .cx{font-size:16px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
+.cb .ct .cd{font-size:15px;color:var(--ink-2);white-space:nowrap;flex:none}
+.cb .cl .cx{font-size:17px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
 .cb .cl .cu{flex:none;font-size:14px;font-weight:700;color:#fff;background:var(--brand);border-radius:99px;padding:1px 9px}
 .cb .cl .pill{font-size:14px}
 .cmore{display:block;margin:4px 12px 0;border:0;background:transparent;color:var(--brand);font:inherit;font-size:15px;font-weight:700;cursor:pointer;padding:6px 0}
@@ -2924,7 +2938,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
         <div class="landing" id="landing">
           <div class="chathead">
             <div><div class="eyebrow" id="hero-eyebrow">xHarness</div><h1 id="hero-title">交談</h1>
-              <p id="hero-sub">跟助理、同事或群組講話；要改東西之前一定先問你。</p></div>
+              <p id="hero-sub" hidden></p></div>
             <span class="grow"></span>
             <div class="newwrap">
               <button class="btn primary" id="btn-newchat" aria-haspopup="true" aria-expanded="false">
@@ -2947,7 +2961,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
         <div class="composer" id="composer">
           <div class="cmdpop" id="cmdpop" role="listbox" aria-label="指令" hidden></div>
           <div class="queued" id="queued"></div>
-          <textarea id="input" rows="1" placeholder="交代一件事，或輸入 / 看指令（Enter 送出，Shift+Enter 換行）"></textarea>
+          <textarea id="input" rows="1" placeholder="直接交代助理一件事（Enter送出）" aria-label="交代一件事，或輸入 / 看指令"></textarea>
           <div class="cbar">
             <button class="iconbtn" id="btn-attach" title="附加圖片或檔案（也可以直接貼上圖片）" aria-label="附加圖片或檔案">
               <svg class="i" viewBox="0 0 24 24"><path d="M21 11.5 12.5 20a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg></button>
@@ -3343,7 +3357,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
 
   function setPlan(on){planOn=!!on;$('#btn-plan').classList.toggle('on',planOn);document.body.classList.toggle('plan-on',planOn);
     $('#btn-plan').textContent=planOn?'計畫模式：開':'計畫模式';
-    input.placeholder=planOn?'計畫模式：說要做什麼，模型會先提計畫給你核准':'交代一件事，或輸入 / 看指令（Enter 送出，Shift+Enter 換行）';}
+    if(planOn)input.placeholder='計畫模式：說要做什麼，模型會先提計畫給你核准';else setChatHead(currentChat);}
   async function planCommand(on){
     if(!conv)await newConversation();
     try{const r=await api('/api/conversations/'+conv+'/commands',{method:'POST',body:{line:'/plan '+(on?'on':'off')}});setPlan(r.data&&r.data.plan_mode);toast(r.text);}
@@ -3828,12 +3842,12 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
   function renderLanding(){renderChats();}
 
   // ---- chats: the list is the home page, and the drawer when a chat is open -------
-  let chatData={sections:[],items:[],modes:{},limits:{members:[2,6],rounds:6}},mateData={items:[],models:[],shapes:[],colors:[],tools:[],can_share:false};
+  let chatData={sections:[],items:[],modes:{},limits:{members:[2,6],rounds:6}},mateData={items:[],models:[],shapes:[],colors:[],eyes:[],tools:[],can_share:false};
   let chatQuery='',chatAll='',mateEditing=null,groupDraft=null;
   const chatSigs={};
   let collapsed=[];try{collapsed=JSON.parse(localStorage.getItem('xh-collapsed')||'[]');}catch(e){}
   const SECTION_ROWS=6;
-  const ASSISTANT_FACE={shape:'square',color:'#a5abb1'};
+  const ASSISTANT_FACE={shape:'square',color:'#8fa3b8',eyes:'oval'};
   const FACES={circle:'<circle cx="24" cy="24" r="20"/>',square:'<rect x="5" y="5" width="38" height="38" rx="12"/>',
     cloud:'<path d="M14 41a9.5 9.5 0 0 1-2.6-18.6A12.5 12.5 0 0 1 35.6 18 10 10 0 0 1 36 41Z"/>',
     triangle:'<path d="M24 5c2.2 0 3.6 1.2 4.8 3.3l14.4 25.4c2.3 4.1.2 7.3-4.4 7.3H9.2c-4.6 0-6.7-3.2-4.4-7.3L19.2 8.3C20.4 6.2 21.8 5 24 5Z"/>'};
@@ -3841,18 +3855,38 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     debate:'成員分成正反兩方輪流辯論，最後由主持人評判。',
     review:'第一位成員寫稿，其他成員審，直到大家都通過或輪數用完。',
     free:'由主持人決定下一位誰講、什麼時候結束。'};
+  // Plush look: a fuzzy edge and soft speckles from noise, a light from the upper left, then the eyes on top.
+  const FUR_DEFS='<filter id="xh-fur" x="-12%" y="-12%" width="124%" height="124%" color-interpolation-filters="sRGB">'+
+    '<feTurbulence type="fractalNoise" baseFrequency="1.05" numOctaves="2" seed="4" result="n"/>'+
+    '<feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G" result="d"/>'+
+    '<feTurbulence type="fractalNoise" baseFrequency="2.9" numOctaves="1" seed="9" result="g"/>'+
+    '<feColorMatrix in="g" type="matrix" values="0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .8 -.4" result="w"/>'+
+    '<feComposite in="w" in2="d" operator="in" result="ws"/>'+
+    '<feMerge><feMergeNode in="d"/><feMergeNode in="ws"/></feMerge></filter>'+
+    '<filter id="xh-soft" x="-30%" y="-200%" width="160%" height="500%"><feGaussianBlur stdDeviation="1.6"/></filter>'+
+    '<radialGradient id="xh-sheen" cx="34%" cy="26%" r="80%"><stop offset="0" stop-color="#fff" stop-opacity=".5"/>'+
+    '<stop offset=".45" stop-color="#fff" stop-opacity=".1"/><stop offset="1" stop-color="#1b2530" stop-opacity=".36"/></radialGradient>';
+  const EYE_Y={circle:24,square:24,cloud:29,triangle:30};
+  const EYES={
+    dot:y=>'<circle cx="18.5" cy="'+y+'" r="3.3"/><circle cx="29.5" cy="'+y+'" r="3.3"/>',
+    oval:y=>'<rect x="16.3" y="'+(y-3.8)+'" width="4.6" height="7.6" rx="2.3"/><rect x="27.1" y="'+(y-3.8)+'" width="4.6" height="7.6" rx="2.3"/>',
+    sleepy:y=>'<path d="M15.5 '+(y+.8)+'l5.2-1.6M27.3 '+(y-.8)+'l5.2 1.6" stroke="#fff" stroke-width="2.6" stroke-linecap="round" fill="none"/>',
+    bean:y=>'<ellipse cx="18.3" cy="'+y+'" rx="4" ry="4.6"/><ellipse cx="29.7" cy="'+y+'" rx="4" ry="4.6"/>'};
   function avatar(face,size){
-    const a=face&&FACES[face.shape]?face:ASSISTANT_FACE,w=h('span','cav');
+    const a=face&&FACES[face.shape]?face:ASSISTANT_FACE,w=h('span','cav'),ns='http://www.w3.org/2000/svg';
     w.style.width=w.style.height=size+'px';
-    const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 48 48');svg.setAttribute('aria-hidden','true');
-    const body=document.createElementNS(ns,'g');body.setAttribute('fill',/^#[0-9a-f]{6}$/i.test(a.color)?a.color:'#a5abb1');body.innerHTML=FACES[a.shape];
-    const eyes=document.createElementNS(ns,'g');eyes.setAttribute('fill','#fff');
-    [16.5,27].forEach(x=>{const r=document.createElementNS(ns,'rect');[['x',x],['y',22],['width',4.5],['height',7.5],['rx',2.25]].forEach(([k,v])=>r.setAttribute(k,v));eyes.appendChild(r);});
-    svg.append(body,eyes);w.appendChild(svg);return w;
+    if(!document.getElementById('xh-fur')){const d=document.createElementNS(ns,'svg');d.setAttribute('aria-hidden','true');
+      d.setAttribute('style','position:absolute;width:0;height:0');d.innerHTML='<defs>'+FUR_DEFS+'</defs>';document.body.appendChild(d);}
+    const svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','-2 -2 52 52');svg.setAttribute('aria-hidden','true');
+    const color=/^#[0-9a-f]{6}$/i.test(a.color)?a.color:'#a5abb1',eye=EYES[a.eyes]||EYES.oval;
+    svg.innerHTML='<ellipse cx="24" cy="44.5" rx="15" ry="2.6" fill="#0b1218" opacity=".22" filter="url(#xh-soft)"/>'+
+      '<g filter="url(#xh-fur)"><g fill="'+color+'">'+FACES[a.shape]+'</g><g fill="url(#xh-sheen)">'+FACES[a.shape]+'</g></g>'+
+      '<g fill="#fff" stroke="rgba(27,37,48,.16)" stroke-width=".6">'+eye(EYE_Y[a.shape]||24)+'</g>';
+    w.appendChild(svg);return w;
   }
   function groupAvatar(members){
     const w=h('span','cstack');
-    members.slice(0,3).forEach(m=>w.appendChild(avatar(m.avatar,members.length>1?30:52)));
+    members.slice(0,3).forEach(m=>w.appendChild(avatar(m.avatar,members.length>1?32:56)));
     if(members.length>3)w.appendChild(h('span','more','+'+(members.length-3)));
     return w;
   }
@@ -3875,13 +3909,13 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
   function cloudModels(){return new Set(mateData.models.filter(m=>m.hosting!=='self-hosted').map(m=>m.name));}
   function chatRow(it){
     const k=it.chat.kind,r=h('button','crow'+(it.conv&&it.conv===conv?' on':''));r.type='button';
-    r.appendChild(chatFace(it,52));
+    r.appendChild(chatFace(it,56));
     const b=h('span','cb'),top=h('span','ct'),bot=h('span','cl');
     top.appendChild(h('b','cn',chatName(it)));
     const motto=k==='colleague'&&it.colleague?it.colleague.description:k==='group'?(chatData.modes[it.chat.mode]||'')+'・'+(it.members||[]).length+'人':'';
     if(motto)top.appendChild(h('span','cm',motto));
     top.appendChild(h('span','grow'));
-    if(it.time)top.appendChild(h('span','cd',chatDate(it.time)));
+    if(it.time||it.since)top.appendChild(h('span','cd',chatDate(it.time||it.since)));
     bot.appendChild(h('span','cx',it.state==='running'?'正在回覆…':(it.last||'還沒有訊息')));
     const cloud=cloudModels();
     if(k==='colleague'&&it.colleague&&cloud.has(it.colleague.model))bot.appendChild(h('span','pill','雲端'));
@@ -3896,6 +3930,40 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     const hay=[chatName(it),it.last,it.title,it.colleague&&it.colleague.description,(it.members||[]).map(m=>m.name).join(' ')].join(' ').toLowerCase();
     return hay.indexOf(chatQuery)>=0;
   }
+  const FIXED_SECTIONS=['助手','群組','外部頻道'];
+  function toggleSection(name){collapsed=collapsed.includes(name)?collapsed.filter(x=>x!==name):collapsed.concat(name);
+    localStorage.setItem('xh-collapsed',JSON.stringify(collapsed));renderChats();}
+  function sectionActions(name,rows){
+    const acts=[[collapsed.includes(name)?'展開這一區':'收合這一區',()=>toggleSection(name)]];
+    if(rows.length>SECTION_ROWS&&!chatAll)acts.push(['只看這一區',()=>{chatAll=name;renderChats();}]);
+    if(name==='助手')acts.push(['跟助理講話',()=>$('#nc-assistant').click()],['新增同事',()=>{showView('team');openMateForm(null);}]);
+    else if(name==='群組')acts.push(['開群組',()=>openGroupForm()]);
+    else if(!FIXED_SECTIONS.includes(name)){
+      const mates=rows.filter(it=>it.chat.kind==='colleague').map(it=>it.chat.colleague);
+      acts.push(['新增同事到「'+name+'」',()=>{showView('team');openMateForm(null,{section:name});}]);
+      if(mates.length>=2)acts.push(['用這一區的同事開群組',()=>openGroupForm({name,members:mates})]);
+    }
+    return acts;
+  }
+  function sectionHead(name,rows,shut,compact){
+    const head=h('div','csec-h'),t=h('button','csec-t');t.type='button';t.setAttribute('aria-expanded',shut?'false':'true');
+    if(!FIXED_SECTIONS.includes(name))t.insertAdjacentHTML('beforeend','<svg class="fold" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/></svg>');
+    t.append(h('span',null,name),h('span','n',rows.length?String(rows.length):''));
+    t.insertAdjacentHTML('beforeend','<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m6 9 6 6 6-6"/></svg>');
+    t.onclick=()=>toggleSection(name);head.appendChild(t);
+    if(compact)return head;
+    const wrap=h('div','csec-m'),more=h('button','iconbtn');more.type='button';
+    more.setAttribute('aria-label','「'+name+'」的動作');more.setAttribute('aria-haspopup','true');more.setAttribute('aria-expanded','false');
+    more.innerHTML='<svg class="i" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>';
+    const menu=h('div','menu');menu.setAttribute('role','menu');
+    sectionActions(name,rows).forEach(([label,act])=>{const b=h('button','mitem',label);b.type='button';b.setAttribute('role','menuitem');
+      b.onclick=e=>{e.stopPropagation();menu.classList.remove('open');more.setAttribute('aria-expanded','false');act();};menu.appendChild(b);});
+    more.onclick=e=>{e.stopPropagation();const open=!menu.classList.contains('open');
+      document.querySelectorAll('.csec-m .menu.open').forEach(x=>x.classList.remove('open'));
+      menu.classList.toggle('open',open);more.setAttribute('aria-expanded',String(open));};
+    wrap.append(more,menu);head.appendChild(wrap);return head;
+  }
+  document.addEventListener('click',e=>{if(!e.target.closest('.csec-m'))document.querySelectorAll('.csec-m .menu.open').forEach(x=>x.classList.remove('open'));});
   function renderChatBox(box,compact){
     const sig=JSON.stringify([chatData,chatQuery,chatAll,collapsed,conv,searchHits,mateData.models,compact]);
     if(chatSigs[box.id]===sig)return;chatSigs[box.id]=sig;
@@ -3906,12 +3974,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     sections.forEach(name=>{
       const rows=items.filter(it=>it.section===name);
       if(!rows.length&&(chatQuery||name==='外部頻道'))return;
-      const sec=h('div','csec'+(collapsed.includes(name)&&!chatQuery&&!chatAll?' shut':'')),head=h('button','csec-h');head.type='button';
-      head.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m6 9 6 6 6-6"/></svg>';
-      head.append(h('span',null,name),h('span','n',rows.length?'（'+rows.length+'）':''));
-      head.setAttribute('aria-expanded',sec.classList.contains('shut')?'false':'true');
-      head.onclick=()=>{collapsed=collapsed.includes(name)?collapsed.filter(x=>x!==name):collapsed.concat(name);
-        localStorage.setItem('xh-collapsed',JSON.stringify(collapsed));renderChats();};
+      const sec=h('div','csec'+(collapsed.includes(name)&&!chatQuery&&!chatAll?' shut':'')),head=sectionHead(name,rows,sec.classList.contains('shut'),compact);
       const list=h('div','crows'),limit=chatAll?rows.length:SECTION_ROWS;
       rows.slice(0,limit).forEach(it=>{shown++;list.appendChild(chatRow(it));});
       if(!rows.length)list.appendChild(h('div','cempty',name==='群組'?'還沒有群組。按「新交談」→「開群組」，挑幾位同事一起討論。':
@@ -3922,7 +3985,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     });
     if(searchHits){
       const known=new Set(chatData.items.map(it=>it.session).filter(Boolean)),hits=searchHits.filter(s=>!known.has(s.id)).slice(0,SECTION_ROWS);
-      if(hits.length){const sec=h('div','csec');sec.appendChild(h('div','csec-h','內容裡提到「'+chatQuery+'」的交談'));
+      if(hits.length){const sec=h('div','csec');sec.appendChild(h('div','csec-h csec-hit','內容裡提到「'+chatQuery+'」的交談'));
         hits.forEach(s=>{shown++;sec.appendChild(chatRow({chat:{kind:'assistant'},session:s.id,title:s.title||s.preview,last:s.snippet,time:s.mtime,state:'idle'}));});
         box.appendChild(sec);}
     }
@@ -3951,17 +4014,18 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
       await openConversation(c);refreshTasks();input.focus();
     }catch(e){toast(e.message,true);}
   }
+  var currentChat=null;
   function setChatHead(chat){
-    const who=$('#conv-who');who.textContent='';chat=chat||{kind:'assistant'};
+    currentChat=chat||null;const who=$('#conv-who');who.textContent='';chat=chat||{kind:'assistant'};
     const mate=n=>mateData.items.find(m=>m.name===n);
     if(chat.kind==='group'){who.appendChild(groupAvatar((chat.members||[]).map(n=>mate(n)||{name:n})));
       input.placeholder='跟「'+chat.name+'」說一件事，成員會用'+(chatData.modes[chat.mode]||'討論')+'的方式輪流發言（Enter送出）';}
     else if(chat.kind==='colleague'){const m=mate(chat.colleague);who.appendChild(avatar(m&&m.avatar,30));
       input.placeholder='跟'+chat.name+'說…（Enter送出，Shift+Enter換行）';}
-    else{who.appendChild(avatar(null,30));input.placeholder='交代一件事，或輸入 / 看指令（Enter送出，Shift+Enter換行）';}
+    else{who.appendChild(avatar(null,30));input.placeholder=document.body.classList.contains('landing')?'直接交代助理一件事（Enter送出）':'交代一件事，或輸入 / 看指令（Enter送出，Shift+Enter換行）';}
   }
   function backToList(){
-    if(es){es.close();es=null;}conv=null;convSession='';convTitle='';resetThread();setTitle('');setState('idle');setChatHead(null);showLanding(true);closeDrawer();refreshTasks();
+    if(es){es.close();es=null;}conv=null;convSession='';convTitle='';resetThread();setTitle('');setState('idle');showLanding(true);setChatHead(null);closeDrawer();refreshTasks();
   }
   $('#btn-back').onclick=backToList;
   function openDrawer(){document.body.classList.add('drawer-open');$('#btn-drawer').setAttribute('aria-expanded','true');$('#btn-drawer').classList.add('on');refreshTasks();}
@@ -4022,9 +4086,10 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
   }
   $('#btn-addmate').onclick=()=>openMateForm(null);
   $('#btn-team-group').onclick=()=>openGroupForm();
-  function openMateForm(m){
+  function openMateForm(m,preset){
     const seed=m?null:mateData.items.length;
-    mateEditing={m,shape:m?m.avatar.shape:mateData.shapes[(seed||0)%mateData.shapes.length],color:m?m.avatar.color:mateData.colors[(seed||0)%mateData.colors.length]};
+    mateEditing={m,shape:m?m.avatar.shape:mateData.shapes[(seed||0)%mateData.shapes.length],color:m?m.avatar.color:mateData.colors[(seed||0)%mateData.colors.length],
+      eyes:m?m.avatar.eyes:mateData.eyes[(seed||0)%mateData.eyes.length],section:(preset&&preset.section)||''};
     renderMateForm();$('#mate-form').hidden=false;$('#mate-form').scrollIntoView({behavior:'smooth',block:'start'});
   }
   function closeMateForm(){mateEditing=null;$('#mate-form').hidden=true;$('#mate-form').textContent='';}
@@ -4041,20 +4106,23 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     const name=formRow(form,'名字',field('input',{id:'mf-name',value:m?m.name:'',maxLength:64,placeholder:'例如 資深開發者'}),'不能有空格；在群組裡用這個名字稱呼他。');
     const motto=formRow(form,'簽名',field('input',{id:'mf-motto',value:m?m.description||'':'',maxLength:240,placeholder:'一句話說他做什麼，例如 把需求寫成能跑的程式'}));
     const SHAPE_NAMES={circle:'圓形',square:'方形',cloud:'雲朵',triangle:'三角形'};
-    const pick=h('div','avpick'),preview=h('div','avpick');
+    const EYE_NAMES={dot:'圓點',oval:'長圓',sleepy:'瞇眼',bean:'大眼'};
+    const pick=h('div','avpick'),preview=h('div','avpick'),eyes=h('div','avpick');
     function drawPick(){
-      pick.textContent='';preview.textContent='';
+      pick.textContent='';preview.textContent='';eyes.textContent='';
       mateData.shapes.forEach(s=>{const b=h('button',s===mateEditing.shape?'on':'');b.type='button';b.setAttribute('aria-label','形狀：'+(SHAPE_NAMES[s]||s));b.setAttribute('aria-pressed',String(s===mateEditing.shape));
-        b.appendChild(avatar({shape:s,color:mateEditing.color},40));b.onclick=()=>{mateEditing.shape=s;drawPick();};pick.appendChild(b);});
+        b.appendChild(avatar({shape:s,color:mateEditing.color,eyes:mateEditing.eyes},40));b.onclick=()=>{mateEditing.shape=s;drawPick();};pick.appendChild(b);});
+      mateData.eyes.forEach(e=>{const b=h('button',e===mateEditing.eyes?'on':'');b.type='button';b.setAttribute('aria-label','眼睛：'+(EYE_NAMES[e]||e));b.setAttribute('aria-pressed',String(e===mateEditing.eyes));
+        b.appendChild(avatar({shape:mateEditing.shape,color:mateEditing.color,eyes:e},40));b.onclick=()=>{mateEditing.eyes=e;drawPick();};eyes.appendChild(b);});
       mateData.colors.forEach(c=>{const b=h('button','sw'+(c===mateEditing.color?' on':''));b.type='button';b.style.background=c;b.setAttribute('aria-label','顏色'+(mateData.colors.indexOf(c)+1));b.setAttribute('aria-pressed',String(c===mateEditing.color));
         b.onclick=()=>{mateEditing.color=c;drawPick();};preview.appendChild(b);});
     }
     drawPick();
-    const avBox=h('div');avBox.append(pick,preview);
-    formRow(form,'頭像',avBox,'挑一個形狀和顏色，清單裡就靠它認人。');
+    const avBox=h('div');avBox.append(pick,eyes,preview);
+    formRow(form,'頭像',avBox,'挑形狀、眼睛和顏色，清單裡就靠它認人。');
     const sections=[...new Set(mateData.items.map(x=>x.section).filter(Boolean))];
     const dl=h('datalist');dl.id='mf-sections';sections.forEach(x=>{const o=h('option');o.value=x;dl.appendChild(o);});form.appendChild(dl);
-    const section=formRow(form,'分區',field('input',{id:'mf-section',value:m?m.section||'':'',maxLength:20,placeholder:'例如 軟體開發組；空白就放在「助手」'}),'交談清單會照分區排；同一組的同事寫同一個分區。');
+    const section=formRow(form,'分區',field('input',{id:'mf-section',value:m?m.section||'':mateEditing.section,maxLength:20,placeholder:'例如 軟體開發組；空白就放在「助手」'}),'交談清單會照分區排；同一組的同事寫同一個分區。');
     section.setAttribute('list','mf-sections');
     const prompt=formRow(form,'負責的事',field('textarea',{id:'mf-prompt',value:m?m.prompt||'':'',rows:8,
       placeholder:'寫給這位同事看的工作說明，例如：\n你是資深開發者，負責把需求寫成能跑的程式。動手前先讀相關檔案；改完要跑測試，並說明改了什麼。'}),'越具體越好：他負責什麼、怎麼做、做完要交代什麼。');
@@ -4078,7 +4146,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     imeGuard([name,motto,section,turns]);
     form.onsubmit=async e=>{e.preventDefault();err.textContent='';save.disabled=true;
       const picked=[...grid.querySelectorAll('input:checked')].map(c=>c.value);
-      const body={name:name.value.trim(),description:motto.value.trim(),shape:mateEditing.shape,color:mateEditing.color,section:section.value.trim(),
+      const body={name:name.value.trim(),description:motto.value.trim(),shape:mateEditing.shape,color:mateEditing.color,eyes:mateEditing.eyes,section:section.value.trim(),
         prompt:prompt.value,model:model.value,tools:picked.length===mateData.tools.length?null:picked,max_turns:turns.value,
         replace:m?m.name:null,shared:m?m.shared:!!(share&&share.checked)};
       try{await api('/api/colleagues',{method:'POST',body});toast(m?'已儲存「'+body.name+'」':'已新增「'+body.name+'」');closeMateForm();await loadMates();refreshTasks();}
@@ -4087,7 +4155,10 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
   }
 
   // ---- open a group ---------------------------------------------------------------
-  async function openGroupForm(){await loadMates();groupDraft={name:'',members:[],mode:'roundtable',rounds:2};showView('group');}
+  async function openGroupForm(preset){await loadMates();
+    const usable=new Set(mateData.models.filter(x=>x.hosting==='self-hosted').map(x=>x.name));
+    const members=((preset&&preset.members)||[]).filter(n=>{const m=mateData.items.find(x=>x.name===n);return m&&(!m.model||usable.has(m.model));}).slice(0,chatData.limits.members[1]);
+    groupDraft={name:(preset&&preset.name)||'',members,mode:'roundtable',rounds:2};showView('group');}
   function renderGroupForm(){
     const f=$('#group-form');f.textContent='';
     if(!groupDraft)groupDraft={name:'',members:[],mode:'roundtable',rounds:2};
@@ -4516,7 +4587,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     $('#menu-node').textContent=(m.node||'-')+'・v'+m.version;
     $('#modepill').textContent=APPROVAL_TEXT[m.approval]||('審批：'+m.approval);
     $('#hero-eyebrow').textContent='xHarness・'+(m.node||'本機');
-    $('#hero-sub').textContent='跟助理、同事或群組講話；'+(m.approval==='auto'?'目前設定為自動核准，請小心。':'要改東西之前一定先問你。');
+    $('#hero-sub').textContent=m.approval==='auto'?'目前設定為自動核准：代理改東西之前不會先問你。':'';$('#hero-sub').hidden=m.approval!=='auto';
     me=m.user;admin=!!m.admin;
     if(m.identity&&me){
       $('#who-name').textContent=me.display;

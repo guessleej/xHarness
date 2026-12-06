@@ -13,7 +13,7 @@ from xharness.context import Harness
 from xharness.discuss import discussion_plugin
 from xharness.identity import User
 from xharness.llm import AssistantTurn, Usage
-from xharness.roles import (AVATAR_COLORS, AVATAR_SHAPES, Role, RoleError, avatar_of, delete_role,
+from xharness.roles import (AVATAR_COLORS, AVATAR_EYES, AVATAR_SHAPES, Role, RoleError, avatar_of, delete_role,
                             parse_role, render_role, roles_plugin, save_role)
 from xharness.session import SessionLog, session_plugin
 from xharness.telemetry import telemetry_plugin
@@ -30,7 +30,7 @@ def home(tmp_path, monkeypatch):
 
 def fields(**over):
     base = {"name": "writer", "description": "寫新聞稿", "prompt": "你負責寫新聞稿。",
-            "shape": AVATAR_SHAPES[0], "color": AVATAR_COLORS[0], "section": "公關組"}
+            "shape": AVATAR_SHAPES[0], "color": AVATAR_COLORS[0], "eyes": "sleepy", "section": "公關組"}
     return {**base, **over}
 
 
@@ -42,13 +42,15 @@ def test_a_saved_colleague_loads_back_with_its_avatar_and_section(tmp_path):
         role = parse_role(handle.read(), "", "x", path)
     assert (role.name, role.description, role.section, role.tools, role.max_turns) == \
         ("writer", "寫新聞稿", "公關組", ("read_file",), 12)
-    assert avatar_of(role) == (AVATAR_SHAPES[0], AVATAR_COLORS[0])
-    assert role.public()["avatar"] == {"shape": AVATAR_SHAPES[0], "color": AVATAR_COLORS[0]}
+    assert avatar_of(role) == (AVATAR_SHAPES[0], AVATAR_COLORS[0], "sleepy")
+    assert role.public()["avatar"] == {"shape": AVATAR_SHAPES[0], "color": AVATAR_COLORS[0], "eyes": "sleepy"}
+    old = Role("w", "", "x", None, None, None, None, "", "", f"{AVATAR_SHAPES[1]} {AVATAR_COLORS[1]}")
+    assert avatar_of(old)[:2] == (AVATAR_SHAPES[1], AVATAR_COLORS[1]) and avatar_of(old)[2] in AVATAR_EYES
 
 
 @pytest.mark.parametrize("bad, said", [
     ({"name": "有 空格"}, "名字"), ({"name": "../x"}, "名字"), ({"prompt": "  "}, "負責的事"),
-    ({"prompt": "---\nname: evil"}, "---"), ({"shape": "star"}, "頭像"), ({"color": "#ff0000"}, "頭像"),
+    ({"prompt": "---\nname: evil"}, "---"), ({"shape": "star"}, "頭像"), ({"color": "#ff0000"}, "頭像"), ({"eyes": "laser"}, "頭像"),
     ({"tools": ["rm -rf"]}, "工具"), ({"max_turns": "999"}, "輪數"), ({"max_turns": "abc"}, "輪數"),
 ])
 def test_a_colleague_that_would_not_load_back_is_refused(bad, said):
@@ -79,7 +81,7 @@ def test_rename_replaces_the_file_and_duplicates_are_refused(tmp_path):
 def test_an_avatar_is_stable_without_one_set():
     role = Role("小明", "", "x", None, None, None, None, "", "")
     assert avatar_of(role) == avatar_of(Role("小明", "", "y", None, None, None, None, "", ""))
-    assert avatar_of(role)[0] in AVATAR_SHAPES and avatar_of(role)[1] in AVATAR_COLORS
+    assert avatar_of(role)[0] in AVATAR_SHAPES and avatar_of(role)[1] in AVATAR_COLORS and avatar_of(role)[2] in AVATAR_EYES
 
 
 # --- groups ----------------------------------------------------------------------------------
@@ -246,7 +248,7 @@ def test_the_chat_list_shows_colleagues_before_the_first_message(tmp_path):
     app.save_colleague(ALICE, fields())
     listing = app.chat_list(ALICE)
     row = next(i for i in listing["items"] if i["chat"].get("colleague") == "writer")
-    assert row["session"] is None and row["last"] == "" and row["section"] == "公關組"
+    assert row["session"] is None and row["last"] == "" and row["section"] == "公關組" and row["since"] > 0
     assert listing["sections"][:2] == ["助手", "群組"] and listing["sections"][-1] == "外部頻道"
     assert "公關組" in listing["sections"]
 
@@ -356,3 +358,13 @@ def test_an_assistant_chat_left_empty_is_not_listed(tmp_path):
     assert not [i for i in app.chat_list(ALICE)["items"] if i["chat"]["kind"] == "assistant"]
     again, _ = make_app(tmp_path)
     assert not [i for i in again.chat_list(ALICE)["items"] if i["chat"]["kind"] == "assistant"]
+
+
+def test_an_old_group_answer_lists_its_conclusion(tmp_path):
+    from xharness.session import session_summary
+    log = SessionLog(None, "alice")
+    log.append({"type": "chat", "kind": "group", "name": "g", "members": ["a", "b"], "mode": "roundtable", "rounds": 1})
+    log.append({"type": "message", "role": "user", "content": "要不要？"})
+    log.append({"type": "message", "role": "assistant",
+                "content": "Discussion x (圓桌討論): 2 turns.\n\n## Summary\n要加。\n\n## Transcript\n甲：不要"})
+    assert session_summary(log.id, "alice")["last"] == "要加。"

@@ -207,7 +207,10 @@ def session_summary(session_id: str, user: str | None) -> dict[str, Any]:
             chat = {k: v for k, v in event.items() if k not in ("type", "ts", "agent")}
         elif kind == "message" and event.get("role") in ("user", "assistant") and event.get("content") \
                 and not event.get("internal") and not event.get("source"):
-            text = " ".join(str(event["content"]).split())
+            content = str(event["content"])
+            if chat and chat.get("kind") == "group" and "\n## Summary\n" in content:
+                content = content.split("\n## Summary\n", 1)[1].split("\n\n## Transcript", 1)[0]
+            text = " ".join(content.split())
             last = text[:80]
             if not first and event.get("role") == "user":
                 first = text[:80]
