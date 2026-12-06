@@ -254,14 +254,15 @@ def test_a_group_on_a_paid_model_is_refused(tmp_path):
 
 
 class Lead(Fake):
-    """The lead hands one piece to a member, named only in `name` as models often do,
-    and one to an outsider, then sums up."""
+    """The lead hands one piece to a member named only in `name`, one to the same member under
+    a task label, and one to an outsider, then sums up."""
 
     def stream(self, messages, tools, on_delta=None):
         system = messages[0]["content"] if messages[0]["role"] == "system" else ""
         self.calls.append(system)
         if "的組長" in system and not any(m["role"] == "tool" for m in messages):
-            tasks = [{"name": "b", "task": "寫測試"}, {"agent": "outsider", "task": "看程式"}]
+            tasks = [{"name": "b", "task": "寫測試"}, {"agent": "b", "name": "檢查計算", "task": "再看一次"},
+                     {"agent": "outsider", "task": "看程式"}]
             return AssistantTurn(content="", usage=Usage(5, 5), tool_calls=[
                 {"id": "call_1", "name": "subagent_batch", "arguments": json.dumps({"tasks": tasks})}])
         return AssistantTurn(content="組員交回了，整合如下。" if "的組長" in system else "測試寫好了。", usage=Usage(5, 5))
@@ -295,6 +296,7 @@ def test_a_group_lead_hands_work_to_its_members_only(tmp_path):
     events = SessionLog.load(conv.session_id, "alice")
     result = next(e for e in events if e["type"] == "tool-result" and e["name"] == "subagent_batch")["output"]
     assert "## b\n測試寫好了。" in result and "only to your team members" in result
+    assert "## b-2\n測試寫好了。" in result and "檢查計算" not in result
     assert conv.agent.messages[-1]["content"] == "組員交回了，整合如下。"
     row = next(i for i in app.chat_list(ALICE)["items"] if i["session"] == conv.session_id)
     assert row["section"] == "群組" and [m["name"] for m in row["members"]] == ["a", "b"]

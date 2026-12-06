@@ -220,6 +220,13 @@ def subagent_plugin(config: dict[str, Any] | None = None) -> Plugin:
                 agent = str(item["name"]).strip()
             return agent or None
 
+        def label_of(item: dict[str, Any], role: str | None) -> str | None:
+            # In a group the user follows people, not the lead's task labels ("檢查計算").
+            team = ctx.optional("team")
+            if team is not None and role in team:
+                return role
+            return str(item.get("name") or role or "") or None
+
         def start_background(tool_ctx: ToolContext, task: str, name: str, context: str, max_turns: int,
                              role: str | None) -> ToolResult:
             """The child works while the parent carries on; its reports and final answer arrive as messages.
@@ -258,7 +265,7 @@ def subagent_plugin(config: dict[str, Any] | None = None) -> Plugin:
             if not task:
                 return ToolResult("task is required", is_error=True)
             role = role_of(args)
-            name = next_name(str(args.get("name") or role or "") or None)
+            name = next_name(label_of(args, role))
             if args.get("background"):
                 return start_background(tool_ctx, task, name, str(args.get("context") or ""),
                                         min(int(args.get("max_turns") or child_max_turns), child_max_turns),
@@ -290,7 +297,7 @@ def subagent_plugin(config: dict[str, Any] | None = None) -> Plugin:
                 role = role_of(item)
                 jobs.append(
                     (
-                        next_name(str(item.get("name") or role or "") or None),
+                        next_name(label_of(item, role)),
                         str(item["task"]).strip(),
                         str(item.get("context") or ""),
                         role,

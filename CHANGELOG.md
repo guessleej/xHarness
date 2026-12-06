@@ -23,6 +23,7 @@
 - **群組＝組長帶組員做事**：挑一位組長和1到5位組員，就成為清單上的一個群組。你在群組裡交代的事由組長接下，拆成幾塊用分派工具交給組員，彼此不相依的同時派出；組員用自己的說明、工具與模型做完交回，組長檢查、有缺漏再派，最後整合成一份答覆並說明誰做了哪一塊。組長只能派工給自己的組員，派給組外的同事會被擋下；組長自己的工具清單沒勾分派工具也照樣能派。群組成員目前限地端模型，用雲端模型的同事要等下一版的逐人過濾才能加入。
 - **沒人回應的核准算拒絕**：等核准超過10分鐘沒人按，原本畫面寫「已拒絕」、交談卻一直標「待核准」；現在逾時就記成拒絕，不再掛著。子代理或組員要求的核准，結果那一行寫的是它自己要做的事，不是上層那一步。
 - **組長只寫名字也算派給組員**：模型常把組員名字填在`name`、沒填`agent`，原本會被當成派給組外的人擋下，組長得重派一次，組員名字也被編成「data-analyst-2」；現在在群組裡`name`是組員就直接派給他。等待核准的卡片標題寫「組員「X」需要你的許可」，不再顯示`[X]`前綴。
+- **群組裡一律顯示組員本人的名字**：組長常把`name`填成工作標籤（例如「檢查計算」），畫面就寫成「組員「檢查計算」接手」，看不出是誰；現在派給組員時一律用組員的名字，同一位組員第二次接手寫成「b-2」。
 - **跟同事一對一**：一對一交談會用那位同事的說明、模型與工具；交談種類寫進紀錄，伺服器重開後接續還是同一位。Telegram的對話列在「外部頻道」。
 - **修正**：通知頻道推播的程式把變數取名為`chats`，蓋掉了同名模組，新的交談端點會在那裡出錯；沒開帳號的單機安裝找不到存在伺服器目錄的同事；只打開沒說話的助理對話不再留在清單上。討論頁與指令提示裡幾處小於14px的字放大到14px。
 
@@ -47,6 +48,7 @@ The first two parts of conversations: model management, then colleagues, groups 
 - **Groups are a lead and the members they lead**: pick a lead and one to five members. The lead takes each request, splits it and hands the pieces to members with the subagent tools, independent pieces at once; members work with their own instructions, tools and models, the lead checks what comes back, sends out again what is missing, and answers with the whole, saying who did which part. A lead may assign work only to its own members, and can assign even if its own tool list leaves the subagent tools out. Members must be on self-hosted models until per-member filtering lands.
 - **An approval nobody answers is a refusal**: after ten minutes the card said refused but the chat stayed marked as waiting; a timeout now counts as no. A request from a child or member settles with its own words, not the parent's step.
 - **A lead naming the member in `name` still assigns it**: models often put the member in `name` and leave `agent` empty, which was refused as outside the team, costing a retry and renaming the member "data-analyst-2"; inside a group a member's name in `name` now counts. The pending approval card names the asking member instead of showing the raw `[X]` prefix.
+- **Groups show the member's own name**: leads often put a task label in `name` ("check the sums"), so the page said that label had taken over; a child working as a member now always carries the member's name, numbered when the same member is called again.
 - **One-to-one**: a colleague chat uses that colleague's instructions, model and tools; the chat kind is logged, so a resumed session after a restart is the same colleague. Telegram chats are listed under outside channels.
 - **Fixes**: the notify handler named a variable `chats`, shadowing the module the new chat routes use; installs without accounts could not find colleagues saved in the server's folder; an assistant chat opened and left empty no longer stays in the list. Several labels in discussions and command notes below 14px are now 14px.
 
