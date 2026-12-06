@@ -553,15 +553,26 @@ class WebApp:
         holder: dict[str, Conversation] = {}
         cwd = cwd or workspace.ensure(principal_name(user))
         role = None
-        if chat["kind"] == "colleague":
+        if chat["kind"] in ("colleague", "group"):
             store = harness.ctx.optional("roles")
-            role = store.get(str(chat.get("colleague") or ""), cwd or os.getcwd()) if store is not None else None
+            # A group is its lead's conversation; resumed old groups without one are led by the first member.
+            name = str(chat.get("colleague") or "") if chat["kind"] == "colleague" else \
+                str(chat.get("lead") or (chat.get("members") or [""])[0])
+            role = store.get(name, cwd or os.getcwd()) if store is not None else None
             if role is None:
-                raise ValueError(f"找不到同事「{chat.get('colleague')}」")
-            extra_system = "\n\n".join(part for part in (extra_system, (
-                f"## 你是同事「{role.name}」\n\n在這段交談裡，你以「{role.name}」的身分回答，照下面的說明做事。\n\n"
-                f"{role.prompt}")) if part)
+                raise ValueError(f"找不到同事「{name}」")
+            parts = [extra_system, f"## 你是同事「{role.name}」\n\n在這段交談裡，你以「{role.name}」的身分回答，"
+                                   f"照下面的說明做事。\n\n{role.prompt}"]
+            if chat["kind"] == "group":
+                members = [m for m in chat.get("members") or [] if m != role.name]
+                found = {m: r.public() for m in members if (r := store.get(m, cwd or os.getcwd())) is not None}
+                parts.append(chats.lead_brief({**chat, "members": members}, found))
+                harness.ctx.provide("team", tuple(members))
+            extra_system = "\n\n".join(part for part in parts if part)
             provider = provider or role.model
+        hidden = exclusions(harness.ctx.get("tools"), role, set()) if role is not None else set()
+        if chat["kind"] == "group":
+            hidden -= {"subagent", "subagent_batch"}    # a lead hands out work whatever its own tool list says
         describer = describer_from_config(self.config)
         #: Tool calls run one at a time, so the latest started call is the one
         #: an approval, a change preview or a tool_end belongs to.
@@ -605,7 +616,9 @@ class WebApp:
             conv.push({"type": "approval_request", "id": approval_id, "call": calls["current"], "summary": summary})
             self.announce(conv, "approval", summary, approval_id)
             approval.event.wait(APPROVAL_TIMEOUT_SECONDS)
-            decision = bool(approval.decision)
+            if approval.decision is None:
+                approval.decision = False   # unanswered in time is a refusal, not still waiting
+            decision = approval.decision
             conv.push({"type": "approval_resolved", "id": approval_id, "allowed": decision})
             return decision
 
@@ -630,7 +643,7 @@ class WebApp:
                 on_delta=lambda text: holder["conv"].push({"type": "delta", "text": text}),
                 on_tool_start=tool_start,
                 on_tool_end=tool_end,
-                exclude_tools=exclusions(harness.ctx.get("tools"), role, set()) if role is not None else set(),
+                exclude_tools=hidden,
             ),
         )
         conv = Conversation(conv_id, harness, agent, session_id, principal_name(user))
@@ -745,14 +758,7 @@ class WebApp:
                 attached, files, pictures = expand_mentions(text, cwd)
                 if files:
                     conv.push({"type": "attached", "files": files})
-                if conv.chat["kind"] == "group":
-                    earlier = [str(m.get("content") or "") for m in conv.agent.messages
-                               if m.get("role") == "assistant" and m.get("content") and not m.get("tool_calls")]
-                    task = chats.group_task(conv.chat, text, earlier)
-                    if attached:
-                        task["context"] = (task["context"] + "\n\n" + attached).strip()[-chats.BACKGROUND_CHARS:]
-                    answer = conv.agent.run_tool(text, "discussion", task, present=chats.group_answer)
-                elif goal is not None:
+                if goal is not None:
                     answer = run_goal(conv.agent, text, int(goal.get("rounds") or 0) or 5, on_event=conv.push)
                 else:
                     extra = "\n\n".join(part for part in (note, attached) if part) or None
@@ -960,7 +966,7 @@ class WebApp:
                 talked.add(chat.get("colleague"))
                 row["colleague"] = colleagues.get(chat.get("colleague") or "")
             elif chat["kind"] == "group":
-                row["members"] = [colleagues.get(m) or {"name": m, "missing": True} for m in chat.get("members", [])]
+                row["members"] = [colleagues.get(m) or {"name": m, "missing": True} for m in chats.people(chat)]
         items = sorted(rows.values(), key=lambda r: (-int(r["pending"] > 0), -float(r["time"] or 0)))
         for name, info in colleagues.items():
             if name not in talked:
@@ -971,8 +977,7 @@ class WebApp:
                               "title": "", "last": "", "time": None, "since": since, "state": "idle", "pending": 0,
                               "unread": False})
         sections = list(dict.fromkeys(["助手", "群組"] + [i["section"] for i in items] + ["外部頻道"]))
-        return {"sections": sections, "items": items, "modes": chats.GROUP_MODES,
-                "limits": {"members": [chats.MIN_MEMBERS, chats.MAX_MEMBERS], "rounds": chats.MAX_ROUNDS}}
+        return {"sections": sections, "items": items, "limits": {"members": [chats.MIN_MEMBERS, chats.MAX_MEMBERS]}}
 
     def open_chat(self, user: Any, body: dict[str, Any]) -> Conversation:
         owner = user if isinstance(user, User) else None
@@ -2946,7 +2951,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
               <div class="menu" id="newchat-menu" role="menu">
                 <button class="mitem" id="nc-assistant" role="menuitem"><b>跟助理講話</b><span>交代一件事，助理自己讀檔案、跑指令</span></button>
                 <button class="mitem" id="nc-mate" role="menuitem"><b>跟同事講話</b><span>挑一位同事一對一，或先新增同事</span></button>
-                <button class="mitem" id="nc-group" role="menuitem"><b>開群組</b><span>幾位同事一起討論同一件事</span></button>
+                <button class="mitem" id="nc-group" role="menuitem"><b>開群組</b><span>一位組長帶幾位組員分工做事</span></button>
               </div>
             </div>
           </div>
@@ -3011,7 +3016,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     </section>
     <section class="page" id="groupnew">
       <div class="page-in narrow">
-        <div class="page-head"><div><h1>開群組</h1><p>挑幾位同事組成群組。之後你在群組裡說的每件事，成員都會依你選的方式輪流發言，最後整理成一份結論。</p></div></div>
+        <div class="page-head"><div><h1>開群組</h1><p>挑一位組長和幾位組員。你在群組裡交代的事，由組長拆開分給組員去做，再整合成果回覆你。</p></div></div>
         <div class="chform" id="group-form"></div>
       </div>
     </section>
@@ -3289,6 +3294,8 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     let target=a.path||a.pattern||a.command||a.url||a.query||a.name||a.id||a.message||(a.task?String(a.task):'')||(a.summary?String(a.summary):'')||
       (Array.isArray(a.steps)?a.steps.length+' 個步驟':'')||'';
     if(name==='lsp'&&a.action)target=a.action+' '+(a.path||'')+(a.symbol?' '+a.symbol:'');
+    if(inGroup()&&name==='subagent'){k=['users','交給組員'+(a.agent?'「'+a.agent+'」':'')];target=a.task?String(a.task):'';}
+    if(inGroup()&&name==='subagent_batch')k=['users','同時交給'+(Array.isArray(a.tasks)?a.tasks.length+'位':'')+'組員'];
     target=String(target).replace(/\s+/g,' ');if(target.length>90)target=target.slice(0,90)+'…';
     return {icon:k[0],verb:k[1],target};
   }
@@ -3553,7 +3560,9 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     card.append(t,h('div','ask-s',ev.summary));card.dataset.aid=ev.id;
     const ch=changes.find(c=>c.call===ev.call),step=rows[ev.call];
     // What the settled line says: the step's own words ("修改 通知.md"), not the raw summary with its full path.
-    card.dataset.label=step&&step._label?step._label:ev.summary;
+    // A child's request ("[阿哲] python_run: …") is not the parent's step, so it keeps its own words.
+    const child=/^\[([^\]\n]+)\]\s*/.exec(ev.summary||''),first=String(ev.summary||'').split('\n')[0];
+    card.dataset.label=child?(inGroup()?'組員「'+child[1]+'」'+first.slice(child[0].length):first):step&&step._label?step._label:ev.summary;
     if(ch)card.appendChild(diffView(ch,40));
     const acts=h('div','acts'),ok=h('button','btn primary','允許'),no=h('button','btn','拒絕');
     acts.append(ok,no);
@@ -3650,8 +3659,8 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     else if(t==='approval_resolved'){settleApproval(ev.id,ev.allowed);if(running)setState('running');}
     else if(t==='question'){renderQuestion(ev);setState('waiting');}
     else if(t==='question_resolved'){settleQuestion(ev.id,ev.answer);if(running)setState('running');}
-    else if(t==='subagent_start'){finishAssistant();addNote('子代理「'+ev.name+'」開始：'+ev.task,'users');}
-    else if(t==='subagent_end'){addNote('子代理「'+ev.name+'」'+(ev.ok?'完成':'沒有完成'),'users');}
+    else if(t==='subagent_start'){finishAssistant();addNote((inGroup()?'組員「'+ev.name+'」接手：':'子代理「'+ev.name+'」開始：')+ev.task,'users');}
+    else if(t==='subagent_end'){addNote((inGroup()?'組員「':'子代理「')+ev.name+'」'+(ev.ok?(inGroup()?'交回成果':'完成'):'沒有完成'),'users');}
     else if(t==='stop_requested'){addNote('已要求停止：下一次呼叫模型前會停下，等待中的許可一律拒絕。','stop');}
     else if(t==='done'){
       if(assistantEl)renderAssistant(true);
@@ -3842,7 +3851,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
   function renderLanding(){renderChats();}
 
   // ---- chats: the list is the home page, and the drawer when a chat is open -------
-  let chatData={sections:[],items:[],modes:{},limits:{members:[2,6],rounds:6}},mateData={items:[],models:[],shapes:[],colors:[],eyes:[],tools:[],can_share:false};
+  let chatData={sections:[],items:[],limits:{members:[1,5]}},mateData={items:[],models:[],shapes:[],colors:[],eyes:[],tools:[],can_share:false};
   let chatQuery='',chatAll='',mateEditing=null,groupDraft=null;
   const chatSigs={};
   let collapsed=[];try{collapsed=JSON.parse(localStorage.getItem('xh-collapsed')||'[]');}catch(e){}
@@ -3851,10 +3860,6 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
   const FACES={circle:'<circle cx="24" cy="24" r="20"/>',square:'<rect x="5" y="5" width="38" height="38" rx="12"/>',
     cloud:'<path d="M14 41a9.5 9.5 0 0 1-2.6-18.6A12.5 12.5 0 0 1 35.6 18 10 10 0 0 1 36 41Z"/>',
     triangle:'<path d="M24 5c2.2 0 3.6 1.2 4.8 3.3l14.4 25.4c2.3 4.1.2 7.3-4.4 7.3H9.2c-4.6 0-6.7-3.2-4.4-7.3L19.2 8.3C20.4 6.2 21.8 5 24 5Z"/>'};
-  const MODE_HINT={roundtable:'每位成員依序發言，整輪沒有新內容就提早結束，最後整理共識與分歧。',
-    debate:'成員分成正反兩方輪流辯論，最後由主持人評判。',
-    review:'第一位成員寫稿，其他成員審，直到大家都通過或輪數用完。',
-    free:'由主持人決定下一位誰講、什麼時候結束。'};
   // Plush look: a fuzzy edge and soft speckles from noise, a light from the upper left, then the eyes on top.
   const FUR_DEFS='<filter id="xh-fur" x="-12%" y="-12%" width="124%" height="124%" color-interpolation-filters="sRGB">'+
     '<feTurbulence type="fractalNoise" baseFrequency="1.05" numOctaves="2" seed="4" result="n"/>'+
@@ -3912,7 +3917,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     r.appendChild(chatFace(it,56));
     const b=h('span','cb'),top=h('span','ct'),bot=h('span','cl');
     top.appendChild(h('b','cn',chatName(it)));
-    const motto=k==='colleague'&&it.colleague?it.colleague.description:k==='group'?(chatData.modes[it.chat.mode]||'')+'・'+(it.members||[]).length+'人':'';
+    const motto=k==='colleague'&&it.colleague?it.colleague.description:k==='group'?(it.chat.lead?'組長 '+it.chat.lead+'・':'')+(it.members||[]).length+'人':'';
     if(motto)top.appendChild(h('span','cm',motto));
     top.appendChild(h('span','grow'));
     if(it.time||it.since)top.appendChild(h('span','cd',chatDate(it.time||it.since)));
@@ -3977,7 +3982,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
       const sec=h('div','csec'+(collapsed.includes(name)&&!chatQuery&&!chatAll?' shut':'')),head=sectionHead(name,rows,sec.classList.contains('shut'),compact);
       const list=h('div','crows'),limit=chatAll?rows.length:SECTION_ROWS;
       rows.slice(0,limit).forEach(it=>{shown++;list.appendChild(chatRow(it));});
-      if(!rows.length)list.appendChild(h('div','cempty',name==='群組'?'還沒有群組。按「新交談」→「開群組」，挑幾位同事一起討論。':
+      if(!rows.length)list.appendChild(h('div','cempty',name==='群組'?'還沒有群組。按「新交談」→「開群組」，挑一位組長帶幾位組員做事。':
         name==='助手'?'還沒有交談。直接在下面的輸入框交代一件事，或按「新交談」。':'這一區還沒有交談。'));
       if(rows.length>limit){const more=h('button','cmore','看這一區全部（'+rows.length+'）');more.type='button';
         more.onclick=()=>{chatAll=name;renderChats();};list.appendChild(more);}
@@ -4015,11 +4020,12 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     }catch(e){toast(e.message,true);}
   }
   var currentChat=null;
+  function inGroup(){return !!(currentChat&&currentChat.kind==='group');}
   function setChatHead(chat){
     currentChat=chat||null;const who=$('#conv-who');who.textContent='';chat=chat||{kind:'assistant'};
     const mate=n=>mateData.items.find(m=>m.name===n);
-    if(chat.kind==='group'){who.appendChild(groupAvatar((chat.members||[]).map(n=>mate(n)||{name:n})));
-      input.placeholder='跟「'+chat.name+'」說一件事，成員會用'+(chatData.modes[chat.mode]||'討論')+'的方式輪流發言（Enter送出）';}
+    if(chat.kind==='group'){who.appendChild(groupAvatar([chat.lead].concat(chat.members||[]).filter((n,i,a)=>n&&a.indexOf(n)===i).map(n=>mate(n)||{name:n})));
+      input.placeholder='交代「'+chat.name+'」一件事，組長'+(chat.lead?'「'+chat.lead+'」':'')+'會分給組員去做（Enter送出）';}
     else if(chat.kind==='colleague'){const m=mate(chat.colleague);who.appendChild(avatar(m&&m.avatar,30));
       input.placeholder='跟'+chat.name+'說…（Enter送出，Shift+Enter換行）';}
     else{who.appendChild(avatar(null,30));input.placeholder=document.body.classList.contains('landing')?'直接交代助理一件事（Enter送出）':'交代一件事，或輸入 / 看指令（Enter送出，Shift+Enter換行）';}
@@ -4157,47 +4163,47 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
   // ---- open a group ---------------------------------------------------------------
   async function openGroupForm(preset){await loadMates();
     const usable=new Set(mateData.models.filter(x=>x.hosting==='self-hosted').map(x=>x.name));
-    const members=((preset&&preset.members)||[]).filter(n=>{const m=mateData.items.find(x=>x.name===n);return m&&(!m.model||usable.has(m.model));}).slice(0,chatData.limits.members[1]);
-    groupDraft={name:(preset&&preset.name)||'',members,mode:'roundtable',rounds:2};showView('group');}
+    const names=((preset&&preset.members)||[]).filter(n=>{const m=mateData.items.find(x=>x.name===n);return m&&(!m.model||usable.has(m.model));});
+    groupDraft={name:(preset&&preset.name)||'',lead:names[0]||'',members:names.slice(1,1+chatData.limits.members[1])};showView('group');}
   function renderGroupForm(){
     const f=$('#group-form');f.textContent='';
-    if(!groupDraft)groupDraft={name:'',members:[],mode:'roundtable',rounds:2};
-    const lim=chatData.limits||{members:[2,6],rounds:6},usable=new Set(mateData.models.filter(x=>x.hosting==='self-hosted').map(x=>x.name));
-    if(mateData.items.length<lim.members[0]){
-      f.appendChild(h('div','note','群組至少要'+lim.members[0]+'位同事，你現在有'+mateData.items.length+'位。先到同事頁新增，再回來開群組。'));
+    if(!groupDraft)groupDraft={name:'',lead:'',members:[]};
+    const lim=chatData.limits||{members:[1,5]},usable=new Set(mateData.models.filter(x=>x.hosting==='self-hosted').map(x=>x.name));
+    const ok=m=>!m.model||usable.has(m.model),need=lim.members[0]+1;
+    if(mateData.items.filter(ok).length<need){
+      f.appendChild(h('div','note','群組要一位組長加至少'+lim.members[0]+'位組員，共'+need+'位用地端模型的同事，你現在有'+mateData.items.filter(ok).length+'位。先到同事頁新增，再回來開群組。'));
       const a=h('div','acts'),x=h('button','btn quiet','取消'),go=h('button','btn primary','到同事頁新增');x.type=go.type='button';
       x.onclick=()=>showView('chat');go.onclick=()=>{showView('team');openMateForm(null);};a.append(x,go);f.appendChild(a);return;
     }
     const form=document.createElement('form');form.autocomplete='off';
+    form.appendChild(h('div','chhint','組長收到你交代的事，會拆成幾塊分給組員；組員用自己的說明、工具與模型做完，組長檢查後整合回覆你。'));
     const name=formRow(form,'群組名稱',Object.assign(h('input','field'),{id:'gf-name',value:groupDraft.name,maxLength:40,placeholder:'例如 軟體開發組'}));
     name.oninput=()=>{groupDraft.name=name.value;};
-    const pick=h('div','mpick');
-    mateData.items.forEach(m=>{
-      const ok=!m.model||usable.has(m.model),l=h('label',groupDraft.members.includes(m.name)?'on':''),c=document.createElement('input');
-      c.type='checkbox';c.checked=groupDraft.members.includes(m.name);c.disabled=!ok;c.setAttribute('aria-label',m.name);
-      const t=h('span');t.append(document.createTextNode(m.name),h('small',null,ok?(m.description||''):'用雲端模型，還不能加進群組'));
-      l.append(c,avatar(m.avatar,34),t);
-      c.onchange=()=>{groupDraft.members=c.checked?groupDraft.members.concat(m.name):groupDraft.members.filter(x=>x!==m.name);l.classList.toggle('on',c.checked);count();};
-      pick.appendChild(l);
-    });
-    const hint=h('div','chhint');const count=()=>{hint.textContent='已選'+groupDraft.members.length+'位，要'+lim.members[0]+'到'+lim.members[1]+'位。審查模式由第一位勾選的成員寫稿。';};count();
-    const mw=h('div');mw.append(pick,hint);formRow(form,'成員',mw);
-    const modes=h('div','chtypes');
-    Object.entries(chatData.modes||{}).forEach(([k,label])=>{
-      const b=h('button','chtype'+(groupDraft.mode===k?' on':''));b.type='button';b.setAttribute('aria-pressed',String(groupDraft.mode===k));b.append(h('b',null,label),h('span',null,MODE_HINT[k]||''));
-      b.onclick=()=>{groupDraft.mode=k;modes.querySelectorAll('.chtype').forEach(x=>{x.classList.toggle('on',x===b);x.setAttribute('aria-pressed',String(x===b));});};modes.appendChild(b);
-    });
-    formRow(form,'討論方式',modes);
-    const rounds=Object.assign(h('select','field'),{id:'gf-rounds'});
-    for(let i=1;i<=lim.rounds;i++){const o=h('option',null,i+'輪');o.value=i;rounds.appendChild(o);}
-    rounds.value=groupDraft.rounds;rounds.onchange=()=>{groupDraft.rounds=+rounds.value;};
-    formRow(form,'每次討論',rounds,'輪數越多想得越深，也越久；地端模型建議2輪。');
+    const lead=Object.assign(h('select','field'),{id:'gf-lead'});
+    const none=h('option',null,'請選一位組長');none.value='';lead.appendChild(none);
+    mateData.items.filter(ok).forEach(m=>{const o=h('option',null,m.name+(m.description?'・'+m.description:''));o.value=m.name;lead.appendChild(o);});
+    lead.value=groupDraft.lead;
+    formRow(form,'組長',lead,'負責分派工作與整合結果，適合挑說明裡寫著統籌、規劃的同事。');
+    const pick=h('div','mpick'),hint=h('div','chhint');
+    const count=()=>{hint.textContent='已選'+groupDraft.members.length+'位組員，要'+lim.members[0]+'到'+lim.members[1]+'位。';};
+    const drawMembers=()=>{pick.textContent='';
+      mateData.items.filter(m=>m.name!==groupDraft.lead).forEach(m=>{
+        const on=groupDraft.members.includes(m.name),l=h('label',on?'on':''),c=document.createElement('input');
+        c.type='checkbox';c.checked=on;c.disabled=!ok(m);c.setAttribute('aria-label',m.name);
+        const t=h('span');t.append(document.createTextNode(m.name),h('small',null,ok(m)?(m.description||''):'用雲端模型，還不能加進群組'));
+        l.append(c,avatar(m.avatar,34),t);
+        c.onchange=()=>{groupDraft.members=c.checked?groupDraft.members.concat(m.name):groupDraft.members.filter(x=>x!==m.name);l.classList.toggle('on',c.checked);count();};
+        pick.appendChild(l);
+      });count();};
+    lead.onchange=()=>{groupDraft.lead=lead.value;groupDraft.members=groupDraft.members.filter(x=>x!==lead.value);drawMembers();};
+    drawMembers();
+    const mw=h('div');mw.append(pick,hint);formRow(form,'組員',mw);
     const err=h('div','err');form.appendChild(err);
     const acts=h('div','acts'),cancel=h('button','btn quiet','取消'),go=h('button','btn primary','建立群組');cancel.type='button';go.type='submit';
     cancel.onclick=()=>{groupDraft=null;showView('chat');};acts.append(cancel,go);form.appendChild(acts);
     imeGuard([name]);
     form.onsubmit=async e=>{e.preventDefault();err.textContent='';go.disabled=true;
-      try{const c=await api('/api/chats',{method:'POST',body:{kind:'group',name:name.value.trim(),members:groupDraft.members,mode:groupDraft.mode,rounds:groupDraft.rounds}});
+      try{const c=await api('/api/chats',{method:'POST',body:{kind:'group',name:name.value.trim(),lead:groupDraft.lead,members:groupDraft.members}});
         groupDraft=null;showView('chat');await openConversation(c);refreshTasks();input.focus();}
       catch(x){err.textContent=x.message;}finally{go.disabled=false;}};
     f.appendChild(form);name.focus();

@@ -69,7 +69,12 @@ def child_system_prompt(cwd: str, name: str, context: str, model: str | None = N
 
 
 def find_role(ctx: Context, name: str | None, cwd: str) -> tuple[Any, str]:
-    """(role or None, error). An unknown name is an error listing the roles there are."""
+    """(role or None, error). An unknown name is an error listing the roles there are.
+
+    In a group the lead may hand work only to its members (the `team` service)."""
+    team = ctx.optional("team")
+    if team is not None and name not in team:
+        return None, f"you may assign work only to your team members, set as agent: {', '.join(team)}"
     if not name:
         return None, ""
     store = ctx.optional("roles")
@@ -243,7 +248,7 @@ def subagent_plugin(config: dict[str, Any] | None = None) -> Plugin:
             task = str(args.get("task") or "").strip()
             if not task:
                 return ToolResult("task is required", is_error=True)
-            name = next_name(str(args.get("name") or "") or None)
+            name = next_name(str(args.get("name") or args.get("agent") or "") or None)
             if args.get("background"):
                 return start_background(tool_ctx, task, name, str(args.get("context") or ""),
                                         min(int(args.get("max_turns") or child_max_turns), child_max_turns),
@@ -274,7 +279,7 @@ def subagent_plugin(config: dict[str, Any] | None = None) -> Plugin:
                     return ToolResult("each task needs a non-empty task string", is_error=True)
                 jobs.append(
                     (
-                        next_name(str(item.get("name") or "") or None),
+                        next_name(str(item.get("name") or item.get("agent") or "") or None),
                         str(item["task"]).strip(),
                         str(item.get("context") or ""),
                         str(item.get("agent") or "") or None,

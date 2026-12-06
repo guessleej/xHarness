@@ -7,7 +7,6 @@ import time
 import pytest
 
 from xharness import chats
-from xharness.agent import Agent, AgentOptions
 from xharness.config import ResolvedConfig
 from xharness.context import Harness
 from xharness.discuss import discussion_plugin
@@ -17,7 +16,7 @@ from xharness.roles import (AVATAR_COLORS, AVATAR_EYES, AVATAR_SHAPES, Role, Rol
                             parse_role, render_role, roles_plugin, save_role)
 from xharness.session import SessionLog, session_plugin
 from xharness.telemetry import telemetry_plugin
-from xharness.tools import Tool, ToolResult, tools_plugin
+from xharness.tools import tools_plugin
 from xharness.web import WebApp
 
 
@@ -89,33 +88,23 @@ def test_an_avatar_is_stable_without_one_set():
 MATES = {"a": {"model": "local"}, "b": {"model": None}, "c": {"model": "cloud"}}
 
 
-def test_group_spec_checks_name_members_models_mode_and_rounds():
-    spec = chats.group_spec({"name": "  軟體  開發組 ", "members": ["a", "b", "a"], "mode": "debate", "rounds": "3"},
-                            MATES, {"local"})
-    assert spec == {"kind": "group", "name": "軟體 開發組", "members": ["a", "b"], "mode": "debate", "rounds": 3}
-    for body, said in [({"members": ["a", "b"]}, "名字"), ({"name": "g", "members": ["a"]}, "2到6"),
-                       ({"name": "g", "members": ["a", "ghost"]}, "找不到"),
-                       ({"name": "g", "members": ["a", "c"]}, "地端"),
-                       ({"name": "g", "members": ["a", "b"], "mode": "teams"}, "討論方式"),
-                       ({"name": "g", "members": ["a", "b"], "rounds": 9}, "輪數"),
-                       ({"name": "g", "members": "a,b"}, "成員")]:
+def test_group_spec_checks_name_lead_members_and_models():
+    spec = chats.group_spec({"name": "  軟體  開發組 ", "lead": "a", "members": ["b", "a", "b"]}, MATES, {"local"})
+    assert spec == {"kind": "group", "name": "軟體 開發組", "lead": "a", "members": ["b"]}
+    assert chats.people(spec) == ["a", "b"]
+    for body, said in [({"lead": "a", "members": ["b"]}, "名字"), ({"name": "g", "members": ["a", "b"]}, "組長"),
+                       ({"name": "g", "lead": "a", "members": ["a"]}, "1到5"),
+                       ({"name": "g", "lead": "a", "members": ["ghost"]}, "找不到"),
+                       ({"name": "g", "lead": "c", "members": ["a"]}, "地端"),
+                       ({"name": "g", "lead": "a", "members": "b"}, "組員")]:
         with pytest.raises(chats.ChatError, match=said):
             chats.group_spec(body, MATES, {"local"})
 
 
-def test_a_group_message_carries_the_latest_conclusions_as_background():
-    chat = {"kind": "group", "name": "g", "members": ["a", "b"], "mode": "review", "rounds": 2}
-    task = chats.group_task(chat, "下一題", ["一", "二", "三", "四"])
-    assert task["participants"] == [{"agent": "a"}, {"agent": "b"}]
-    assert (task["topic"], task["mode"], task["rounds"]) == ("下一題", "review", 2)
-    assert "一" not in task["context"] and task["context"].index("二") < task["context"].index("四")
-    assert chats.group_task(chat, "x", [])["context"] == ""
-
-
-def test_a_group_answers_with_the_conclusion_only():
-    out = "Discussion ab (圓桌討論): 3 turns, ended because 輪數用完, 9 tokens.\n\n## Summary\n要加。\n\n## 定稿\n稿\n\n## Transcript\n甲：…"
-    assert chats.group_answer(out) == "要加。\n\n## 定稿\n稿"
-    assert chats.group_answer("no summary here") == "no summary here"
+def test_the_lead_is_told_who_its_members_are():
+    brief = chats.lead_brief({"name": "開發組", "members": ["b", "x"]}, {"b": {"description": "寫測試"}})
+    assert "「開發組」的組長" in brief and "「b」：寫測試" in brief and "「x」：（沒有說明）" in brief
+    assert "subagent_batch" in brief
 
 
 def test_sections_and_the_chat_event():
@@ -137,35 +126,6 @@ def test_seen_is_kept_per_person_and_ignores_bad_ids():
     alice.mark("../../etc", 99.0)
     assert alice.load() == {"20261206-010203-abcdef": 50.0}
     assert bob.load() == {}
-
-
-# --- run_tool --------------------------------------------------------------------------------
-
-class Log:
-    def __init__(self):
-        self.events, self.id = [], "s1"
-
-    def append(self, event):
-        self.events.append(event)
-
-
-def test_run_tool_logs_the_call_like_a_model_turn(tmp_path):
-    seen = []
-    h = Harness()
-    h.use("tools", tools_plugin)
-    h.use("telemetry", telemetry_plugin())
-    h.ctx.get("tools").register(Tool("echo", "echo", {"type": "object", "properties": {}},
-                                     lambda args, ctx: seen.append(args) or ToolResult("echoed " + args["x"])))
-    log = Log()
-    h.ctx.provide("session", log)
-    agent = Agent(h.ctx, AgentOptions(cwd=str(tmp_path), approval_mode="auto"))
-    assert agent.run_tool("hi", "echo", {"x": "1"}) == "echoed 1"
-    assert seen == [{"x": "1"}]
-    kinds = [(e["type"], e.get("role")) for e in log.events if e["type"] in ("message", "tool-result")]
-    assert kinds == [("message", "user"), ("message", "assistant"), ("tool-result", None), ("message", "assistant")]
-    call = next(e for e in log.events if e["type"] == "tool-result")["call_id"]
-    assert [m["role"] for m in agent.messages[-4:]] == ["user", "assistant", "tool", "assistant"]
-    assert agent.messages[-3]["tool_calls"][0]["id"] == call == agent.messages[-2]["tool_call_id"]
 
 
 # --- the web app -----------------------------------------------------------------------------
@@ -286,32 +246,58 @@ def test_a_group_on_a_paid_model_is_refused(tmp_path):
     app.save_colleague(ALICE, fields(name="a"))
     app.save_colleague(ALICE, fields(name="b", model="paid"))
     with pytest.raises(chats.ChatError, match="地端"):
-        app.open_chat(ALICE, {"kind": "group", "name": "g", "members": ["a", "b"]})
+        app.open_chat(ALICE, {"kind": "group", "name": "g", "lead": "a", "members": ["b"]})
     with pytest.raises(chats.ChatError):
         app.open_chat(ALICE, {"kind": "nonsense"})
     with pytest.raises(chats.ChatError, match="找不到"):
-        app.open_chat(BOB, {"kind": "group", "name": "g", "members": ["a", "b"]})
+        app.open_chat(BOB, {"kind": "group", "name": "g", "lead": "a", "members": ["b"]})
 
 
-def test_a_group_message_opens_a_discussion_among_its_members(tmp_path):
-    app, llm = make_app(tmp_path)
-    app.save_colleague(ALICE, fields(name="a", prompt="你是甲。"))
+class Lead(Fake):
+    """The lead hands one piece to a member and one to an outsider, then sums up."""
+
+    def stream(self, messages, tools, on_delta=None):
+        system = messages[0]["content"] if messages[0]["role"] == "system" else ""
+        self.calls.append(system)
+        if "的組長" in system and not any(m["role"] == "tool" for m in messages):
+            tasks = [{"agent": "b", "task": "寫測試"}, {"agent": "outsider", "task": "看程式"}]
+            return AssistantTurn(content="", usage=Usage(5, 5), tool_calls=[
+                {"id": "call_1", "name": "subagent_batch", "arguments": json.dumps({"tasks": tasks})}])
+        return AssistantTurn(content="組員交回了，整合如下。" if "的組長" in system else "測試寫好了。", usage=Usage(5, 5))
+
+
+def test_a_group_lead_hands_work_to_its_members_only(tmp_path):
+    from xharness.subagent import subagent_plugin
+    app, _ = make_app(tmp_path)
+    llm = Lead()
+    factory = app.harness_factory
+
+    def with_subagents(resume, user=None):
+        h = factory(resume, user)
+        h.use("subagent", subagent_plugin())
+        h.ctx.replace("llm", llm)
+        return h
+
+    app.harness_factory = with_subagents
+    app.save_colleague(ALICE, fields(name="a", prompt="你是甲。", tools=["discussion"]))
     app.save_colleague(ALICE, fields(name="b", prompt="你是乙。", section=""))
-    conv = app.open_chat(ALICE, {"kind": "group", "name": "開發組", "members": ["a", "b"], "rounds": 1})
+    app.save_colleague(ALICE, fields(name="outsider", prompt="你是外人。", section=""))
+    conv = app.open_chat(ALICE, {"kind": "group", "name": "開發組", "lead": "a", "members": ["b"]})
     assert conv.title == "開發組"
-    app.send(conv, "要不要改版？")
+    hidden = conv.agent.options.exclude_tools
+    assert "subagent_batch" not in hidden and "subagent" not in hidden and "discussion_join" in hidden
+    assert "outsider" not in conv.agent.messages[0]["content"]
+    app.send(conv, "幫專案補測試")
     wait_idle(conv)
     asked = " ".join(llm.calls)
-    assert "你是甲。" in asked and "你是乙。" in asked
+    assert "你是甲。" in asked and "你是乙。" in asked and "你是外人。" not in asked
     events = SessionLog.load(conv.session_id, "alice")
-    chat = [e for e in events if e["type"] == "chat"]
-    assert chat and chat[0]["members"] == ["a", "b"]
-    call = next(e for e in events if e["type"] == "message" and e.get("tool_calls"))
-    assert call["tool_calls"][0]["name"] == "discussion"
-    assert json.loads(call["tool_calls"][0]["arguments"])["participants"] == [{"agent": "a"}, {"agent": "b"}]
+    result = next(e for e in events if e["type"] == "tool-result" and e["name"] == "subagent_batch")["output"]
+    assert "測試寫好了。" in result and "only to your team members" in result
+    assert conv.agent.messages[-1]["content"] == "組員交回了，整合如下。"
     row = next(i for i in app.chat_list(ALICE)["items"] if i["session"] == conv.session_id)
     assert row["section"] == "群組" and [m["name"] for m in row["members"]] == ["a", "b"]
-    assert not row["last"].startswith("Discussion") and "Transcript" not in conv.agent.messages[-1]["content"]
+    assert row["last"] == "組員交回了，整合如下。"
 
 
 def test_the_chat_routes(tmp_path):
@@ -360,11 +346,10 @@ def test_an_assistant_chat_left_empty_is_not_listed(tmp_path):
     assert not [i for i in again.chat_list(ALICE)["items"] if i["chat"]["kind"] == "assistant"]
 
 
-def test_an_old_group_answer_lists_its_conclusion(tmp_path):
-    from xharness.session import session_summary
-    log = SessionLog(None, "alice")
-    log.append({"type": "chat", "kind": "group", "name": "g", "members": ["a", "b"], "mode": "roundtable", "rounds": 1})
-    log.append({"type": "message", "role": "user", "content": "要不要？"})
-    log.append({"type": "message", "role": "assistant",
-                "content": "Discussion x (圓桌討論): 2 turns.\n\n## Summary\n要加。\n\n## Transcript\n甲：不要"})
-    assert session_summary(log.id, "alice")["last"] == "要加。"
+def test_an_approval_nobody_answers_is_refused_and_no_longer_pending(tmp_path, monkeypatch):
+    import xharness.web as web
+    monkeypatch.setattr(web, "APPROVAL_TIMEOUT_SECONDS", 0.01)
+    app, _ = make_app(tmp_path)
+    conv = app.create(user=ALICE)
+    assert conv.agent.options.prompt("[阿哲] bash: ls") is False
+    assert conv.summary()["pending_approvals"] == []
