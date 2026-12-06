@@ -211,6 +211,15 @@ def subagent_plugin(config: dict[str, Any] | None = None) -> Plugin:
 
         background = {"running": 0}
 
+        def role_of(item: dict[str, Any]) -> str | None:
+            # A group lead often writes the member in `name` and leaves `agent` empty;
+            # inside a team the name is unambiguous, so it counts as the assignment.
+            agent = str(item.get("agent") or "").strip()
+            team = ctx.optional("team")
+            if not agent and team is not None and str(item.get("name") or "").strip() in team:
+                agent = str(item["name"]).strip()
+            return agent or None
+
         def start_background(tool_ctx: ToolContext, task: str, name: str, context: str, max_turns: int,
                              role: str | None) -> ToolResult:
             """The child works while the parent carries on; its reports and final answer arrive as messages.
@@ -248,11 +257,12 @@ def subagent_plugin(config: dict[str, Any] | None = None) -> Plugin:
             task = str(args.get("task") or "").strip()
             if not task:
                 return ToolResult("task is required", is_error=True)
-            name = next_name(str(args.get("name") or args.get("agent") or "") or None)
+            role = role_of(args)
+            name = next_name(str(args.get("name") or role or "") or None)
             if args.get("background"):
                 return start_background(tool_ctx, task, name, str(args.get("context") or ""),
                                         min(int(args.get("max_turns") or child_max_turns), child_max_turns),
-                                        str(args.get("agent") or "") or None)
+                                        role)
             return run_child(
                 ctx,
                 tool_ctx,
@@ -260,7 +270,7 @@ def subagent_plugin(config: dict[str, Any] | None = None) -> Plugin:
                 name,
                 context=str(args.get("context") or ""),
                 max_turns=min(int(args.get("max_turns") or child_max_turns), child_max_turns),
-                role=str(args.get("agent") or "") or None,
+                role=role,
                 isolate=bool(args.get("isolate")),
                 check=str(args.get("check") or "").strip(),
             )
@@ -277,12 +287,13 @@ def subagent_plugin(config: dict[str, Any] | None = None) -> Plugin:
                     item = {"task": item}
                 if not isinstance(item, dict) or not str(item.get("task") or "").strip():
                     return ToolResult("each task needs a non-empty task string", is_error=True)
+                role = role_of(item)
                 jobs.append(
                     (
-                        next_name(str(item.get("name") or item.get("agent") or "") or None),
+                        next_name(str(item.get("name") or role or "") or None),
                         str(item["task"]).strip(),
                         str(item.get("context") or ""),
-                        str(item.get("agent") or "") or None,
+                        role,
                         str(item.get("check") or "").strip() or default_check,
                     )
                 )

@@ -3556,13 +3556,14 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
 
   function approvalCard(ev){
     finishAssistant();
-    const card=h('div','ask'),t=h('div','ask-t');t.append(icon('warn'),h('span',null,'需要你的許可'));
-    card.append(t,h('div','ask-s',ev.summary));card.dataset.aid=ev.id;
+    // A child's request ("[阿哲] python_run: …") is not the parent's step: name who asks, then its own words.
+    const summary=String(ev.summary||''),child=/^\[([^\]\n]+)\]\s*/.exec(summary);
+    const who=child?(inGroup()?'組員':'')+'「'+child[1]+'」':'',body=child?summary.slice(child[0].length):summary;
+    const card=h('div','ask'),t=h('div','ask-t');t.append(icon('warn'),h('span',null,who+'需要你的許可'));
+    card.append(t,h('div','ask-s',body));card.dataset.aid=ev.id;
     const ch=changes.find(c=>c.call===ev.call),step=rows[ev.call];
-    // What the settled line says: the step's own words ("修改 通知.md"), not the raw summary with its full path.
-    // A child's request ("[阿哲] python_run: …") is not the parent's step, so it keeps its own words.
-    const child=/^\[([^\]\n]+)\]\s*/.exec(ev.summary||''),first=String(ev.summary||'').split('\n')[0];
-    card.dataset.label=child?(inGroup()?'組員「'+child[1]+'」'+first.slice(child[0].length):first):step&&step._label?step._label:ev.summary;
+    // The settled line uses the step's own words ("修改 通知.md"), not the raw summary with its full path.
+    card.dataset.label=child?who+body.split('\n')[0]:step&&step._label?step._label:summary;
     if(ch)card.appendChild(diffView(ch,40));
     const acts=h('div','acts'),ok=h('button','btn primary','允許'),no=h('button','btn','拒絕');
     acts.append(ok,no);
