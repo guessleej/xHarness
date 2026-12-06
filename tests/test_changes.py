@@ -146,8 +146,8 @@ def test_session_preview_is_the_first_request(tmp_path, monkeypatch):
         for event in ({"type": "meta"}, {"type": "message", "role": "user", "content": "子代理的", "agent": "c1"},
                       {"type": "message", "role": "user", "content": "整理 README"}):
             handle.write(json.dumps(event, ensure_ascii=False) + "\n")
-    assert session_summary("s1", None) == {"title": "", "preview": "整理 README"}
-    assert session_summary("missing", None) == {"title": "", "preview": ""}
+    assert session_summary("s1", None) == {"title": "", "preview": "整理 README", "last": "整理 README", "chat": None}
+    assert session_summary("missing", None) == {"title": "", "preview": "", "last": "", "chat": None}
 
 
 def test_page_has_no_colour_bars_and_honours_hidden():

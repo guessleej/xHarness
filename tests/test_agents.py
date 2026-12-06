@@ -627,10 +627,10 @@ def test_a_stop_before_the_recheck_skips_it(tmp_path):
     assert log.of("discussion-end")[0]["reason"] == "stopped" and not log.of("discussion-turn")
 
 
-def test_the_home_page_offers_a_discussion_and_the_example_roles_parse():
+def test_the_home_page_offers_a_group_and_the_example_roles_parse():
     from xharness.web import INDEX_HTML
 
-    assert "代理討論" in INDEX_HTML and "setSelectionRange" in INDEX_HTML      # fills the box, does not send
+    assert 'id="nc-group"' in INDEX_HTML and 'id="groupnew"' in INDEX_HTML
     here = os.path.join(os.path.dirname(__file__), "..", "examples", "agents")
     roles = RoleStore({"dirs": [here]}, site_dir=here).discover(None)
     assert {r.name for r in roles if r.source != "內建"} == {"查資料員", "審查員", "正方", "反方"}

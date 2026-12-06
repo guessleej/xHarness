@@ -4,7 +4,7 @@
 
 ## 2.1.0（開發中）
 
-交談功能的第一段：模型管理。之後的同事、群組、核准卡與手機版都建立在這一段上。
+交談功能的前兩段：模型管理，以及同事、群組與交談清單。之後的@提及、核准卡與手機版都建立在這兩段上。
 
 - **管理頁「模型」**：管理者在網頁上加入地端與雲端模型，不必改設定檔、不必重新啟動。選服務類型（llama.cpp、Ollama、vLLM、LM Studio、LiteLLM、xStudio閘道、Anthropic、Azure OpenAI、Google Gemini、OpenAI、Mistral等）後填網址、金鑰與模型名稱；「列出可用模型」向服務查詢、點一下填入。存好後自動問一題確認接得通（不是只看 `/models`：模型當掉的伺服器照樣會列出它），記下耗時與回答。
 - **金鑰加密保存**：金鑰以AES-256-GCM加密後寫入 `~/.xharness/providers.json`（0600），在記憶體裡也保持加密，只在送出請求的那一刻解開；頁面只顯示末四碼，稽核紀錄不含金鑰。換金鑰後24小時內可以還原舊的。加密時綁定用途，通知頻道的密文搬到模型欄位解不開。網址帶帳密或 `?` 參數、金鑰含空白換行（可被拿來插入請求標頭）一律擋下。
@@ -18,10 +18,15 @@
 - **`/api/notify`限管理者**：原本任何已登入帳號都能對所有通知頻道推播，改為只有管理者與節點權杖可用。
 - **瀏覽器防護標頭**：每個回應（含錯誤頁）都帶 `X-Frame-Options: DENY`、`X-Content-Type-Options`、`Referrer-Policy`、`Permissions-Policy` 與跨來源隔離標頭，CSP加上 `frame-ancestors 'none'`；`Server` 標頭不再透露版本。
 - **金鑰檔優先**：`api_key_env` 會先讀 `<變數>_FILE` 指的檔案或 `/run/secrets/<變數小寫>`，最後才讀環境變數。機密防護檢查新增兩項：設定檔模型的金鑰放在環境變數時提醒，任何模型的網址夾帶金鑰時列為必修。
+- **交談清單當首頁**：網頁一打開就是交談清單，照「助手、群組、各自訂分區（例如軟體開發組）、外部頻道」分區，每區可以收合；每列是頭像、名字加簽名、右邊日期、下面一行最後一句話，還沒講過話的同事寫「還沒有訊息」。有新回覆的標未讀，等你核准或回答的排最前面。每區先列6筆，「看這一區全部」換成整區，不往下接。搜尋同時比對名字與交談內容。
+- **同事**：新頁面「同事」可以新增、編輯、刪除同事：名字、一句簽名、頭像（圓形、方形、雲朵、三角形，七種柔和色，上面畫兩隻眼睛）、分區、負責的事、模型、可用工具與輪數上限。同事存在各人的工作目錄，別人看不到；管理者可以勾「給所有人用」放進全站共用區。模型只能選自己能用的、工具只能選認得的，每次存檔與刪除都寫稽核。
+- **群組**：挑2到6位同事、選討論方式（圓桌、辯論、審查、自由討論）與輪數，就成為清單上的一個群組。之後在群組裡說的每件事都由成員照那個方式討論，前幾次的結論帶進下一次當背景；討論裡每位成員顯示自己的頭像。群組成員目前限地端模型，用雲端模型的同事要等下一版的逐人過濾才能加入。
+- **跟同事一對一**：一對一交談會用那位同事的說明、模型與工具；交談種類寫進紀錄，伺服器重開後接續還是同一位。Telegram的對話列在「外部頻道」。
+- **修正**：通知頻道推播的程式把變數取名為`chats`，蓋掉了同名模組，新的交談端點會在那裡出錯；沒開帳號的單機安裝找不到存在伺服器目錄的同事；只打開沒說話的助理對話不再留在清單上。討論頁與指令提示裡幾處小於14px的字放大到14px。
 
 **English**
 
-First part of conversations: model management. Colleagues, groups, approval cards and the phone view build on it.
+The first two parts of conversations: model management, then colleagues, groups and the chat list. Mentions, approval cards and the phone view build on them.
 
 - **Admin page "Models"**: administrators add local and cloud models on the web page, with no config edit and no restart. Pick a service (llama.cpp, Ollama, vLLM, LM Studio, LiteLLM, the xStudio gateway, Anthropic, Azure OpenAI, Google Gemini, OpenAI, Mistral and more), fill in the address, key and model name; "list models" asks the service and fills the name in with a click. After saving, one question is asked to prove the model answers (not just `/models`: a server whose model crashed still lists it); the time and answer are kept.
 - **Keys sealed**: AES-256-GCM before they reach `~/.xharness/providers.json` (0600), still sealed in memory, opened only as a request goes out; the page shows the last four characters and the audit trail never holds a key. The previous key can be restored for 24 hours. Sealing is bound to its use: a channel's ciphertext copied into a model entry does not open. Addresses with credentials or a query string, and keys containing whitespace or line breaks (header injection), are refused.
@@ -35,6 +40,11 @@ First part of conversations: model management. Colleagues, groups, approval card
 - **`/api/notify` for administrators only**: any signed-in account could push to every notification channel; now only administrators and the node token can.
 - **Browser hardening headers**: every response, error pages included, carries `X-Frame-Options: DENY`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy` and cross-origin isolation headers; the CSP adds `frame-ancestors 'none'`; the `Server` header no longer gives the version.
 - **Key files first**: `api_key_env` reads the file named by `<VAR>_FILE` or `/run/secrets/<var>` before the variable. Two new security checks: a config-file model taking its key from the environment (advice), and any model address carrying a key (must fix).
+- **The chat list is the home page**: sections for assistants, groups, custom sections (a team, say) and outside channels, each collapsible; every row has an avatar, the name with a one-line signature, the date, and the last line said. Colleagues never talked to show "no messages yet". New replies mark a chat unread; chats waiting for an approval or an answer come first. Six rows a section, and "see all" replaces the view rather than appending. Search matches names and what was said.
+- **Colleagues**: a new page to add, edit and delete colleagues: name, signature, avatar (circle, square, cloud or triangle in seven soft colours, with two eyes), section, instructions, model, tools and a turn limit. Colleagues live in each person's workspace, unseen by others; administrators may share one site-wide. Only models the person may use and tools the server knows are accepted, and every save and delete is audited.
+- **Groups**: two to six colleagues, a way of talking (round table, debate, review, free) and a number of rounds make a group in the list. Every message to it opens a discussion among its members, with the earlier conclusions as background; each speaker shows their own avatar. Members must be on self-hosted models until per-member filtering lands.
+- **One-to-one**: a colleague chat uses that colleague's instructions, model and tools; the chat kind is logged, so a resumed session after a restart is the same colleague. Telegram chats are listed under outside channels.
+- **Fixes**: the notify handler named a variable `chats`, shadowing the module the new chat routes use; installs without accounts could not find colleagues saved in the server's folder; an assistant chat opened and left empty no longer stays in the list. Several labels in discussions and command notes below 14px are now 14px.
 
 ## 2.0.0 — 2026-11-23
 
@@ -48,11 +58,11 @@ First part of conversations: model management. Colleagues, groups, approval card
 - **`python_run`**：在工作目錄執行一段 Python，回傳它印出的結果，預設提供。用來算加總、百分比、日期與讀 CSV／Excel，不讓模型心算（系統提示也改成「數字一律用 python_run 算」）。名稱像金鑰、權杖、密碼的環境變數不傳給子行程；Linux 與 macOS 有記憶體上限（`[tools] python_memory_mb`，預設 2048）；逾時與輸出上限同 bash；有設定沙箱就在沙箱裡跑。打包版沒有自己的 Python，改用 `[tools] python` 或 PATH 上的 python3。
 - **搜尋備援**：DuckDuckGo 被擋、出錯或沒有結果時，依序改開 Google、Bing 的結果頁（同一個真瀏覽器，不用搜尋 API），結果第一行註明是哪個引擎回答、前面的為什麼沒用。Bing 的轉址解回真正網址；Google 的連結是加密轉址，保留原樣（開啟時會轉到原站），旁邊附網站名稱。實測（.27，「台灣 RTX 5090 售價」）：DuckDuckGo 1.2 秒、Google 4.6 秒、Bing 11.4 秒且相關性最差，所以排最後。
 - **`xharness mcp-serve`**：以 stdio MCP 伺服器提供瀏覽器、`python_run`、桌面操作與 `webfetch`，給 Claude Code 等用戶端呼叫（`[mcp_serve] tools` 可改）。一般呼叫由用戶端自己的核准把關；送出類動作與桌面操作改用 MCP elicitation 再問一次人，用戶端沒宣告支援就拒絕。工具印出的東西導到 stderr，不會弄壞協定；每次呼叫在 stderr 記一行（工具、成敗、秒數），不記參數與輸出。
-- **Azure OpenAI 預設組**（`preset = "azure-openai"`）：v1 API，用一般的 OpenAI 用戶端、不帶 api-version，`model` 填部署名稱。`base_url` 沒換成自己的資源名稱就直接報錯。
+- **Azure OpenAI 預設組**（`preset = "azure-openai"`）：v1 API，用一般的 OpenAI 用戶端、不帶 api-version，`model` 填部署名稱。`base_url` 沒換成自己的資源名稱就直接出錯。
 - 系統提示：超過三個步驟的工作先用 `todo_write` 列計畫再做（取自 OpenManus 的規劃流程）。
 - **`chart`**：把已經算好的數字畫成長條圖、橫條圖（排名）或折線圖，存成 .svg（只用標準函式庫）或 .png（用 rsvg-convert 或 cairosvg 轉），並一起回傳資料表。照公司色盤與報告的畫圖規則：只有一個 y 軸、細線、資料端 4 px 圓角、長條之間 2 px 間隔、文字一律用文字色而不用系列色、兩個系列以上一定有圖例並選擇性直接標值、最多 5 個系列（第 6 個起要併成「其他」）、字一律 15 px 以上、折線終點標籤自動錯開。類別色依序為 CIS 紅、青、琥珀、紫、綠，已用色盲模擬驗證過；不提供圓餅圖與雙 y 軸。
 - **`xharness a2a-serve`（A2A 0.3）**：其他代理平台可以用 Agent2Agent 協定交工作給 xHarness。`/.well-known/agent-card.json` 是公開的代理名片；`message/send`、`tasks/get`、`tasks/cancel` 走 JSON-RPC，要 Bearer 權杖（`$XHARNESS_HOME/a2a-token`，0600，第一次啟動產生）。同一個 contextId 接續同一段對話；`configuration.blocking` 預設等到完成或需要回答。需要核准時任務停在 `input-required`，狀態訊息寫出要做什麼，對方用同一個 taskId 回「允許」才繼續，其他回覆或十分鐘沒回覆一律拒絕。呼叫端可能也是代理，所以桌面工具、點「送出」、在表單按 Enter 這些要人做的事在這裡一律不給。只聽本機位址；要從別台連，放在 xConsole 或 nginx 的 TLS 後面。最多同時跑 4 個任務。不支援串流與推播（`message/stream` 回 -32004）。
-- **Windows 指令保護模式**（`[sandbox] mode = "require"`，給學校與企業）：`bash`、`python_run` 等指令改用低完整性等級（Low IL）的受限權杖執行，權限只留 SeChangeNotify、Administrators 改為只拒絕，再放進工作物件，啟動器結束時整棵程序樹一起結束。工作目錄標成 Low，指令只寫得進這裡（TEMP 指到 `%LOCALAPPDATA%\Temp\Low\xharness`），寫不到使用者的文件、桌面與設定。不需要系統管理員權限、不用裝驅動。Windows 無法用這個方式切斷單一程序的網路，所以在 Windows 上設 `allow_network = false` 會直接報錯，不會假裝有效。實測（Windows 11 筆電）：`whoami /groups` 顯示 Low Mandatory Level；寫入工作目錄成功、寫入家目錄被擋；拿掉降級那一步時兩項測試都會失敗。系統管理員身分（例如 SSH）執行時，受限權杖的擁有者與預設存取清單改成使用者本人，否則程序連自己的權杖都讀不到。
+- **Windows 指令保護模式**（`[sandbox] mode = "require"`，給學校與企業）：`bash`、`python_run` 等指令改用低完整性等級（Low IL）的受限權杖執行，權限只留 SeChangeNotify、Administrators 改為只拒絕，再放進工作物件，啟動器結束時整棵程序樹一起結束。工作目錄標成 Low，指令只寫得進這裡（TEMP 指到 `%LOCALAPPDATA%\Temp\Low\xharness`），寫不到使用者的文件、桌面與設定。不需要系統管理員權限、不用裝驅動。Windows 無法用這個方式切斷單一程序的網路，所以在 Windows 上設 `allow_network = false` 會直接出錯，不會假裝有效。實測（Windows 11 筆電）：`whoami /groups` 顯示 Low Mandatory Level；寫入工作目錄成功、寫入家目錄被擋；拿掉降級那一步時兩項測試都會失敗。系統管理員身分（例如 SSH）執行時，受限權杖的擁有者與預設存取清單改成使用者本人，否則程序連自己的權杖都讀不到。
 - **不相容：桌面個人版預設不包沙箱**。`xharness desktop`（安裝檔裝的個人版）是在使用者自己的電腦上替他做事，例如把下載資料夾的檔案搬到別處，設定檔沒寫 `[sandbox] mode` 時改成 `off`；寫了就照設定。伺服器節點（`xharness web`）的預設不變，仍是 `auto`。
 - **內建角色 `data-analyst`**（取自 OpenManus 的資料分析代理）：先看欄位與樣本再算，數字一律來自 `python_run`，交代空白與異常值怎麼處理，用 `chart` 出圖，寫進 Excel 時附公式並另存，不覆蓋原檔。各目錄裡同名的角色會取代它。
 - **`POST /api/tools/web_search`**：讓別的平台直接用節點的瀏覽器搜尋，不必跑代理與模型。送 `{"query","max_results"}`，回 `{"query","engine","results":[{title,url,snippet}],"problems","seconds"}`。驗證與其他API相同（帳號權杖或節點權杖，只走Authorization標頭），要帶 `X-XHarness-Client`；帳號被 `deny_tools` 拿掉 `web_search` 時回403；節點沒設 `[tools] browser` 時回404；查詢最多300字，同時最多2個搜尋。第一個使用者是xStudio模型測試台的「網路搜尋」：模型由xStudio照常經閘道呼叫，xHarness只負責搜尋。
@@ -258,7 +268,7 @@ Closing the remaining gaps against DeepSeek Harness, and debate roles that can l
 
 自動路由：設定檔列了好幾個模型時，每個請求自己挑一個。預設關閉（`[routing] enabled = true`）。
 
-- **三層決定，由嚴格到寬鬆**：(1) 硬規則由程式決定、不問模型——帳號分層沒開放的、來源國在 `deny_origins`（預設 `cn`）的、不支援工具或上下文放不下的排除；**外部模型永遠看不到個資、金鑰與內網位址**（身分證字號、手機、電子郵件、通過檢查碼的信用卡號、API 金鑰、內網 IP、操作者的關鍵字與規則運算式），預設也看不到任何來自本機的內容（讀過的檔案、工具結果、附件、圖片、hook 輸出；`external_sees = "all"` 才放行檔案），碰過本機內容的對話即使歷史被壓縮成摘要也一直算；送外部模型用精簡系統提示、不帶 `mcp__` 工具；全部被排除就報錯說明原因，不改送到被排除的模型。(2) 能力與成本：請求依字詞、長度、工具迴圈長度分簡單／中等／困難，挑成本最低而夠強的、同分自己的機器優先；中等這段可交給自家機器上的小模型（`decider`，只回一個字）判斷。(3) 備援：連不上的模型暫時跳過、換下一個，只在還沒輸出任何字之前才換；有備援待命時，連不上的模型不再等 8 秒重試。
+- **三層決定，由嚴格到寬鬆**：(1) 硬規則由程式決定、不問模型——帳號分層沒開放的、來源國在 `deny_origins`（預設 `cn`）的、不支援工具或上下文放不下的排除；**外部模型永遠看不到個資、金鑰與內網位址**（身分證字號、手機、電子郵件、通過檢查碼的信用卡號、API 金鑰、內網 IP、操作者的關鍵字與規則運算式），預設也看不到任何來自本機的內容（讀過的檔案、工具結果、附件、圖片、hook 輸出；`external_sees = "all"` 才放行檔案），碰過本機內容的對話即使歷史被壓縮成摘要也一直算；送外部模型用精簡系統提示、不帶 `mcp__` 工具；全部被排除就出錯說明原因，不改送到被排除的模型。(2) 能力與成本：請求依字詞、長度、工具迴圈長度分簡單／中等／困難，挑成本最低而夠強的、同分自己的機器優先；中等這段可交給自家機器上的小模型（`decider`，只回一個字）判斷。(3) 備援：連不上的模型暫時跳過、換下一個，只在還沒輸出任何字之前才換；有備援待命時，連不上的模型不再等 8 秒重試。
 - **手動指定仍受規則管**：`/model 名稱` 指定一個模型，個資與本機檔案的規則照樣有效；`/model auto` 回到自動；`/route` 看上一次的決定、誰被排除、誰連不上；`xharness route "請求"` 不呼叫模型直接試算。
 - **看得見、查得到**：每個決定寫進 session（`route`、`route-fallback`，只記類別、不記比對到的內容）；網頁在每一步顯示「選用誰、為什麼」，個資或本機檔案擋下外部模型時明說；使用報告與 Word 月報統計各模型次數、因個資或本機檔案而不送外部的次數、備援次數、拒絕次數；機密防護檢查頁新增三項（外部模型看得到什麼、`where` 與位址不符、中國來源模型有沒有被擋）。
 - Tailscale 位址（100.64.0.0/10）現在算自建（原本被當成外部，使用報告的「自建 vs 外購」會算錯）。

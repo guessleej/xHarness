@@ -685,6 +685,41 @@ class Agent:
         )
         return "[stopped: max turns reached]"
 
+    def run_tool(self, task: str, name: str, args: dict[str, Any],
+                 present: Callable[[str], str] | None = None) -> str:
+        """One request answered by a tool the program picked, not the model: a group chat
+        always opens a discussion. Logged as a model turn would be, so it resumes the same way."""
+        self._stop.clear()
+        registry: ToolRegistry = self.ctx.get("tools")
+        session: SessionLog | None = self.ctx.optional("session")
+        if session and not self._system_logged and self.messages and self.messages[0].get("role") == "system":
+            session.append({"type": "context", "source": "system", "content": self.messages[0]["content"], **self._tag()})
+        self._system_logged = True
+        submitted = self._hook("UserPromptSubmit", {"prompt": task}) if self.options.name == "main" else None
+        if submitted and submitted.block:
+            if session:
+                session.append({"type": "message", "role": "user", "content": task, "blocked": submitted.reason, **self._tag()})
+            return f"[blocked by a hook: {submitted.reason}]"
+        call = {"id": f"call_{uuid.uuid4().hex[:12]}", "name": name, "arguments": json.dumps(args, ensure_ascii=False)}
+        self.messages += [{"role": "user", "content": task}, {"role": "assistant", "content": "", "tool_calls": [call]}]
+        if session:
+            session.append({"type": "message", "role": "user", "content": task, **self._tag()})
+            session.append({"type": "message", "role": "assistant", "content": "", "tool_calls": [call], **self._tag()})
+        self.ctx.emit("agent/task-start", {"task": task})
+        result = self._execute_call(registry, call)
+        if result.is_error:
+            answer = f"[{name} 沒有執行：{result.output}]"
+        else:
+            answer = present(result.output) if present else result.output
+        self.messages += [{"role": "tool", "content": result.output, "tool_call_id": call["id"]},
+                          {"role": "assistant", "content": answer}]
+        if session:
+            session.append({"type": "tool-result", "call_id": call["id"], "name": name, "output": result.output,
+                            "is_error": result.is_error, **self._tag()})
+            session.append({"type": "message", "role": "assistant", "content": answer, **self._tag()})
+        self.ctx.emit("agent/task-end", {"turns": 1, "usage": self.total_usage, "stopped": self._stop.is_set()})
+        return answer
+
     def _call_model(self, llm: Any, schemas: list[dict[str, Any]], session: SessionLog | None) -> AssistantTurn:
         def send() -> AssistantTurn:
             return self.ctx.invoke(

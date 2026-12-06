@@ -232,8 +232,8 @@ class TelegramBridge:
         with self.lock:
             conv = self.chats.get(chat)
             if conv is None:
-                conv = self.app.create(extra_system=CHAT_GUIDANCE)
-                conv.channel = "telegram"  # its chat already sees every step; no extra notifications
+                # A channel chat: its Telegram chat already sees every step, so no extra notifications.
+                conv = self.app.create(extra_system=CHAT_GUIDANCE, chat={"kind": "channel", "name": f"Telegram {chat}"})
                 self.chats[chat] = conv
             return conv
 
