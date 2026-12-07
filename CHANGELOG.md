@@ -2,9 +2,9 @@
 
 中文 | English below
 
-## 2.1.0（開發中）
+## 2.1.0 — 2026-12-07
 
-交談功能的前兩段：模型管理，以及同事、群組與交談清單。之後的@提及、核准卡與手機版都建立在這兩段上。
+交談功能的前兩段：模型管理，以及同事、群組與交談清單；部署改用docker compose。之後的@提及、核准卡與手機版都建立在這兩段上。
 
 - **管理頁「模型」**：管理者在網頁上加入地端與雲端模型，不必改設定檔、不必重新啟動。選服務類型（llama.cpp、Ollama、vLLM、LM Studio、LiteLLM、xStudio閘道、Anthropic、Azure OpenAI、Google Gemini、OpenAI、Mistral等）後填網址、金鑰與模型名稱；「列出可用模型」向服務查詢、點一下填入。存好後自動問一題確認接得通（不是只看 `/models`：模型當掉的伺服器照樣會列出它），記下耗時與回答。
 - **金鑰加密保存**：金鑰以AES-256-GCM加密後寫入 `~/.xharness/providers.json`（0600），在記憶體裡也保持加密，只在送出請求的那一刻解開；頁面只顯示末四碼，稽核紀錄不含金鑰。換金鑰後24小時內可以還原舊的。加密時綁定用途，通知頻道的密文搬到模型欄位解不開。網址帶帳密或 `?` 參數、金鑰含空白換行（可被拿來插入請求標頭）一律擋下。
@@ -33,7 +33,7 @@
 
 **English**
 
-The first two parts of conversations: model management, then colleagues, groups and the chat list. Mentions, approval cards and the phone view build on them.
+The first two parts of conversations: model management, then colleagues, groups and the chat list; deployment moves to docker compose. Mentions, approval cards and the phone view build on them.
 
 - **Admin page "Models"**: administrators add local and cloud models on the web page, with no config edit and no restart. Pick a service (llama.cpp, Ollama, vLLM, LM Studio, LiteLLM, the xStudio gateway, Anthropic, Azure OpenAI, Google Gemini, OpenAI, Mistral and more), fill in the address, key and model name; "list models" asks the service and fills the name in with a click. After saving, one question is asked to prove the model answers (not just `/models`: a server whose model crashed still lists it); the time and answer are kept.
 - **Keys sealed**: AES-256-GCM before they reach `~/.xharness/providers.json` (0600), still sealed in memory, opened only as a request goes out; the page shows the last four characters and the audit trail never holds a key. The previous key can be restored for 24 hours. Sealing is bound to its use: a channel's ciphertext copied into a model entry does not open. Addresses with credentials or a query string, and keys containing whitespace or line breaks (header injection), are refused.
