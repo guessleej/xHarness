@@ -193,18 +193,34 @@ def clean_title(text: str) -> str:
     return line[:MAX_TITLE_CHARS]
 
 
-def session_summary(session_id: str, user: str | None) -> dict[str, str]:
-    """Title (latest title event) and first request, for task lists."""
+_MARKUP = re.compile(r"\*\*|__|`+|^#+\s*|^\s*(?:[-*+]|\d+\.)\s+|^>\s*", re.MULTILINE)
+_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+
+
+def plain_line(text: str, limit: int = 80) -> str:
+    """One line of a reply for a list: Markdown marks removed, whitespace collapsed."""
+    return " ".join(_MARKUP.sub("", _LINK.sub(r"\1", str(text))).split())[:limit]
+
+
+def session_summary(session_id: str, user: str | None) -> dict[str, Any]:
+    """Title (latest title event), first request, last line and the chat it was opened as, for lists."""
     path = _session_path(session_id, user)
-    title, first = "", ""
+    title, first, last, chat = "", "", "", None
     for event in _events(path) if path else []:
         if event.get("agent") not in (None, "main"):
             continue
-        if event.get("type") == "title" and event.get("title"):
+        kind = event.get("type")
+        if kind == "title" and event.get("title"):
             title = str(event["title"])
-        elif not first and event.get("type") == "message" and event.get("role") == "user":
-            first = str(event.get("content") or "")[:80]
-    return {"title": title, "preview": first}
+        elif kind == "chat" and chat is None:
+            chat = {k: v for k, v in event.items() if k not in ("type", "ts", "agent")}
+        elif kind == "message" and event.get("role") in ("user", "assistant") and event.get("content") \
+                and not event.get("internal") and not event.get("source"):
+            text = " ".join(str(event["content"]).split())
+            last = plain_line(event["content"])
+            if not first and event.get("role") == "user":
+                first = text[:80]
+    return {"title": title, "preview": first, "last": last, "chat": chat}
 
 
 def search_sessions(query: str, user: str | None, limit: int = 30) -> list[dict[str, Any]]:

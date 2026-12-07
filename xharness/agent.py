@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any, Callable
 
 from .context import Context
-from .llm import AssistantTurn, Usage
+from .llm import AssistantTurn, Usage, hosting_of
 from .session import SessionLog
 from .tools import ToolContext, ToolRegistry, ToolResult
 
@@ -132,7 +132,12 @@ def current_date_line(now: datetime | None = None) -> str:
     # which is also US Central and China Standard Time).
     offset = now.strftime("%z")
     zone = f" (UTC{offset[:3]}:{offset[3:]})" if offset else ""
-    return (f"Today is {now:%Y-%m-%d} ({WEEKDAYS[now.weekday()]}), local time {now:%H:%M}{zone}. "
+    # No clock: this line sits near the top of the system prompt, and a prompt
+    # that changes every minute is one the model server can never reuse --
+    # measured 2026-10-29 on Nemotron (.27), a new conversation re-read all
+    # 10,700 tokens of it (65 s) instead of 20 (5 s). For the time of day the
+    # model can run `date`.
+    return (f"Today is {now:%Y-%m-%d} ({WEEKDAYS[now.weekday()]}){zone}. "
             "Use this date; do not assume one.")
 
 
@@ -170,15 +175,17 @@ def is_context_overflow(error: Exception) -> bool:
     return bool(_CONTEXT_OVERFLOW.search(str(error)))
 
 
-def default_system_prompt(cwd: str, model: str | None = None) -> str:
-    identity = (
-        f"You run on the model '{model}', an open-weight model served on the operator's own "
-        "infrastructure. If asked which model or vendor you are, state exactly that; never claim "
-        "to be GPT, Claude, Gemini, or any other vendor's model."
-        if model
-        else "You run on a model served on the operator's own infrastructure; never claim to be "
-        "GPT, Claude, Gemini, or any other vendor's model."
-    )
+def default_system_prompt(cwd: str, model: str | None = None, external: bool = False) -> str:
+    if model and external:
+        identity = (f"You run on the model '{model}', reached through its vendor's API. If asked which "
+                    "model you are, state exactly that model name.")
+    elif model:
+        identity = (f"You run on the model '{model}', an open-weight model served on the operator's own "
+                    "infrastructure. If asked which model or vendor you are, state exactly that; never claim "
+                    "to be GPT, Claude, Gemini, or any other vendor's model.")
+    else:
+        identity = ("You run on a model chosen per request by the operator's routing rules. If asked which "
+                    "model you are, say that it depends on the request.")
     return "\n".join(
         [
             "You are xHarness, a coding agent by xCloudinfo.",
@@ -186,6 +193,13 @@ def default_system_prompt(cwd: str, model: str | None = None) -> str:
             f"Working directory: {cwd}",
             "Use the available tools to inspect and change files and to run commands.",
             "Prefer small verified steps: read before you edit, run checks after you change.",
+            # Taken from OpenManus's planning flow: a long task with a written
+            # plan is easier for the person to follow and for a small model to finish.
+            "For a task with more than three steps, write the plan with todo_write first, then work "
+            "through it and keep the list current.",
+            # Local models get sums, percentages and dates wrong; code does not.
+            "Work out numbers -- sums, percentages, averages, dates -- with python_run when it is "
+            "available, not in your head, and say that the figures were computed.",
             # Measured: granite mistyped a long absolute working directory and
             # concluded that existing files were missing.
             "Use paths relative to the working directory; do not retype its absolute path.",
@@ -332,8 +346,10 @@ class Agent:
         cwd = self.options.cwd or os.getcwd()
         llm = self.llm
         # A routed model changes between tasks, so the identity line must not name one of them.
+        routed = getattr(llm, "routed", False)
         system = self.options.system_prompt or default_system_prompt(
-            cwd, None if getattr(llm, "routed", False) else getattr(llm, "model", None))
+            cwd, None if routed else getattr(llm, "model", None),
+            external=not routed and hosting_of(getattr(llm, "base_url", "")) == "external")
         # Always, even under a custom system prompt: without it the model
         # assumes a date from its training data. Measured 2026-10-14 -- asked
         # to move a notice to "next Friday", granite stated today was
@@ -352,7 +368,9 @@ class Agent:
             if index:
                 system = f"{system}\n\n{index}"
         roles = self.ctx.optional("roles")
-        if roles is not None and not {"subagent", "workflow", "discussion"} <= set(self.options.exclude_tools):
+        # A group lead's members are in its own brief, and it may hand work to nobody else.
+        if roles is not None and self.ctx.optional("team") is None \
+                and not {"subagent", "workflow", "discussion"} <= set(self.options.exclude_tools):
             index = roles.index(cwd)
             if index:
                 system = f"{system}\n\n{index}"
@@ -462,6 +480,9 @@ class Agent:
             hidden.add("goal_done")
         if self.options.name == "main":
             hidden.add("report")    # only an agent that someone started has anyone to report to
+        else:
+            # A child's approvals are forwarded to its parent's policy, which may approve silently.
+            hidden |= {tool.name for tool in registry.list() if tool.always_ask}
         return hidden
 
     def _image_context(self, task: str, images: list[str], llm: Any) -> str | None:
@@ -594,6 +615,8 @@ class Agent:
             assistant: dict[str, Any] = {"role": "assistant", "content": reply.content}
             if reply.tool_calls:
                 assistant["tool_calls"] = reply.tool_calls
+            if reply.blocks:
+                assistant["blocks"] = reply.blocks
             self.messages.append(assistant)
             if session:
                 session.append(
@@ -744,10 +767,17 @@ class Agent:
         def approve(summary: str) -> bool:
             if permission == "allow":
                 return True        # a hook vouched for this call
-            if self.options.approval_mode == "auto" and permission != "ask":
+            if self.options.approval_mode == "auto" and permission != "ask" and not tool.always_ask:
                 return True
             if self.options.prompt is None:
                 return False
+            return self.options.prompt(summary)
+
+        def confirm(summary: str) -> bool:
+            if permission == "allow":
+                return True        # a hook vouched for this call
+            if self.options.name != "main" or self.options.prompt is None:
+                return False       # a child's prompt is the parent's policy, which may say yes unasked
             return self.options.prompt(summary)
 
         tool_ctx = ToolContext(
@@ -755,6 +785,7 @@ class Agent:
             approve=approve,
             agent=self.options.name,
             ask=self.options.ask,
+            confirm=confirm,
         )
         if self.options.on_tool_start:
             self.options.on_tool_start(call["name"], call["arguments"])

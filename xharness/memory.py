@@ -2,7 +2,8 @@
 
 Memories are plain Markdown files a human can read, edit, grep, and delete —
 one file per fact under $XHARNESS_HOME/memory/, plus a generated MEMORY.md
-index. The model gets the index (names and one-line descriptions) in its
+index. With [auth] on, every account has its own store under memory/users/<name>/,
+so one person's agent never sees what another person's agent remembered. The model gets the index (names and one-line descriptions) in its
 system prompt on every call through an "llm/stream" middleware, and reads a
 memory in full only when it asks. Every write and delete goes through the
 approval policy and lands in memory/audit.jsonl with the agent and session
@@ -21,7 +22,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .context import Context, Plugin
-from .session import harness_home
+from .session import SAFE_USER, USER_ROOT, harness_home
 from .tools import Tool, ToolContext, ToolResult, register_tools
 
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
@@ -370,12 +371,23 @@ def default_memory_dir() -> str:
     return os.path.join(harness_home(), "memory")
 
 
-def memory_plugin(config: dict[str, Any] | None = None) -> Plugin:
+def memory_dir(settings: dict[str, Any] | None = None, user: str | None = None) -> str:
+    """The store for one account, or the machine-wide one when there is no account."""
+    base = str((settings or {}).get("dir") or default_memory_dir())
+    if not user:
+        return base
+    # The account pattern admits "." and "..", which would climb out of users/.
+    if not SAFE_USER.match(user) or not user.strip("."):
+        raise ValueError(f"unsafe user name for a memory directory: {user!r}")
+    return os.path.join(base, USER_ROOT, user)
+
+
+def memory_plugin(config: dict[str, Any] | None = None, user: str | None = None) -> Plugin:
     settings = config or {}
 
     def apply(ctx: Context, _config: Any) -> None:
         store = MemoryStore(
-            str(settings.get("dir") or default_memory_dir()),
+            memory_dir(settings, user),
             max_index_chars=int(settings.get("max_index_chars", DEFAULT_MAX_INDEX_CHARS)),
             stale_days=int(settings.get("stale_days", DEFAULT_STALE_DAYS)),
             expire_days=int(settings.get("expire_days", 0)),

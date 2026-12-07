@@ -84,6 +84,16 @@ def test_sandbox_modes(home):
         assert find(run(config, bound_host="127.0.0.1"), "sandbox")["state"] == expected
 
 
+def test_sandbox_in_container_says_what_is_not_isolated(home, monkeypatch):
+    monkeypatch.setenv("XHARNESS_CONTAINER", "1")
+    monkeypatch.setattr("xharness.seccheck.shutil.which", lambda _name: None)
+    config = ResolvedConfig(provider=PROVIDER, provider_name="p", sandbox={"mode": "auto"})
+    item = find(run(config, bound_host="127.0.0.1"), "sandbox")
+    assert item["state"] == WARN and "容器" in item["detail"] and "掛進來" in item["detail"]
+    config = ResolvedConfig(provider=PROVIDER, provider_name="p", sandbox={"mode": "require"})
+    assert find(run(config, bound_host="127.0.0.1"), "sandbox")["state"] == PASS
+
+
 def test_identity_off_is_a_warning(home):
     report = run(ResolvedConfig(provider=PROVIDER, provider_name="p"), bound_host="127.0.0.1", users=UserStore({}))
     assert find(report, "identity")["state"] == WARN

@@ -303,7 +303,8 @@ def test_summary_search_and_export(home):
         {"type": "title", "title": "校慶通知改日期"},
     ])
     write_session("b2", [{"type": "message", "role": "user", "content": "跑資安掃描"}])
-    assert session_summary("a1", None) == {"title": "校慶通知改日期", "preview": "把校慶通知的日期改成下週五"}
+    assert session_summary("a1", None) == {"title": "校慶通知改日期", "preview": "把校慶通知的日期改成下週五",
+                                           "last": "改好了", "chat": None}
     hits = search_sessions("校慶", None)
     assert [h["id"] for h in hits] == ["a1"] and "校慶" in hits[0]["snippet"]
     assert search_sessions("", None) == []

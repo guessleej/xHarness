@@ -33,12 +33,17 @@ from .tools.sessions import sessions_plugin
 from .telemetry import telemetry_plugin
 from .tools import tools_plugin
 from .tools.bash import bash_tool_plugin
+from .tools.python_run import python_run_plugin
+from .tools.chart import chart_tool_plugin
 from .tools.fs import fs_tools_plugin
 from .tools.search import search_tools_plugin
 from .tools.security import security_tool_plugin
 from .tools.todo import todo_tool_plugin
 from .tools.webfetch import webfetch_tool_plugin
 from .tools.browser import browser_tools_plugin
+from .tools.desktop_control import desktop_control_plugin
+from .board import board_plugin
+from .vision import describer_from_config
 from .tools.ask import ask_tool_plugin
 
 
@@ -62,13 +67,15 @@ def build_harness(
     user: Any | None = None,
 ) -> Harness:
     """`user` is an identity.User when [auth] is on: it gives this harness its own
-    session directory and its own spending allowance."""
+    session directory, its own memory and its own spending allowance."""
     harness = Harness()
     harness.use("tools", tools_plugin)
     harness.use("sandbox", sandbox_plugin(config.sandbox))  # before tool-bash
     harness.use("tool-fs", fs_tools_plugin)
     harness.use("tool-search", search_tools_plugin)
     harness.use("tool-bash", bash_tool_plugin)
+    harness.use("tool-python", python_run_plugin(getattr(config, "python", None), getattr(config, "python_memory_mb", 2048)))
+    harness.use("tool-chart", chart_tool_plugin)
     harness.use("tool-powershell", powershell_plugin())
     if getattr(config, "terminal", True):
         harness.use("terminal", terminal_plugin())
@@ -93,14 +100,18 @@ def build_harness(
     if (getattr(config, "discussion", None) or {}).get("enabled", True):
         harness.use("discussion", discussion_plugin(config.discussion))
     harness.use("schedule", schedule_plugin())
+    if (getattr(config, "board", None) or {}).get("enabled"):
+        harness.use("board", board_plugin())
     if (getattr(config, "lsp", None) or {}).get("enabled", True):
         harness.use("lsp", lsp_plugin(config.lsp))
     if config.memory.get("enabled", True):
-        harness.use("memory", memory_plugin(config.memory))
+        harness.use("memory", memory_plugin(config.memory, user.name if user else None))
     if config.webfetch:
         harness.use("tool-webfetch", webfetch_tool_plugin)
     if config.browser:
         harness.use("tool-browser", browser_tools_plugin(config.browser, config.browser_approval))
+    if getattr(config, "desktop_control", False):
+        harness.use("tool-desktop", desktop_control_plugin(config.desktop_approval, describer_from_config(config)))
     if config.mcp_servers:
         harness.use("mcp", mcp_plugin(config.mcp_servers))
     if not no_session:

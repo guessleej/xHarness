@@ -74,6 +74,21 @@ xharness users add teacher_chen --display "陳老師"
 xharness web --host 0.0.0.0 --port 3080      # 有 [auth] 就不需要共用 token
 ```
 
+**代理記憶每人一份。** 開了`[auth]`，每個帳號的代理把記憶寫在`$XHARNESS_HOME/memory/u/<帳號>/`，只注入自己的提示，網頁「記憶」也只列自己的，管理者看到的同樣只有自己的。沒開帳號的單機安裝仍是全機一份`memory/`。指令列要看某個帳號的記憶，加`--user`（每次都會先印出操作的是哪個目錄）：
+
+```sh
+xharness memory list                          # 全機一份：沒開帳號時用的那份
+xharness memory list --user teacher_chen      # 陳老師的代理記得什麼
+```
+
+從2.1.0以前升級時，舊記憶留在全機的`memory/`，不會自動分給任何人：系統無從判斷那是誰教的，開了帳號的人一開始看到的是空的。管理者先`xharness memory list`看一遍，屬於某人的檔案搬進該帳號的目錄，其他的留著或刪掉：
+
+```sh
+mkdir -p ~/.xharness/memory/u/teacher_chen
+mv ~/.xharness/memory/exam-schedule.md ~/.xharness/memory/u/teacher_chen/
+xharness memory list --user teacher_chen      # 確認搬過去了
+```
+
 以 systemd user 服務常駐（記得 `loginctl enable-linger <帳號>`，否則登出就停）：
 
 ```ini

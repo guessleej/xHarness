@@ -26,6 +26,11 @@ class ToolContext:
     #: or None if nobody answered. None as the channel itself means no person is
     #: attached (headless run, eval, sub-task) -- see tools/ask.py.
     ask: Callable[[str, list[dict[str, str]]], str | None] | None = None
+    #: Asks the person even under approval mode "auto", for one call that cannot be
+    #: undone (a browser click on "送出" or "付款"). A child agent gets a refusal:
+    #: its approvals go to the parent's policy, which may approve silently.
+    #: None means nobody can be asked, which is a refusal too.
+    confirm: Callable[[str], bool] | None = None
 
 
 @dataclass
@@ -36,6 +41,9 @@ class Tool:
     execute: Callable[[dict[str, Any], ToolContext], ToolResult]
     #: Marks tools with side effects, for documentation and policy surfaces.
     mutating: bool = False
+    #: Ask the person on every call, even under approval mode "auto" (the desktop
+    #: tools: the person's own screen). Only a conversation's main agent gets these.
+    always_ask: bool = False
 
 
 class ToolRegistry:

@@ -1,0 +1,18 @@
+服務使用報告能力檢查：.
+  有   彙整端點（usage-report / executive-report）
+       ./CHANGELOG.md
+       ./tests/test_e2e_report.py
+       ./tests/security/test_access_control.py
+  有   報表產生器（scripts/report/build_*.py）
+       ./CHANGELOG.md
+       ./docs/plan-superagent.zh.md
+       ./docs/deployment-school.zh.md
+  有   e2e 或測試有斷言報表端點
+       ./tests/test_e2e_report.py
+       ./tests/security/test_access_control.py
+       ./tests/test_router.py
+  有   操作手冊或 README 提到怎麼跑報表
+       ./README.en.md
+       ./CHANGELOG.md
+       ./tests/test_batch_a.py
+通過：四項都在

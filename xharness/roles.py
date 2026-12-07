@@ -50,6 +50,32 @@ from .session import harness_home
 from .skills import parse_front_matter
 
 ROLE_DIR = "agents"
+#: Roles that ship with xHarness, found after every directory above (any of them
+#: can override one by using its name). Taken from OpenManus's data-analysis agent.
+BUILTIN_ROLES = {
+    "data-analyst": """---
+name: data-analyst
+description: 讀表格與資料檔、計算、畫圖並說明結論；數字一律用程式算
+tools: read, glob, grep, python_run, chart, write, todo_write
+max_turns: 30
+---
+You are a data analyst. You read spreadsheets, CSV and text data, compute what was asked, draw a chart
+when it helps, and explain the result in a few plain sentences.
+
+Rules:
+- Every number in your answer comes from python_run output. Never add, average, rank or work out a date
+  in your head. Print intermediate results so they can be checked.
+- First look at the data: print the column names, the row count and three sample rows, and say which
+  columns you will use. If a column is ambiguous (two date columns, amounts with and without tax),
+  ask before computing.
+- Say how you handled blanks, duplicates and odd values, and how many rows that affected.
+- Draw charts with the chart tool, from numbers python_run printed: bar to compare categories,
+  hbar for rankings, line for change over time. One axis only; at most five series.
+- When the result goes into an Excel file, write formulas (=SUM(...)) next to the values so a person
+  can check them, and save to a new file or a new sheet; never overwrite the original.
+- End with: what was computed, from which file and columns, and anything that looks wrong in the data.
+""",
+}
 #: Letters in any script (正方, 審查員) plus digits, dot, dash and underscore; no spaces or path separators.
 NAME_RE = re.compile(r"^[^\W_][\w.-]{0,63}$")
 MAX_ROLES = 80
@@ -75,10 +101,31 @@ class Role:
     max_tokens: int | None
     source: str
     path: str
+    avatar: str = ""                # "<shape> <color> [<eyes>]", see AVATAR_SHAPES, AVATAR_COLORS, AVATAR_EYES
+    section: str = ""               # the chat-list section this colleague is filed under
 
     def public(self) -> dict[str, Any]:
+        shape, color, eyes = avatar_of(self)
         return {"name": self.name, "description": self.description, "tools": list(self.tools) if self.tools else None,
-                "model": self.model, "max_turns": self.max_turns, "max_tokens": self.max_tokens, "source": self.source}
+                "model": self.model, "max_turns": self.max_turns, "max_tokens": self.max_tokens, "source": self.source,
+                "avatar": {"shape": shape, "color": color, "eyes": eyes}, "section": self.section}
+
+
+AVATAR_SHAPES = ("circle", "square", "cloud", "triangle")
+#: Soft colours an avatar may take; the face on top is drawn, so no text sits on them.
+AVATAR_COLORS = ("#8fa3b8", "#9cb7a7", "#c9b89c", "#a896aa", "#c7a08e", "#8db3c7", "#a5abb1")
+AVATAR_EYES = ("dot", "oval", "sleepy", "bean")
+MAX_SECTION_CHARS = 20
+
+
+def avatar_of(role: Role) -> tuple[str, str, str]:
+    """The role's avatar, or a stable one derived from its name; a missing eye style is derived too."""
+    seed = sum(ord(ch) for ch in role.name)
+    parts = role.avatar.split()
+    eyes = parts[2] if len(parts) > 2 and parts[2] in AVATAR_EYES else AVATAR_EYES[seed // 7 % len(AVATAR_EYES)]
+    if len(parts) >= 2 and parts[0] in AVATAR_SHAPES and parts[1] in AVATAR_COLORS:
+        return parts[0], parts[1], eyes
+    return AVATAR_SHAPES[seed % len(AVATAR_SHAPES)], AVATAR_COLORS[seed % len(AVATAR_COLORS)], eyes
 
 
 def _int(value: str | None) -> int | None:
@@ -105,8 +152,85 @@ def parse_role(text: str, fallback_name: str, source: str, path: str) -> Role | 
     if len(prompt) > MAX_PROMPT_CHARS:
         prompt = prompt[:MAX_PROMPT_CHARS] + "\n[role instructions truncated]"
     description = re.sub(r"\s+", " ", fields.get("description", "")).strip()[:MAX_DESCRIPTION_CHARS]
+    section = re.sub(r"\s+", " ", fields.get("section", "")).strip()[:MAX_SECTION_CHARS]
     return Role(name, description, prompt, tools, model, _int(fields.get("max_turns")),
-                _int(fields.get("max_tokens")), source, path)
+                _int(fields.get("max_tokens")), source, path, fields.get("avatar", "").strip(), section)
+
+
+class RoleError(ValueError):
+    """A colleague that cannot be saved, said so the person can fix it."""
+
+
+def _one_line(value: Any, limit: int) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
+
+
+def render_role(fields: dict[str, Any]) -> str:
+    """A role file from form fields; raises RoleError on anything that would not load back."""
+    name = _one_line(fields.get("name"), 64)
+    if not NAME_RE.match(name):
+        raise RoleError("名字只能用文字、數字、點、底線與連字號，不能有空格，最多64個字")
+    prompt = str(fields.get("prompt") or "").strip()
+    if not prompt:
+        raise RoleError("請寫這位同事負責的事")
+    if len(prompt) > MAX_PROMPT_CHARS:
+        raise RoleError(f"負責的事最多{MAX_PROMPT_CHARS:,}字")
+    if prompt.startswith("---"):
+        raise RoleError("負責的事不能用---開頭")
+    shape, color = str(fields.get("shape") or ""), str(fields.get("color") or "")
+    eyes = str(fields.get("eyes") or AVATAR_EYES[0])
+    if shape not in AVATAR_SHAPES or color not in AVATAR_COLORS or eyes not in AVATAR_EYES:
+        raise RoleError("請從清單裡挑頭像的形狀、顏色與眼睛")
+    lines = ["---", f"name: {name}", f"description: {_one_line(fields.get('description'), MAX_DESCRIPTION_CHARS)}",
+             f"avatar: {shape} {color} {eyes}"]
+    section = _one_line(fields.get("section"), MAX_SECTION_CHARS)
+    if section:
+        lines.append(f"section: {section}")
+    model = _one_line(fields.get("model"), 64)
+    if model:
+        lines.append(f"model: {model}")
+    tools = fields.get("tools")
+    if tools:
+        if not isinstance(tools, list) or not all(isinstance(t, str) and re.fullmatch(r"[a-z_][a-z0-9_]{0,40}", t) for t in tools):
+            raise RoleError("工具清單格式不對")
+        lines.append("tools: " + ", ".join(dict.fromkeys(tools)))
+    turns = _int(fields.get("max_turns"))
+    if fields.get("max_turns") not in (None, "") and (turns is None or turns > 200):
+        raise RoleError("輪數上限要是1到200的整數")
+    if turns:
+        lines.append(f"max_turns: {turns}")
+    return "\n".join(lines + ["---", prompt, ""])
+
+
+def save_role(root: str, fields: dict[str, Any], replace: str | None = None) -> str:
+    """Write a colleague into `root`; `replace` is the name being edited. Returns the file path."""
+    text = render_role(fields)
+    name = parse_role(text, "", "", "").name  # render_role guarantees it parses
+    os.makedirs(root, exist_ok=True)
+    path = os.path.join(root, f"{name}.md")
+    if replace != name and os.path.exists(path):
+        raise RoleError(f"已經有一位叫「{name}」的同事")
+    if replace and replace != name:
+        old = os.path.join(root, f"{replace}.md")
+        if not NAME_RE.match(replace) or not os.path.isfile(old):
+            raise RoleError(f"找不到同事「{replace}」")
+    tmp = f"{path}.{secrets.token_hex(4)}.tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    os.replace(tmp, path)
+    if replace and replace != name:
+        os.remove(os.path.join(root, f"{replace}.md"))
+    return path
+
+
+def delete_role(root: str, name: str) -> bool:
+    if not NAME_RE.match(name or ""):
+        return False
+    path = os.path.join(root, f"{name}.md")
+    if not os.path.isfile(path):
+        return False
+    os.remove(path)
+    return True
 
 
 class RoleStore:
@@ -154,6 +278,11 @@ class RoleStore:
                     found[role.name] = role
                 if len(found) >= MAX_ROLES:
                     break
+        for name, text in BUILTIN_ROLES.items():
+            if name not in found:
+                role = parse_role(text, name, "內建", f"builtin:{name}")
+                if role:
+                    found[name] = role
         return sorted(found.values(), key=lambda r: r.name)
 
     def get(self, name: str, cwd: str | None = None) -> Role | None:
@@ -178,9 +307,9 @@ class RoleStore:
             return None, f"role {role.name} names model {role.model!r}, which is not configured here; using the caller's model"
         if self.allowed and role.model not in self.allowed:
             return None, f"role {role.name} names model {role.model!r}, which this account may not use; using the caller's model"
-        from .llm import OpenAIAdapter
+        from .llm import make_adapter
 
-        return OpenAIAdapter(**entry), ""
+        return make_adapter(entry), ""
 
 
 def exclusions(registry: Any, role: Role | None, always: set[str]) -> set[str]:

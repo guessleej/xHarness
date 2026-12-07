@@ -42,7 +42,7 @@
 | Agent 失控（成本 / DoS） | `max_turns` 上限、逐指令逾時、每個工具的輸出大小上限，加上 telemetry 預算中介層（`max_total_tokens` / `max_llm_calls`）在下一次模型呼叫前硬停迴圈 | 已緩解 |
 | 不受信任 repo 的惡意 `AGENTS.md`/`CLAUDE.md` 引導 agent（system prompt 注入） | 指示檔是 repo 內容：載入它是信任決定。有大小上限（24k 字元）、可用 `--no-instructions` / `project_instructions = false` 關閉；有副作用的工具仍受審批策略把關 | 已緩解；不受信任 repo 配 `auto` 模式仍有殘餘風險 |
 | Web UI 被其他網站觸發（CSRF）或 DNS rebinding | 預設只綁 loopback；未設 token 時拒絕非 loopback 的 `Host`；所有 POST 必須帶 `X-XHarness-Client` 標頭（自訂標頭會觸發永不放行的 CORS 預檢）；不送 CORS 標頭；頁面有 CSP | 已緩解 |
-| Web UI 暴露到網路 | 綁非 loopback 位址沒有 `--token` 就拒絕啟動；token 只走 `Authorization` 標頭；SSE 串流用 60 秒一次性票證；沒認證就不准對外綁 | 已緩解 |
+| Web UI 暴露到網路 | 綁非 loopback 位址沒有 `--token` 就拒絕啟動；token 只走 `Authorization` 標頭；帳號登入另發`HttpOnly; SameSite=Strict`的登入cookie讓弱點掃描器維持登入，標頭優先，只靠cookie的寫入要帶本站`Origin`；SSE 串流用 60 秒一次性票證；沒認證就不准對外綁 | 已緩解 |
 | 子代理遞迴／失控分派 | 子代理看不到 `subagent` 工具；`max_workers` 限制平行數；每個子代理有 `max_turns`；子代理的每個副作用都走父代理審批；telemetry 預算連子代理一起算 | 已緩解 |
 | 代理之間的訊息被當成使用者指令、被拿來灌爆別的代理，或背景子代理在沒人看著時改東西 | 訊息只在同一段對話的代理之間送，內容標示為「來自代理 X」而不是使用者；單則上限 4,000 字元、每個代理收件匣上限 20 則，滿了就拒收；每則寫進 session（`agent-message`）；背景子代理一律唯讀（所有有副作用的工具收起，沒有人在審批畫面前等它）、同時最多 4 個；`interrupt_agent` 只能停自己啟動的代理（主代理可停全部）且走審批；討論參與者拿不到這些工具 | 已緩解 |
 | ralph 接力無止境或把過去的錯誤一路傳下去 | 輪數有上限（預設 5、最多 10，呼叫者要更多也不行）；每輪是全新子代理，只看到目標與上一輪交接，實際狀態以工作目錄為準；每輪的有副作用動作都走審批；任何一輪失敗立即停止回報 | 已緩解 |
@@ -57,6 +57,11 @@
 | 多節點 hub 被入侵或節點 token 外洩 | 節點 token 以環境變數名稱參照（`token_env`）、絕不寫進設定檔；hub 只轉發 `approvals` 與 `stop` 且驗證 id；節點被 hub 詢問時不再輪詢自己的節點（不遞迴）；節點綁非 loopback 必須有 token，`XHARNESS_WEB_TOKEN_FILE` 讓 token 不出現在命令列；純 http 僅限信任的 LAN——跨網段前面放 TLS | 已緩解；殘餘：無 TLS 的 LAN 竊聽 |
 | 彙整讓模型大幅改寫或刪除記憶 | 計畫只是提案：CLI 預設 dry-run，agent 工具不帶 `apply` 只回計畫、帶了要過審批；模型提案只能引用主題內存在的名稱，其餘丟棄；確定性層只把近乎重複者併入較新那則；每筆合併／刪除都以 `consolidate` 稽核 | 已緩解；`auto` 模式仍有殘餘風險 |
 | 過時的記憶在現實已改變後仍引導 agent | 新鮮度取 verified／updated／最後一次讀取三者最晚者；超過 `stale_days` 在注入的索引標「待確認」並告知模型謹慎；重驗是明確動作（`memory_verify` 走審批、`xharness memory verify`），模型輔助判定只拿同主題較新記憶當證據、且只套用 `verify` 判定；到期只歸檔不刪、稽核記 `expire` | 已緩解 |
+| 常駐代理被群組訊息、PR 留言或 CI 輸出裡的提示注入驅使去做沒被要求的事 | 授權不看訊息內容：准入由程式依名單、是否點名、准入表與機器人名單決定，接單時把強度、範圍、依據的規則與政策版本寫死在工單上；推斷出來的工作要符合團隊規則且在 auto 模式才接，預設 observe 只記錄；訂閱直通進來的訊息只是資料、不帶授權；工作代理照樣受審批與沙箱管 | 已緩解；殘留：名單內的人自己被冒用帳號 |
+| 有人冒用顯示名稱假裝是名單上的人 | 名單只比對來源給的帳號 ID（GitHub 登入名、Telegram 數字 id），從不比對顯示名稱；不同來源的帳號不互相對應 | 已緩解 |
+| 常駐代理對外寫入（留言、回覆、開 PR）失控或洗版 | 預設每一筆都要人在網頁或 Telegram 按核准；寫入走 outbox，同一則訊息有固定 id、只會送一次，GitHub 留言另帶標記防重貼；群組回覆硬性上限 100 字；被拒的寫入記錄為 dropped 不重試 | 已緩解；`writes = "auto"` 時殘留 |
+| GitHub 權杖外洩給模型或寫進磁碟明文 | 權杖以 AES-256-GCM 加密存放（或掛檔案），API 永不回傳；只放在 API 請求的 Authorization 標頭與 git 子行程的環境變數，不進命令列參數、不寫進 clone 的設定；PR 由系統代推代開，工作代理與主會話都拿不到權杖；錯誤訊息先遮罩權杖樣式 | 已緩解 |
+| 常駐代理停擺、卡住或繞圈卻沒人知道 | 看門狗在代理之外每分鐘檢查來源、待辦、工作代理的存活、進展與重複動作，能自癒的重開，其餘每小時最多推播一次；所有決定、派工與寫回都記在稽核事件表 | 已緩解 |
 | 模型把檔案內容外送到端點 | 設計本質：模型必須看到檔案內容才能工作。請把 xHarness 指向你信任的端點（本設計對地端友善） | 接受並揭露 |
 
 ### 殘餘風險（接受並揭露）
@@ -98,7 +103,7 @@
   輸出上限與逾時。
 - 每個 `# nosec` 抑制都要在現場附理由註解，並在本文件登錄
   （現有：`tools/bash.py` 的 `B404`/`B603`/`B607`——執行指令就是該工具的本職；
-  `llm.py` 的 `B310`——scheme 已在建構時驗證；`tools/security.py` 的 `B404`/`B603`——呼叫掃描器是該工具本職，argv 固定且有逾時；`evals.py` 的 `B404`/`B603`——`command` 檢查是案例作者的程式碼、在用完即丟的工作區執行；`desktop.py` 的 `B110`——關閉時銷毀可能已關閉的原生視窗屬預期行為，沒有可回復之處；`sandbox.py` 的 `B404`/`B603`/`B108`——後端功能探測與 bwrap 的 /tmp bind 目標，探測 argv 固定；`tools/jobs.py` 與 `tools/terminal.py` 的 `B404`/`B603`、`tools/powershell.py` 的 `B404`/`B603`/`B108`（持續 PowerShell 的指令檔放在 /tmp 下的私有目錄，沙箱只開放 /tmp 可寫）——執行經核准的指令（在背景，或在一直開著的 shell 裡）是這兩個工具的本職，審批與沙箱與 bash 相同；`tools/jobs.py` 的 `B110`——畫面監聽失敗不能連帶讓執行中的背景工作中斷；`hooks.py` 的 `B404`/`B602`/`B603`——hooks 是操作者自己設定檔裡自己的指令，shell 語法是 Claude Code hook 協定的一部分（工作中的專案永遠不能註冊 hook）；`lsp.py` 的 `B404`/`B603`/`B110`——設定或常見的語言伺服器執行檔、argv 固定，關閉中的伺服器關閉失敗不影響任何事；`schedule.py` 的 `B110`——畫面監聽失敗不能讓提醒停擺；`hall.py` 的 `B310`——加入的一方開啟邀請碼裡的主機網址，`parse_invite` 已限定只能是 http 或 https）。
+  `llm.py` 的 `B310`——scheme 已在建構時驗證；`tools/security.py` 的 `B404`/`B603`——呼叫掃描器是該工具本職，argv 固定且有逾時；`evals.py` 的 `B404`/`B603`——`command` 檢查是案例作者的程式碼、在用完即丟的工作區執行；`desktop.py` 的 `B110`——關閉時銷毀可能已關閉的原生視窗屬預期行為，沒有可回復之處；`cli.py`與`channels.py`的`B105`——`WEB_TOKEN_SECRET`與`KEY_SECRET_PATH`是compose掛載權杖與金鑰的路徑，不是機密本身；`sandbox.py` 的 `B404`/`B603`/`B108`——後端功能探測與 bwrap 的 /tmp bind 目標，探測 argv 固定；`tools/jobs.py` 與 `tools/terminal.py` 的 `B404`/`B603`、`tools/powershell.py` 的 `B404`/`B603`/`B108`（持續 PowerShell 的指令檔放在 /tmp 下的私有目錄，沙箱只開放 /tmp 可寫）——執行經核准的指令（在背景，或在一直開著的 shell 裡）是這兩個工具的本職，審批與沙箱與 bash 相同；`tools/jobs.py` 的 `B110`——畫面監聽失敗不能連帶讓執行中的背景工作中斷；`hooks.py` 的 `B404`/`B602`/`B603`——hooks 是操作者自己設定檔裡自己的指令，shell 語法是 Claude Code hook 協定的一部分（工作中的專案永遠不能註冊 hook）；`lsp.py` 的 `B404`/`B603`/`B110`——設定或常見的語言伺服器執行檔、argv 固定，關閉中的伺服器關閉失敗不影響任何事；`schedule.py` 的 `B110`——畫面監聽失敗不能讓提醒停擺；`winlow.py` 的 `B404`/`B603`——用系統的 icacls.exe（完整路徑、argv 固定、有逾時）替工作目錄加上低完整性標籤；`tools/chart.py` 的 `B404`/`B603`——把剛寫好的 SVG 交給 rsvg-convert 轉 PNG，argv 固定、不經 shell、有逾時，路徑已限定在工作目錄內；`tools/python_run.py` 的 `B404`/`B603`——執行經核准的 Python 片段是這個工具的本職，argv 固定、不經 shell、有逾時與記憶體上限，機密環境變數不傳給子行程；`tools/browser.py` 的 `B310`——camofox 位址由操作者設定，設定時已限定 http 或 https，要開的網頁網址也只收 http 或 https；`hall.py` 的 `B310`——加入的一方開啟邀請碼裡的主機網址，`parse_invite` 已限定只能是 http 或 https；`tools/desktop_control.py` 與 `tools/desktop_mac.py` 的 `B404`/`B603`（`tools/desktop_win.py` 不開子行程、沒有 nosec）——執行本套件自己的後端程式與 osascript、screencapture、sips、open 等固定系統工具，argv 固定、不經 shell、有逾時，每個動作都先經人核准；`isolation.py` 與 `board.py` 的 `B404`/`B603`/`B607`——git 固定 argv 不經 shell，`check`／`verify` 指令與 bash 工具相同，先經審批、在沙箱內執行、有逾時；`superagent/github.py` 的 `B404`/`B603`/`B607`——git 固定 argv 不經 shell（clone、fetch、worktree、push），權杖只放在子行程的環境變數；`B310`——GitHub API 位址在設定時限定為 https，送出前再檢查網址仍在同一主機下）。
 
 ### 階段四：驗證
 
@@ -110,6 +115,13 @@
 | SAST | bandit（任何發現即失敗） | `security.yml` |
 | 相依稽核 | pip-audit | `security.yml`（另有每週排程） |
 | 密鑰掃描，全歷史 | gitleaks | `security.yml` |
+| 跨帳號存取控制（未登入、一般帳號打管理端點、IDOR） | pytest `tests/security/` | `ci.yml` |
+| SBOM（原始碼與安裝後環境，CycloneDX） | syft | `security.yml` |
+| SBOM弱點（critical即失敗） | grype | `security.yml` |
+| DAST基線（警告也算失敗） | OWASP ZAP | `security.yml` |
+| 依賴與Actions版本更新 | Dependabot（每週） | `.github/dependabot.yml` |
+
+防護等級、資料分類、事件應變與STRIDE威脅模型見[SECURITY_PLAN.md](SECURITY_PLAN.md)與[THREAT_MODEL.md](THREAT_MODEL.md)；交付用的對照表在`手冊/資安證據/`。
 
 會縮減信任邊界覆蓋的 pull request（移除驗證、放寬權限），必須在描述中明說。
 

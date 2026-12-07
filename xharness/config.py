@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import os
+import sys
 import tomllib
 from dataclasses import dataclass, field
 from typing import Any
 
+from .modelstore import ModelError, ModelStore
 from .providers import apply_preset
 from .session import harness_home
 
@@ -34,6 +36,17 @@ class ResolvedConfig:
     files: dict[str, Any] = field(default_factory=dict)
     browser: str | None = None
     browser_approval: bool = True
+    #: [tools] python (interpreter for python_run; default this one), python_memory_mb
+    python: str | None = None
+    python_memory_mb: int = 2048
+    #: [mcp_serve] tools: what `xharness mcp-serve` offers (see mcp_serve.py)
+    mcp_serve: dict[str, Any] = field(default_factory=dict)
+    #: [a2a] port, token_file, approval -- see a2a.py
+    a2a: dict[str, Any] = field(default_factory=dict)
+    #: [tools] desktop_control: desktop_look / desktop_act on this machine's screen (macOS, Windows);
+    #: desktop_approval = false puts them under the normal approval policy instead of asking every time
+    desktop_control: bool = False
+    desktop_approval: bool = True
     #: [skills] enabled, dirs, claude_home -- see skills.py
     skills: dict[str, Any] = field(default_factory=dict)
     #: [compaction] auto (bool), threshold (share of the context window)
@@ -57,6 +70,14 @@ class ResolvedConfig:
     discussion: dict[str, Any] = field(default_factory=dict)
     #: [routing] enabled, models, prefer, external_sees, ... -- see router.py
     routing: dict[str, Any] = field(default_factory=dict)
+    #: [board] enabled -- the shared task board, see board.py
+    board: dict[str, Any] = field(default_factory=dict)
+    #: [superagent] enabled -- the resident agent (Sources, tickets, workers), see superagent/
+    superagent: dict[str, Any] = field(default_factory=dict)
+    #: [models] cloud_enabled, deny_origins: pins the web model page's policies (see modelstore.py)
+    models: dict[str, Any] = field(default_factory=dict)
+    #: Names in providers that came from the web model page, not from xharness.toml
+    managed: set[str] = field(default_factory=set)
 
 
 def _find_config_file(explicit_path: str | None) -> str | None:
@@ -90,7 +111,13 @@ def load_config(
         with open(path, "rb") as handle:
             raw = tomllib.load(handle)
 
-    providers: dict[str, dict[str, Any]] = raw.get("providers", {})
+    toml_providers: dict[str, dict[str, Any]] = raw.get("providers", {})
+    try:
+        managed = ModelStore(raw.get("models") or {}, reserved=toml_providers).active()
+    except ModelError as error:   # a damaged page file must not stop the models in xharness.toml
+        print(f"xharness: {error}", file=sys.stderr)
+        managed = {}
+    providers = {**{name: apply_preset(entry) for name, entry in toml_providers.items()}, **managed}
     provider_name = provider_override or raw.get("default_provider") or next(iter(providers), "env")
     provider = providers.get(provider_name)
     if provider_override and provider is None:
@@ -119,7 +146,9 @@ def load_config(
         system_prompt=raw.get("system_prompt"),
         max_turns=raw.get("max_turns"),
         approval=approval,
-        providers={name: apply_preset(entry) for name, entry in providers.items()},
+        providers=providers,
+        models=raw.get("models", {}) or {},
+        managed=set(managed),
         project_instructions=bool(raw.get("project_instructions", True)),
         telemetry=raw.get("telemetry", {}) or {},
         subagent=raw.get("subagent", {}) or {},
@@ -135,6 +164,12 @@ def load_config(
         files=raw.get("files", {}) or {},
         browser=_browser_url(raw.get("tools", {}).get("browser")),
         browser_approval=bool(raw.get("tools", {}).get("browser_approval", True)),
+        python=(str(raw.get("tools", {}).get("python") or "") or None),
+        python_memory_mb=int(raw.get("tools", {}).get("python_memory_mb", 2048)),
+        mcp_serve=raw.get("mcp_serve", {}) or {},
+        a2a=raw.get("a2a", {}) or {},
+        desktop_control=bool(raw.get("tools", {}).get("desktop_control", False)),
+        desktop_approval=bool(raw.get("tools", {}).get("desktop_approval", True)),
         skills=raw.get("skills", {}) or {},
         compaction=_compaction(raw.get("compaction", {}) or {}),
         sessions=raw.get("sessions", {}) or {},
@@ -147,6 +182,8 @@ def load_config(
         agents=raw.get("agents", {}) or {},
         discussion=raw.get("discussion", {}) or {},
         routing=raw.get("routing", {}) or {},
+        board=raw.get("board", {}) or {},
+        superagent=raw.get("superagent", {}) or {},
     )
 
 

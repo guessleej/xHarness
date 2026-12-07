@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import stat
 from typing import Any
 
@@ -46,6 +47,11 @@ def _mode(path: str) -> int | None:
 def _group_or_world_readable(path: str) -> bool | None:
     mode = _mode(path)
     return None if mode is None else bool(mode & 0o077)
+
+
+def in_container() -> bool:
+    """Set by the image's Dockerfile; a host install never has it."""
+    return os.environ.get("XHARNESS_CONTAINER") == "1"
 
 
 def _item(key: str, title: str, state: str, detail: str, fix: str = "") -> dict[str, str]:
@@ -99,7 +105,84 @@ def _routing_items(config: Any) -> list[dict[str, str]]:
     return items
 
 
-def run(config: Any, *, bound_host: str | None = None, has_token: bool = False, users: Any = None) -> dict[str, Any]:
+def _channel_items() -> list[dict[str, str]]:
+    """Notification channels saved on the web page: encrypted, private files, and what leaves the machine."""
+    from .channels import KEY_SECRET_PATH, PREFIX, TYPES, crypto_available, key_file, load_saved
+
+    saved = load_saved()
+    if not saved:
+        return []
+    items = []
+    plain = [str(c.get("name")) for c in saved if not str(c.get("secret") or "").startswith(PREFIX)]
+    items.append(_item(
+        "channels-encrypted", "通知頻道的金鑰加密保存", FAIL if plain else PASS,
+        f"{'、'.join(plain)} 的金鑰沒有加密。" if plain else f"{len(saved)} 個頻道的金鑰都以 AES-256-GCM 加密保存。",
+        "到「管理 > 通知頻道」編輯該頻道，重新貼一次金鑰。" if plain else "",
+    ))
+    if not crypto_available():
+        items.append(_item(
+            "channels-crypto", "通知頻道無法解密", FAIL,
+            "這台伺服器缺少加密套件，已存的頻道解不開，不會發出任何通知。",
+            "pip install cryptography 後重新啟動 xharness。",
+        ))
+    from .channels import channels_file
+    for key, label, path in (("channels-file", "通知頻道設定檔權限", channels_file()),
+                             ("channels-key", "通知頻道加密金鑰檔權限", key_file()),
+                             ("channels-key-secret", "通知頻道加密金鑰（掛載）權限", KEY_SECRET_PATH)):
+        exposed = _group_or_world_readable(path)
+        if exposed is None:
+            continue
+        items.append(_item(
+            key, label, FAIL if exposed else PASS,
+            f"{path} {'其他使用者讀得到' if exposed else '只有擁有者讀得到（0600）'}。",
+            f"chmod 600 {path}" if exposed else "",
+        ))
+    outside = [f"{c.get('name')}（{TYPES.get(str(c.get('type')), c.get('type'))}）" for c in saved
+               if c.get("enabled", True) and c.get("include_text") and c.get("type") != "telegram"]
+    items.append(_item(
+        "channels-content", "通知是否把回覆內容送出這台機器", WARN if outside else PASS,
+        f"{'、'.join(outside)} 會附上回覆內容，內容會經過該服務的伺服器。" if outside
+        else "LINE 與 Teams 頻道只送標題與連結，回覆內容留在本機。",
+        "公務或含個資的內容，到「管理 > 通知頻道」取消勾選「附上回覆內容」。" if outside else "",
+    ))
+    return items
+
+
+def _superagent_items(agent: Any) -> list[dict[str, str]]:
+    """The resident agent: who may start work, whether writes wait for a person, and where its tokens live."""
+    if agent is None:
+        return []
+    import os
+
+    settings = agent.settings
+    items = []
+    writes = settings.get("writes") == "auto"
+    items.append(_item(
+        "superagent-writes", "常駐代理對外寫入是否先經人核准", WARN if writes else PASS,
+        "已接下的工作會直接在 GitHub 或群組留言、開 PR，不經人核准。" if writes else "每一則留言、回覆與 PR 都等人在網頁或 Telegram 按核准。",
+        "到「常駐代理 > 設定 > 對外寫入」改回「每一則都要核准」。" if writes else "",
+    ))
+    from_env = [sid for sid, s in settings["sources"].items() if s["kind"] == "github"
+                and not s["config"].get("token_file") and not agent.store.kv(f"secret:{sid}:token")
+                and os.environ.get(f"XHARNESS_SUPERAGENT_{sid.upper().replace('-', '_')}_TOKEN")]
+    items.append(_item(
+        "superagent-token", "常駐代理的 GitHub 權杖存放方式", WARN if from_env else PASS,
+        f"{'、'.join(from_env)} 的權杖從環境變數讀，會出現在行程環境與容器檢視裡。" if from_env
+        else "權杖加密保存或以檔案掛載，工作代理與模型都拿不到。",
+        "到「常駐代理 > 設定」貼上權杖（加密保存），或改用 token_file 掛載檔案，再移除環境變數。" if from_env else "",
+    ))
+    nobody = [sid for sid in settings["sources"] if not (settings["policy"]["sources"].get(sid) or {}).get("allowed")]
+    if nobody:
+        items.append(_item(
+            "superagent-allowed", "常駐代理的名單", WARN,
+            f"來源 {'、'.join(nobody)} 沒有設定誰能叫代理；只會依准入表與主動規則行事。",
+            "到「常駐代理 > 設定 > 誰能叫它」加入同事的帳號。",
+        ))
+    return items
+
+
+def run(config: Any, *, bound_host: str | None = None, has_token: bool = False, users: Any = None,
+        superagent: Any = None) -> dict[str, Any]:
     """Every check, against the live configuration. Read-only."""
     items: list[dict[str, str]] = []
     config_path = _find_config_file(None)
@@ -119,7 +202,7 @@ def run(config: Any, *, bound_host: str | None = None, has_token: bool = False, 
                 "config-inline-secret", "設定檔裡有明文機密", FAIL,
                 f"設定檔 {config_path} 有 {len(real)} 個欄位直接寫著機密值（欄位名：{', '.join(sorted(set(real)))}）。"
                 "設定檔常被複製、進版控、貼進工單，機密一起跟著走。",
-                "改用 api_key_env = \"XHARNESS_API_KEY\" 或 token_file = \"~/.xharness/…\"，把值移到 0600 的檔案裡。",
+                "模型金鑰到管理頁「模型」重新加入（加密保存）；其他機密改用 token_file = \"~/.xharness/…\"，把值移到 0600 的檔案裡。",
             ))
         else:
             items.append(_item(
@@ -140,17 +223,44 @@ def run(config: Any, *, bound_host: str | None = None, has_token: bool = False, 
         ))
 
     # --- 2. secrets in URLs ----------------------------------------------
-    base_url = str((getattr(config, "provider", {}) or {}).get("base_url") or "")
-    if SECRET_IN_URL.search(base_url):
+    providers = {"(預設)": getattr(config, "provider", {}) or {}, **(getattr(config, "providers", {}) or {})}
+    leaking = sorted({name for name, entry in providers.items() if SECRET_IN_URL.search(str(entry.get("base_url") or ""))})
+    if leaking:
         items.append(_item(
             "secret-in-url", "模型端點網址裡帶著機密", FAIL,
-            "base_url 的查詢字串含有金鑰參數。網址會留在反向代理的 access log、錯誤訊息與瀏覽器歷史裡。",
-            "把金鑰改走 api_key_env，讓它只出現在 Authorization 標頭。",
+            f"{'、'.join(leaking)}的base_url查詢字串含有金鑰參數。網址會留在反向代理的access log、錯誤訊息與瀏覽器歷史裡。",
+            "把金鑰從網址拿掉，到管理頁「模型」的金鑰欄位填入，讓它只出現在請求標頭。",
         ))
     else:
         items.append(_item(
             "secret-in-url", "機密只走標頭不進網址", PASS,
             "模型端點網址沒有夾帶金鑰；xHarness 一律把憑證放在 Authorization 標頭。", "",
+        ))
+
+    # --- 2b. where model keys come from -----------------------------------
+    managed = getattr(config, "managed", set()) or set()
+    from_env = sorted(name for name, entry in (getattr(config, "providers", {}) or {}).items()
+                      if name not in managed and entry.get("api_key_env") and os.environ.get(str(entry["api_key_env"]))
+                      and not any(os.path.isfile(path) for path in (os.environ.get(f"{entry['api_key_env']}_FILE") or "",
+                                                                    os.path.join("/run/secrets", str(entry["api_key_env"]).lower()))))
+    if from_env:
+        items.append(_item(
+            "model-keys", "模型金鑰放在環境變數", WARN,
+            f"{'、'.join(from_env)}的金鑰取自環境變數。環境變數會出現在docker inspect、/proc/<pid>/environ與任何一次env dump。",
+            "到管理頁「模型」重新加入這些模型（金鑰以AES-256-GCM加密保存），或把變數名稱加_FILE指向0600的金鑰檔。",
+        ))
+    else:
+        items.append(_item(
+            "model-keys", "模型金鑰加密或以檔案保存", PASS,
+            f"網頁加入的{len(managed)}個模型金鑰加密保存；設定檔裡的模型沒有從環境變數取金鑰。", "",
+        ))
+
+    from .modelstore import store_path
+    models_file = store_path()
+    if os.path.exists(models_file) and _group_or_world_readable(models_file):
+        items.append(_item(
+            "model-file", "模型設定檔權限", WARN,
+            f"{models_file}其他使用者讀得到。金鑰雖已加密，檔案仍應只有擁有者能讀。", f"chmod 600 {models_file}",
         ))
 
     # --- 3. account and token files ---------------------------------------
@@ -197,6 +307,9 @@ def run(config: Any, *, bound_host: str | None = None, has_token: bool = False, 
             "改用 token_file 或 token_env。" if inline else "",
         ))
 
+    items += _channel_items()
+    items += _superagent_items(superagent)
+
     # --- 4. network exposure ----------------------------------------------
     loopback = bound_host in (None, "127.0.0.1", "localhost", "::1", "[::1]")
     if loopback:
@@ -237,13 +350,37 @@ def run(config: Any, *, bound_host: str | None = None, has_token: bool = False, 
         ))
 
     sandbox = str((getattr(config, "sandbox", {}) or {}).get("mode", "auto"))
-    items.append(_item(
-        "sandbox", "指令沙箱", {"require": PASS, "auto": WARN, "off": FAIL}.get(sandbox, WARN),
-        {"require": "沒有沙箱後端就拒絕啟動，保證每個指令都被圈住。",
-         "auto": "有後端就圈住，沒有後端會退回無沙箱執行——在未裝 bwrap 的機器上等於沒有隔離。",
-         "off": "沙箱關閉，bash 工具可以寫到工作目錄以外的任何地方。"}.get(sandbox, "設定值無法辨識。"),
-        "" if sandbox == "require" else '在設定檔寫 [sandbox] mode = "require"。',
-    ))
+    if in_container() and sandbox == "auto" and not shutil.which("bwrap"):
+        items.append(_item(
+            "sandbox", "指令沙箱", WARN,
+            "在容器裡執行，容器內沒有 bwrap，指令不再逐一圈住：碰不到主機的其他檔案與程式，"
+            "但碰得到掛進來的資料目錄與工作目錄、容器連得到的網路，而且同一個容器裡的對話彼此看得到。",
+            "要逐指令隔離，改用主機安裝並裝 bwrap，設 [sandbox] mode = \"require\"；"
+            "容器裡設 require 會讓對話建不起來。",
+        ))
+    else:
+        items.append(_item(
+            "sandbox", "指令沙箱", {"require": PASS, "auto": WARN, "off": FAIL}.get(sandbox, WARN),
+            {"require": "沒有沙箱後端就拒絕啟動，保證每個指令都被圈住。",
+             "auto": "有後端就圈住，沒有後端會退回無沙箱執行——在未裝 bwrap 的機器上等於沒有隔離。",
+             "off": "沙箱關閉，bash 工具可以寫到工作目錄以外的任何地方。"}.get(sandbox, "設定值無法辨識。"),
+            "" if sandbox == "require" else '在設定檔寫 [sandbox] mode = "require"。',
+        ))
+
+    if (getattr(config, "board", None) or {}).get("enabled"):
+        items.append(_item(
+            "board-local", "共享任務板只在本機", PASS,
+            "任務板存在專案資料夾的 .xharness/board.db（權限 0600），不經網路；紀錄的驗證指令照一般審批與沙箱執行。",
+        ))
+
+    if getattr(config, "desktop_control", False):
+        asked = bool(getattr(config, "desktop_approval", True))
+        items.append(_item(
+            "desktop-approval", "操作桌面逐次核准", PASS if asked else WARN,
+            "看畫面、點擊、輸入、按鍵每一次都要人按核准，自動模式也一樣；沒有人在就不做。" if asked
+            else "desktop_approval = false：桌面操作改走一般審批策略，自動模式下會直接點擊與輸入，不再問人。",
+            "" if asked else "把 [tools] desktop_approval 改回 true（預設）。",
+        ))
 
     # --- 6. weak defaults and data at rest ---------------------------------
     weak = [name for name, value in os.environ.items()

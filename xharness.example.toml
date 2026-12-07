@@ -19,6 +19,18 @@ max_turns = 40
 # max_workers = 4   # parallelism for subagent_batch
 # max_turns = 20    # per-child turn limit
 # ralph_rounds = 5  # ralph: rounds per run (at most 10)
+# subagent, subagent_batch and workflow take isolate = true: each agent edits code in a git worktree of its own;
+# the system runs the check command when it finishes and applies the change to the working directory (uncommitted)
+# only if it passes and applies cleanly, otherwise it is kept as a branch xharness/<name>-<id>.
+
+# Shared task board: agents claim tasks (time-limited, renewable, released when they run out, retried up to three
+# times after a failure) and record findings; a note with a verify command gets it run by the system, exit code
+# recorded. Stored in .xharness/board.db at the top of the project, on this machine only.
+# [board]
+# enabled = false
+
+# [superagent]                 # resident agent: listens to GitHub / Telegram groups (configure on the web page)
+# enabled = false
 
 # [memory]
 # enabled = true
@@ -40,14 +52,24 @@ max_turns = 40
 # """
 
 [providers.local]
-# preset = "llama-cpp"   # or: ollama, vllm, lmstudio, litellm, openai, openrouter, groq, mistral, together
+# preset = "llama-cpp"   # or: ollama, vllm, lmstudio, litellm, xstudio, anthropic, azure-openai, gemini,
+#                        #     openai, openrouter, groq, mistral, together
 base_url = "http://localhost:8080/v1"
 model = "your-model-id"
-# api_key_env = "XHARNESS_API_KEY"   # omit for open local endpoints
+# api_key_env = "XHARNESS_API_KEY"   # omit for open local endpoints; XHARNESS_API_KEY_FILE or
+#                                    # /run/secrets/xharness_api_key is read first
 # temperature = 0.6
 # max_tokens = 8192
+# Easier: add models on the web page (管理 > 模型). Keys are sealed with AES-256-GCM in
+# ~/.xharness/providers.json, and cloud models stay off until an administrator turns them on.
 
-# Sandbox for the bash tool: sandbox-exec on macOS, bwrap on Linux.
+# Pin the web model page's policies; set here, the page cannot change them.
+# [models]
+# cloud_enabled = false          # models outside this network
+# deny_origins = ["cn"]          # tw, us, fr, eu, cn, other
+
+# Sandbox for the bash tool: sandbox-exec on macOS, bwrap on Linux; on Windows only with mode = "require"
+# (Low integrity + job object; network cannot be cut there). The desktop app defaults to "off".
 # [sandbox]
 # mode = "auto"          # auto (default) | require | off
 # allow_network = true   # false also cuts the network inside bash commands
@@ -55,10 +77,19 @@ model = "your-model-id"
 # Optional built-in tools.
 # [tools]
 # webfetch = false       # true enables the webfetch tool (network egress, approval-gated)
-# browser = "http://127.0.0.1:9377"   # local camofox service; adds web_search / browser_open
-# browser_approval = true              # false waives approval for those two (the browser is on the node's own machine)
+# browser = "http://127.0.0.1:9377"   # local camofox service; adds web_search, browser_open and the interactive browser_* tools
+# browser_approval = true              # false waives approval for reading and ordinary clicks (sending, paying, signing in still ask)
+# python = "python3"                   # interpreter for python_run; default: the one running xHarness
+# python_memory_mb = 2048              # python_run memory ceiling (Linux, macOS)
+# desktop_control = false              # true lets the model see this computer's screen and use its mouse and keyboard
+#                                      # (desktop_look / desktop_act, macOS and Windows; macOS needs Accessibility, and
+#                                      # Screen Recording for screenshots, which [vision] provider describes; on Windows
+#                                      # xharness must be started from the person's own desktop, not as a service or over SSH)
+# desktop_approval = true              # ask the person on every look and action, even in auto mode; false = normal policy
 
 # Telegram channel (starts with `xharness web`): tasks from your phone, approvals as buttons, /api/notify pushes.
+# Prefer the web page, Admin > Notification channels (Telegram, LINE and Teams, keys stored
+# encrypted); once a Telegram bot is saved there, this section is no longer used.
 # Keep the token in a file (chmod 600), never here; an empty allowed_chats refuses to start.
 # [channels.telegram]
 # token_file = "~/.xharness/telegram-token"
@@ -240,3 +271,13 @@ model = "your-model-id"
 # turn_minutes = 15            # how long to wait for a remote spokesperson
 # [web]
 # public_url = "http://192.168.10.70:3080"   # an address other machines can reach (for hall invites)
+
+# `xharness mcp-serve` offers these tools to an MCP client (default: browser, python_run, desktop, webfetch)
+# [mcp_serve]
+# tools = ["web_search", "browser_view", "browser_click", "python_run"]
+
+# `xharness a2a-serve` takes tasks from other agent platforms (A2A 0.3, loopback only)
+# [a2a]
+# port = 3090
+# token_file = "/run/secrets/xharness_a2a_token"   # default $XHARNESS_HOME/a2a-token
+# approval = "prompt"                              # approvals become input-required

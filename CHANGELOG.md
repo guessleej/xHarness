@@ -4,8 +4,229 @@
 
 ## Unreleased
 
-- **出處名稱裡的括號與「與」**：「（出處：人事規章（示範））」原本在文件名自己的右括號就截斷，變成「人事規章（示範」；「差旅報支與請假規定」會被當成「差旅報支」「請假規定」兩個出處。現在名稱的括號成對讀完；整段名稱先和查到的資料、讀過的檔名比對，比不到才在括號外依「、，與及和」拆開逐段比。（staffKM 回報）
+- **出處名稱裡的括號與「與」**：「（出處：人事規章（示範））」原本在文件名自己的右括號就截斷，變成「人事規章（示範」；「差旅報支與請假規定」會被當成「差旅報支」「請假規定」兩個出處。現在名稱的括號成對讀完；整段名稱先和查到的資料、讀過的檔名比對，比不到才在括號外依「、，與及和」拆開逐段比。（staffKM回報）
+
+**English**
+
 - **Brackets and 與 inside a source name**: a name with its own brackets was cut at the first close bracket, and a title containing 與／及／和 was split into several sources. Names are now read with brackets balanced; the whole name is matched against what was found and the files read first, and only split (outside brackets) when it is not found.
+
+## 2.1.0 — 2026-12-07
+
+交談功能的前兩段：模型管理，以及同事、群組與交談清單；部署改用docker compose。之後的@提及、核准卡與手機版都建立在這兩段上。
+
+- **管理頁「模型」**：管理者在網頁上加入地端與雲端模型，不必改設定檔、不必重新啟動。選服務類型（llama.cpp、Ollama、vLLM、LM Studio、LiteLLM、xStudio閘道、Anthropic、Azure OpenAI、Google Gemini、OpenAI、Mistral等）後填網址、金鑰與模型名稱；「列出可用模型」向服務查詢、點一下填入。存好後自動問一題確認接得通（不是只看 `/models`：模型當掉的伺服器照樣會列出它），記下耗時與回答。
+- **金鑰加密保存**：金鑰以AES-256-GCM加密後寫入 `~/.xharness/providers.json`（0600），在記憶體裡也保持加密，只在送出請求的那一刻解開；頁面只顯示末四碼，稽核紀錄不含金鑰。換金鑰後24小時內可以還原舊的。加密時綁定用途，通知頻道的密文搬到模型欄位解不開。網址帶帳密或 `?` 參數、金鑰含空白換行（可被拿來插入請求標頭）一律擋下。
+- **雲端模型出廠關閉**：這個網路以外的模型可以先加入、先測試，管理者按「開放雲端模型」並確認警示後，使用者才看得到；開關寫入稽核。關掉時，正在用雲端模型的對話自動改回預設模型，對話裡會註明。
+- **來源國**：依模型名稱與服務廠商自動判斷（xVITA、TAIDE為台灣，Claude、GPT、Gemma、Llama、Nemotron為美國，Mistral為法國），認不出來就要管理者選。中國廠商的模型（Qwen、DeepSeek、GLM、Kimi、MiniMax等）一律標為中國、不能改，預設不允許加入。`[models]` 可以在設定檔固定這兩項政策，固定後網頁不能改。
+- **Anthropic原生轉接器**（`api = "anthropic"`）：走Messages API，不走OpenAI相容層，因為只有原生介面有提示快取，群組交談每輪都要重送長歷史。支援串流、工具呼叫、看圖、思考區塊原樣回送（對話被整理過、簽章對不上時自動拿掉思考區塊重送一次）、拒答標示與伺服器端備援模型。預設組新增 `anthropic`、`gemini`、`xstudio`。
+- **模型自我介紹**：系統提示原本一律要模型說自己跑在地端；接雲端模型時改成照實說出模型名稱。
+- **SSDLC中級合規**：新增安全計畫（`docs/SECURITY_PLAN.md`，防護等級中、資料分類、事件應變）與STRIDE威脅模型（`docs/THREAT_MODEL.md`）；CI加上SBOM（syft，CycloneDX）、grype弱點掃描、OWASP ZAP基線與Dependabot；`tests/security/`逐條驗證未登入一律401、一般帳號打管理端點403、跨帳號讀寫刪對話、紀錄與檔案一律擋下；交付用的SSDF、ASVS、OWASP Top 10對照表在`手冊/資安證據/`。
+- **弱點掃描器維持得住登入**：帳號登入另發登入cookie（`HttpOnly; SameSite=Strict`，經https前端時加`Secure`，關掉瀏覽器即失效），AppScan、ZAP這類爬蟲每開一頁不再回到登入頁。`Authorization`標頭照舊優先，標頭錯了不改用cookie；只靠cookie的寫入請求必須帶本站`Origin`，否則403；登出撤銷權杖並刪除cookie。
+- **代理記憶每人一份**：開了帳號後，記憶原本是全機共用，甲的代理寫下的會注入乙的提示，網頁「記憶」也看得到全機的。改為每個帳號一份（`memory/u/<帳號>/`），網頁只列本人的，管理者也一樣；沒開帳號的單機安裝不變。`xharness memory`加上`--user <帳號>`，並先印出操作的是哪個目錄。升級前的舊記憶留在全機的`memory/`，不會自動分給任何人，由管理者檢視後搬進各人目錄（做法見`docs/deployment-school.zh.md`）。
+- **`/api/notify`限管理者**：原本任何已登入帳號都能對所有通知頻道推播，改為只有管理者與節點權杖可用。
+- **瀏覽器防護標頭**：每個回應（含錯誤頁）都帶 `X-Frame-Options: DENY`、`X-Content-Type-Options`、`Referrer-Policy`、`Permissions-Policy` 與跨來源隔離標頭，CSP加上 `frame-ancestors 'none'`；`Server` 標頭不再透露版本。
+- **金鑰檔優先**：`api_key_env` 會先讀 `<變數>_FILE` 指的檔案或 `/run/secrets/<變數小寫>`，最後才讀環境變數。機密防護檢查新增兩項：設定檔模型的金鑰放在環境變數時提醒，任何模型的網址夾帶金鑰時列為必修。
+- **交談清單當首頁**：網頁一打開就是交談清單，照「助手、群組、各自訂分區（例如軟體開發組）、外部頻道」分區，每區可以收合，自訂分區前有資料夾圖示，右邊「…」選單可以收合、在這一區新增同事、用這一區的同事開群組；每列是頭像、名字加簽名、右邊日期、下面一行最後一句話，還沒講過話的同事寫「還沒有訊息」、日期是加入那天。有新回覆的標未讀，等你核准或回答的排最前面。每區先列6筆，「看這一區全部」換成整區，不往下接。搜尋同時比對名字與交談內容。
+- **同事**：新頁面「同事」可以新增、編輯、刪除同事：名字、一句簽名、頭像（圓形、方形、雲朵、三角形，七種柔和色，四種眼睛：圓點、長圓、瞇眼、大眼；毛絨質感、左上打光）、分區、負責的事、模型、可用工具與輪數上限。同事存在各人的工作目錄，別人看不到；管理者可以勾「給所有人用」放進全站共用區。模型只能選自己能用的、工具只能選認得的，每次存檔與刪除都寫稽核。
+- **群組＝組長帶組員做事**：挑一位組長和1到5位組員，就成為清單上的一個群組。你在群組裡交代的事由組長接下，拆成幾塊用分派工具交給組員，彼此不相依的同時派出；組員用自己的說明、工具與模型做完交回，組長檢查、有缺漏再派，最後整合成一份答覆並說明誰做了哪一塊。組長只能派工給自己的組員，派給組外的同事會被擋下；組長自己的工具清單沒勾分派工具也照樣能派。群組成員目前限地端模型，用雲端模型的同事要等下一版的逐人過濾才能加入。
+- **沒人回應的核准算拒絕**：等核准超過10分鐘沒人按，原本畫面寫「已拒絕」、交談卻一直標「待核准」；現在逾時就記成拒絕，不再掛著。子代理或組員要求的核准，結果那一行寫的是它自己要做的事，不是上層那一步。
+- **組長只寫名字也算派給組員**：模型常把組員名字填在`name`、沒填`agent`，原本會被當成派給組外的人擋下，組長得重派一次，組員名字也被編成「data-analyst-2」；現在在群組裡`name`是組員就直接派給他。等待核准的卡片標題寫「組員「X」需要你的許可」，不再顯示`[X]`前綴。
+- **群組裡一律顯示組員本人的名字**：組長常把`name`填成工作標籤（例如「檢查計算」），畫面就寫成「組員「檢查計算」接手」，看不出是誰；現在派給組員時一律用組員的名字，同一位組員第二次接手寫成「b-2」。
+- **重開後標題不跑掉、清單不露出Markdown**：群組與同事交談的名字原本只記在記憶體，服務重啟後再打開，標題會變成第一句話；現在沿用群組或同事的名字。清單上最後一句話去掉`**`、`#`、清單符號與連結語法，只留文字。
+- **跟同事一對一**：一對一交談會用那位同事的說明、模型與工具；交談種類寫進紀錄，伺服器重開後接續還是同一位。Telegram的對話列在「外部頻道」。
+- **修正**：通知頻道推播的程式把變數取名為`chats`，蓋掉了同名模組，新的交談端點會在那裡出錯；沒開帳號的單機安裝找不到存在伺服器目錄的同事；只打開沒說話的助理對話不再留在清單上。討論頁與指令提示裡幾處小於14px的字放大到14px。
+- **docker compose打包**：新增`Dockerfile`與`compose.yaml`，`docker compose up -d`拉起機群節點（:3080），設`COMPOSE_PROFILES=demo`再加學校展示站（:3081）。容器以非root、唯讀根目錄、拿掉全部capability執行，資料與工作目錄掛載，網頁權杖與頻道金鑰走compose secrets檔案；健康檢查實打新的`/healthz`。部署與從systemd服務搬家的步驟見`docs/deployment-compose.zh.md`。CI加上compose設定檢查、映像建置與實際啟動，SBOM與grype也涵蓋映像。
+- **網頁權杖檔案優先**：`XHARNESS_WEB_TOKEN_FILE`或`/run/secrets/xharness_web_token`先於`XHARNESS_WEB_TOKEN`，用環境變數時啟動會提醒改用檔案。
+- **容器內的沙箱說明**：在容器裡且沒有bwrap時，機密防護檢查頁照實寫出指令碰得到哪些東西（掛進來的目錄、網路、同容器的其他對話），不再只說「退回無沙箱」。
+
+**English**
+
+The first two parts of conversations: model management, then colleagues, groups and the chat list; deployment moves to docker compose. Mentions, approval cards and the phone view build on them.
+
+- **Admin page "Models"**: administrators add local and cloud models on the web page, with no config edit and no restart. Pick a service (llama.cpp, Ollama, vLLM, LM Studio, LiteLLM, the xStudio gateway, Anthropic, Azure OpenAI, Google Gemini, OpenAI, Mistral and more), fill in the address, key and model name; "list models" asks the service and fills the name in with a click. After saving, one question is asked to prove the model answers (not just `/models`: a server whose model crashed still lists it); the time and answer are kept.
+- **Keys sealed**: AES-256-GCM before they reach `~/.xharness/providers.json` (0600), still sealed in memory, opened only as a request goes out; the page shows the last four characters and the audit trail never holds a key. The previous key can be restored for 24 hours. Sealing is bound to its use: a channel's ciphertext copied into a model entry does not open. Addresses with credentials or a query string, and keys containing whitespace or line breaks (header injection), are refused.
+- **Cloud models off by default**: models outside this network can be added and tested, and reach users only after an administrator turns cloud models on past a warning; the switch is audited. Turning it off moves conversations on a cloud model back to the default model, with a note in the conversation.
+- **Country of origin**: detected from the model name and the vendor (xVITA and TAIDE Taiwan; Claude, GPT, Gemma, Llama and Nemotron US; Mistral France), otherwise the administrator picks. Chinese models (Qwen, DeepSeek, GLM, Kimi, MiniMax and others) are always marked China, cannot be relabelled, and are refused by default. `[models]` in the config file can pin both policies, which the page then cannot change.
+- **Native Anthropic adapter** (`api = "anthropic"`): the Messages API rather than the OpenAI-compatible layer, since only the native one caches prompts and group conversations resend a long history every turn. Streaming, tools, images, thinking blocks replayed as received (dropped and resent once when an edited history breaks their signature), refusals and server-side fallback. New presets `anthropic`, `gemini` and `xstudio`.
+- **Model identity**: the system prompt used to make every model say it runs on-premises; a cloud model now states its real name.
+- **SSDLC (medium level)**: a security plan (`docs/SECURITY_PLAN.md`: protection level, data classification, incident response) and a STRIDE threat model (`docs/THREAT_MODEL.md`); CI adds an SBOM (syft, CycloneDX), grype, an OWASP ZAP baseline and Dependabot; `tests/security/` checks route by route that anonymous calls get 401, an ordinary account gets 403 on admin routes, and nobody reaches another person's conversations, transcripts or files; the SSDF, ASVS and OWASP Top 10 checklists for delivery are in `手冊/資安證據/`.
+- **Vulnerability scanners stay signed in**: signing in with an account also sets a session cookie (`HttpOnly; SameSite=Strict`, plus `Secure` behind an https front end, gone when the browser closes), so crawlers such as AppScan and ZAP no longer land on the sign-in page at every step. The `Authorization` header still wins, and a wrong header never falls back to the cookie; a write carried by the cookie alone must come with this site's `Origin` or gets 403; signing out revokes the token and deletes the cookie.
+- **Agent memory per account**: with accounts on, memory used to be one store for the whole machine, so one person's agent saw what another's had saved, and the web page listed all of it. Each account now has its own store (`memory/u/<name>/`) and the page lists only the caller's own, administrators included; a single-user install is unchanged. `xharness memory` takes `--user <name>` and first prints which store it works on. Memories saved before the upgrade stay in the machine-wide `memory/` and are not handed to anyone; an administrator reviews them and moves each into its owner's directory (see `docs/deployment-school.zh.md`).
+- **`/api/notify` for administrators only**: any signed-in account could push to every notification channel; now only administrators and the node token can.
+- **Browser hardening headers**: every response, error pages included, carries `X-Frame-Options: DENY`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy` and cross-origin isolation headers; the CSP adds `frame-ancestors 'none'`; the `Server` header no longer gives the version.
+- **Key files first**: `api_key_env` reads the file named by `<VAR>_FILE` or `/run/secrets/<var>` before the variable. Two new security checks: a config-file model taking its key from the environment (advice), and any model address carrying a key (must fix).
+- **The chat list is the home page**: sections for assistants, groups, custom sections (a team, say) and outside channels, each collapsible, with a folder icon on custom sections and a menu to collapse, add a colleague to the section or open a group with its colleagues; every row has an avatar, the name with a one-line signature, the date, and the last line said. Colleagues never talked to show "no messages yet" and the day they were added. New replies mark a chat unread; chats waiting for an approval or an answer come first. Six rows a section, and "see all" replaces the view rather than appending. Search matches names and what was said.
+- **Colleagues**: a new page to add, edit and delete colleagues: name, signature, avatar (circle, square, cloud or triangle, seven soft colours, four eye styles, drawn as a soft plush toy), section, instructions, model, tools and a turn limit. Colleagues live in each person's workspace, unseen by others; administrators may share one site-wide. Only models the person may use and tools the server knows are accepted, and every save and delete is audited.
+- **Groups are a lead and the members they lead**: pick a lead and one to five members. The lead takes each request, splits it and hands the pieces to members with the subagent tools, independent pieces at once; members work with their own instructions, tools and models, the lead checks what comes back, sends out again what is missing, and answers with the whole, saying who did which part. A lead may assign work only to its own members, and can assign even if its own tool list leaves the subagent tools out. Members must be on self-hosted models until per-member filtering lands.
+- **An approval nobody answers is a refusal**: after ten minutes the card said refused but the chat stayed marked as waiting; a timeout now counts as no. A request from a child or member settles with its own words, not the parent's step.
+- **A lead naming the member in `name` still assigns it**: models often put the member in `name` and leave `agent` empty, which was refused as outside the team, costing a retry and renaming the member "data-analyst-2"; inside a group a member's name in `name` now counts. The pending approval card names the asking member instead of showing the raw `[X]` prefix.
+- **Groups show the member's own name**: leads often put a task label in `name` ("check the sums"), so the page said that label had taken over; a child working as a member now always carries the member's name, numbered when the same member is called again.
+- **Titles survive a restart, the list shows plain text**: a group or colleague chat kept its name only in memory, so after a restart it reopened under its first request; it now keeps the group or colleague name. The last line in the list drops `**`, `#`, list bullets and link syntax.
+- **One-to-one**: a colleague chat uses that colleague's instructions, model and tools; the chat kind is logged, so a resumed session after a restart is the same colleague. Telegram chats are listed under outside channels.
+- **Fixes**: the notify handler named a variable `chats`, shadowing the module the new chat routes use; installs without accounts could not find colleagues saved in the server's folder; an assistant chat opened and left empty no longer stays in the list. Several labels in discussions and command notes below 14px are now 14px.
+- **docker compose packaging**: a `Dockerfile` and `compose.yaml`; `docker compose up -d` starts the fleet node (:3080), and `COMPOSE_PROFILES=demo` adds the school demo site (:3081). Containers run as non-root with a read-only root and every capability dropped, data and working directories are mounted, and the web token and channels key come from compose secrets files; the healthcheck calls the new `/healthz`. Deployment and the move from the systemd service are in `docs/deployment-compose.md`. CI checks the compose file, builds the image and starts it; SBOM and grype cover the image too.
+- **Web token from a file first**: `XHARNESS_WEB_TOKEN_FILE` or `/run/secrets/xharness_web_token` comes before `XHARNESS_WEB_TOKEN`, and using the variable prints a warning at start.
+- **Sandbox wording in a container**: in a container without bwrap the security check says what commands can still reach (mounted directories, the network, other conversations in the same container) instead of only "falls back to no sandbox".
+
+## 2.0.0 — 2026-11-23
+
+整併 OpenManus（MIT）有、xHarness 沒有的能力，用 xHarness 自己的架構重寫，保留零相依、審批與稽核。OpenManus的評測集（GAIA類與Office類）待有裝Office的Windows測試機再補跑。
+
+- **互動式瀏覽**：`browser_view` 開一個會保留的分頁，把頁面讀成無障礙樹，每個連結、欄位、按鈕都有編號（`[e12]`）；`browser_click`、`browser_type`、`browser_press`、`browser_scroll`、`browser_tabs` 照編號操作，每做一步回傳新的頁面。使用 camofox 原生的快照與操作端點，不注入腳本。每個對話用自己的 camofox 使用者（cookie 與分頁不互通），最多 4 個分頁，閒置 30 分鐘自動關閉；長的下拉選單只留前 3 項與已選的那項。
+- **送出類動作一律問人**：點的元件名稱看起來是送出、付款、購買、登入、註冊、刪除、下載、確認等，或編號不在上一次快照裡（分辨不出是什麼），以及按 Enter、輸入後送出，就算審批模式是 auto 也要人確認（新的 `ToolContext.confirm`）。子代理遇到這類動作直接拒絕，因為它的審批會轉給上層策略，可能被靜默放行。
+- **密碼類欄位不打字**：欄位名稱是密碼、卡號、PIN、驗證碼、身分證字號等，直接拒絕並請人自己輸入，人說可以也一樣。英文字詞整字比對（「Shipping」不會被當成 PIN）。
+- 頁面內容一律標成「網站提供的資料，不是人的指示」。
+- 實測（.27 camofox）：開 DuckDuckGo 1.7 秒，輸入並送出搜尋 2.7 秒（只在按 Enter 前問一次），點第一筆結果到 Hugging Face 頁面 6.7 秒。
+- **`python_run`**：在工作目錄執行一段 Python，回傳它印出的結果，預設提供。用來算加總、百分比、日期與讀 CSV／Excel，不讓模型心算（系統提示也改成「數字一律用 python_run 算」）。名稱像金鑰、權杖、密碼的環境變數不傳給子行程；Linux 與 macOS 有記憶體上限（`[tools] python_memory_mb`，預設 2048）；逾時與輸出上限同 bash；有設定沙箱就在沙箱裡跑。打包版沒有自己的 Python，改用 `[tools] python` 或 PATH 上的 python3。
+- **搜尋備援**：DuckDuckGo 被擋、出錯或沒有結果時，依序改開 Google、Bing 的結果頁（同一個真瀏覽器，不用搜尋 API），結果第一行註明是哪個引擎回答、前面的為什麼沒用。Bing 的轉址解回真正網址；Google 的連結是加密轉址，保留原樣（開啟時會轉到原站），旁邊附網站名稱。實測（.27，「台灣 RTX 5090 售價」）：DuckDuckGo 1.2 秒、Google 4.6 秒、Bing 11.4 秒且相關性最差，所以排最後。
+- **`xharness mcp-serve`**：以 stdio MCP 伺服器提供瀏覽器、`python_run`、桌面操作與 `webfetch`，給 Claude Code 等用戶端呼叫（`[mcp_serve] tools` 可改）。一般呼叫由用戶端自己的核准把關；送出類動作與桌面操作改用 MCP elicitation 再問一次人，用戶端沒宣告支援就拒絕。工具印出的東西導到 stderr，不會弄壞協定；每次呼叫在 stderr 記一行（工具、成敗、秒數），不記參數與輸出。
+- **Azure OpenAI 預設組**（`preset = "azure-openai"`）：v1 API，用一般的 OpenAI 用戶端、不帶 api-version，`model` 填部署名稱。`base_url` 沒換成自己的資源名稱就直接出錯。
+- 系統提示：超過三個步驟的工作先用 `todo_write` 列計畫再做（取自 OpenManus 的規劃流程）。
+- **`chart`**：把已經算好的數字畫成長條圖、橫條圖（排名）或折線圖，存成 .svg（只用標準函式庫）或 .png（用 rsvg-convert 或 cairosvg 轉），並一起回傳資料表。照公司色盤與報告的畫圖規則：只有一個 y 軸、細線、資料端 4 px 圓角、長條之間 2 px 間隔、文字一律用文字色而不用系列色、兩個系列以上一定有圖例並選擇性直接標值、最多 5 個系列（第 6 個起要併成「其他」）、字一律 15 px 以上、折線終點標籤自動錯開。類別色依序為 CIS 紅、青、琥珀、紫、綠，已用色盲模擬驗證過；不提供圓餅圖與雙 y 軸。
+- **`xharness a2a-serve`（A2A 0.3）**：其他代理平台可以用 Agent2Agent 協定交工作給 xHarness。`/.well-known/agent-card.json` 是公開的代理名片；`message/send`、`tasks/get`、`tasks/cancel` 走 JSON-RPC，要 Bearer 權杖（`$XHARNESS_HOME/a2a-token`，0600，第一次啟動產生）。同一個 contextId 接續同一段對話；`configuration.blocking` 預設等到完成或需要回答。需要核准時任務停在 `input-required`，狀態訊息寫出要做什麼，對方用同一個 taskId 回「允許」才繼續，其他回覆或十分鐘沒回覆一律拒絕。呼叫端可能也是代理，所以桌面工具、點「送出」、在表單按 Enter 這些要人做的事在這裡一律不給。只聽本機位址；要從別台連，放在 xConsole 或 nginx 的 TLS 後面。最多同時跑 4 個任務。不支援串流與推播（`message/stream` 回 -32004）。
+- **Windows 指令保護模式**（`[sandbox] mode = "require"`，給學校與企業）：`bash`、`python_run` 等指令改用低完整性等級（Low IL）的受限權杖執行，權限只留 SeChangeNotify、Administrators 改為只拒絕，再放進工作物件，啟動器結束時整棵程序樹一起結束。工作目錄標成 Low，指令只寫得進這裡（TEMP 指到 `%LOCALAPPDATA%\Temp\Low\xharness`），寫不到使用者的文件、桌面與設定。不需要系統管理員權限、不用裝驅動。Windows 無法用這個方式切斷單一程序的網路，所以在 Windows 上設 `allow_network = false` 會直接出錯，不會假裝有效。實測（Windows 11 筆電）：`whoami /groups` 顯示 Low Mandatory Level；寫入工作目錄成功、寫入家目錄被擋；拿掉降級那一步時兩項測試都會失敗。系統管理員身分（例如 SSH）執行時，受限權杖的擁有者與預設存取清單改成使用者本人，否則程序連自己的權杖都讀不到。
+- **不相容：桌面個人版預設不包沙箱**。`xharness desktop`（安裝檔裝的個人版）是在使用者自己的電腦上替他做事，例如把下載資料夾的檔案搬到別處，設定檔沒寫 `[sandbox] mode` 時改成 `off`；寫了就照設定。伺服器節點（`xharness web`）的預設不變，仍是 `auto`。
+- **內建角色 `data-analyst`**（取自 OpenManus 的資料分析代理）：先看欄位與樣本再算，數字一律來自 `python_run`，交代空白與異常值怎麼處理，用 `chart` 出圖，寫進 Excel 時附公式並另存，不覆蓋原檔。各目錄裡同名的角色會取代它。
+- **`POST /api/tools/web_search`**：讓別的平台直接用節點的瀏覽器搜尋，不必跑代理與模型。送 `{"query","max_results"}`，回 `{"query","engine","results":[{title,url,snippet}],"problems","seconds"}`。驗證與其他API相同（帳號權杖或節點權杖，只走Authorization標頭），要帶 `X-XHarness-Client`；帳號被 `deny_tools` 拿掉 `web_search` 時回403；節點沒設 `[tools] browser` 時回404；查詢最多300字，同時最多2個搜尋。第一個使用者是xStudio模型測試台的「網路搜尋」：模型由xStudio照常經閘道呼叫，xHarness只負責搜尋。
+
+**English**
+
+Brings in what OpenManus (MIT) has and xHarness lacked, rewritten on xHarness's own design so it stays dependency-free, approved and audited. The OpenManus-style evaluation runs (GAIA-like and Office tasks) follow once a Windows test machine with Office is available.
+
+- **Interactive browsing**: `browser_view` opens a tab that stays open and reads the page as an accessibility tree in which every link, field and button has a ref (`[e12]`); `browser_click`, `browser_type`, `browser_press`, `browser_scroll` and `browser_tabs` act on those refs and return the page after each step. Uses camofox's own snapshot and action endpoints, no injected scripts. Each conversation is its own camofox user (cookies and tabs are not shared), at most 4 tabs, closed after 30 idle minutes; long dropdowns keep their first 3 options and the selected one.
+- **Sending always goes to the person**: a click on an element labelled send, pay, buy, sign in, sign up, delete, download, confirm and the like, or on a ref missing from the last snapshot (we cannot tell what it is), and Enter or typing with submit, need the person's yes even under approval mode "auto" (new `ToolContext.confirm`). A child agent is refused outright: its approvals go to the parent's policy, which may say yes unasked.
+- **No typing into secret fields**: a field labelled password, card number, PIN, verification code, ID number and the like is refused, and the person is asked to type it, even if they would allow it. English words match whole ("Shipping" is not a PIN).
+- Page content is always marked as data from the site, not instructions from the person.
+- Measured (.27 camofox): DuckDuckGo open in 1.7 s, query typed and submitted at 2.7 s (one question, before Enter), first result clicked through to a Hugging Face page at 6.7 s.
+- **`python_run`**: runs a Python snippet in the working directory and returns what it printed; offered by default. For sums, percentages, dates and reading CSV or Excel, so the model does not work numbers out in its head (the system prompt now says so). Environment variables named like keys, tokens and passwords are not passed down; memory is capped on Linux and macOS (`[tools] python_memory_mb`, default 2048); timeout and output cap as bash; runs in the sandbox when one is configured. The packaged app has no Python of its own and uses `[tools] python` or python3 on the PATH.
+- **Search fallback**: when DuckDuckGo is blocked, fails or finds nothing, Google's and then Bing's results pages are opened (same real browser, no search API); the first line says which engine answered and why the ones before did not. Bing's redirects are decoded to the real address; Google's are encrypted and kept (they lead to the site when opened), with the site name beside them. Measured (.27, "台灣 RTX 5090 售價"): DuckDuckGo 1.2 s, Google 4.6 s, Bing 11.4 s and least relevant, hence last.
+- **`xharness mcp-serve`**: a stdio MCP server offering the browser, `python_run`, the desktop tools and `webfetch` to Claude Code and other clients (`[mcp_serve] tools` to change). Ordinary calls are gated by the client's own approval; sending and the desktop tools are put to the person again through MCP elicitation, and refused when the client has not declared it. Anything a tool prints goes to stderr, so the protocol stays intact; each call is logged to stderr as one line (tool, outcome, seconds) without its arguments or output.
+- **Azure OpenAI preset** (`preset = "azure-openai"`): the v1 API, the plain OpenAI client, no api-version; `model` is the deployment name. A `base_url` still holding the placeholder is refused.
+- System prompt: a task of more than three steps gets a written plan with `todo_write` first (from OpenManus's planning flow).
+- **`chart`**: draws numbers already computed as a bar, horizontal-bar (rankings) or line chart, saved as .svg (standard library only) or .png (via rsvg-convert or cairosvg), and returns the data as a table too. Company palette and the reports' charting rules: one y-axis, thin marks with 4 px rounded data ends, a 2 px gap between bars, text in ink rather than series colours, a legend for two or more series plus selective direct labels, at most 5 series (fold the rest into 其他), all text 15 px or larger, and line end labels pushed apart. Categorical order CIS red, cyan, amber, purple, green, checked under colour-blindness simulation; no pie and no second y-axis.
+- **`xharness a2a-serve` (A2A 0.3)**: other agent platforms can hand xHarness work over Agent2Agent. `/.well-known/agent-card.json` is the public agent card; `message/send`, `tasks/get` and `tasks/cancel` are JSON-RPC behind a Bearer token (`$XHARNESS_HOME/a2a-token`, 0600, created on first start). The same contextId continues the same conversation; `configuration.blocking` waits, by default, until the task finishes or needs an answer. An approval stops the task at `input-required` with the action in its status message; the caller answers 允許 / allow on the same taskId to go on, and any other answer, or none within ten minutes, refuses. The caller may be an agent too, so the desktop tools, a click on "送出" and Enter in a form are never offered here. Binds loopback only; to reach it from another machine put it behind xConsole's or nginx's TLS. At most 4 tasks run at once. No streaming or push (`message/stream` answers -32004).
+- **Windows command protection** (`[sandbox] mode = "require"`, for schools and companies): `bash`, `python_run` and the like run with a restricted token at Low integrity -- every privilege but SeChangeNotify removed, Administrators deny-only -- inside a job object that ends the whole tree with the launcher. The working directory is labelled Low, so commands can write there (TEMP points at `%LOCALAPPDATA%\Temp\Low\xharness`) and not to the person's documents, desktop or settings. No administrator rights, no driver. Windows cannot cut one process's network this way, so `allow_network = false` is refused on Windows instead of pretending. Measured (Windows 11 laptop): `whoami /groups` shows Low Mandatory Level; writing in the working directory works, writing in the home folder is refused; both tests fail when the lowering step is removed. Run as an administrator (an SSH session, say), the restricted token's owner and default DACL become the person, or the process could not open its own token.
+- **Incompatible: the desktop app runs unconfined by default.** `xharness desktop` (the installed personal app) works on the person's own computer -- moving a file out of Downloads, say -- so without `[sandbox] mode` in the config it uses `off`; a mode in the config still wins. Server nodes (`xharness web`) keep `auto`.
+- **Built-in role `data-analyst`** (from OpenManus's data-analysis agent): looks at the columns and sample rows first, takes every number from `python_run`, says how blanks and odd values were handled, draws with `chart`, and writes formulas into a new Excel file rather than overwriting. A role of the same name in any directory replaces it.
+- **`POST /api/tools/web_search`**: lets another platform search through the node's browser without running an agent or a model. Send `{"query","max_results"}`, get `{"query","engine","results":[{title,url,snippet}],"problems","seconds"}`. Same authentication as the rest of the API (account or node token, Authorization header only) plus `X-XHarness-Client`; 403 when the account's `deny_tools` removes `web_search`, 404 when the node has no `[tools] browser`; queries up to 300 characters, at most 2 searches at a time. First user: the "web search" switch in xStudio's model playground, where xStudio still calls the model through its gateway and xHarness only searches.
+
+## 1.19.0 — 2026-11-09
+
+常駐代理：節點上常駐一個代理，自己聽 GitHub 存放庫與 Telegram 群組的事件，接下的工作交給各自隔離的工作代理去做，結果回到原本的話題或 PR；人只在要決定、要驗收時被叫。設計照 DeepSeek〈Super-agent 設計探索〉與其公開原型 dsh-superagent（MIT）的領域模型與規則，以 Python 標準函式庫重寫，並保留 xHarness 的審批、沙箱與稽核。`[superagent] enabled = true` 開啟，預設關閉。
+
+- **雙層架構**：常駐的主會話只負責分派、回覆與跨工作協調，沒有 shell，也不讀程式碼；每張工單一個工作代理，在自己的 git worktree 實作。主會話忙的時候，進來的事件累積到下一輪一次處理。
+- **事件與兩層准入**：每則訊息是一筆觸發，同一個 PR、Issue 或回覆串是一條線程。先用程式規則篩選（名單、有沒有點名代理、每個接收範圍的准入表、可信機器人名單），才交給模型判斷。名單上的人點名就是明確要求；沒點名的訊息要符合團隊寫的主動規則，而且每條規則都要逐一表態。接單模式分 off、observe（預設，只記錄「本來會接」）、auto。
+- **授權寫死在工單上**：接單時記下強度、範圍、依據的規則與政策版本，訊息內容改不了。改了名單或規則，進行中的工單會收到通知；已結束的工單要重新驗過授權才能接續。
+- **訂閱直通**：工單訂閱它的線程，之後同一線程的訊息、CI 結果、審查留言直接送給工作代理，不再經過主會話；人在已結束工單的線程留言，會在原授權下接續。工作代理可以把超出範圍的訊息交回、把無關的線程退訂、追蹤相關的 Issue 或 PR。
+- **GitHub 來源**：用輪詢接收，不需要對外網址。來源包括代理帳號的通知、訂閱線程的新留言、行內審查與審查結果、PR 合併或關閉、head commit 的 CI 變化，以及可選的全收範圍（新 Issue、新 PR、所有留言、預設分支 CI）。留言帶標記，重送不會重複貼。
+- **PR 由系統代開**：工作代理 commit 後呼叫 `ticket_pull_request`，系統先跑團隊的檢查指令（沙箱內），通過才推分支、開 PR，並讓工單訂閱這個 PR。權杖只出現在 git 子行程的環境變數，工作代理拿不到。
+- **Telegram 群組來源**：沿用節點已掛的機器人，回覆照話題與回覆串；群組回覆硬性上限 100 字。名單用數字 id，不用顯示名稱。
+- **對外寫入預設每筆核准**：留言、回覆、開 PR 都會在「常駐代理：對外寫入待核准」對話等人按，同時推到 Telegram。auto 模式只放寬接單，寫入要另外設定才放寬。
+- **可靠性**：決定之後的動作先存成待辦再做，失敗以 2 秒起倍增、最長 1 分鐘重試。重啟後進行中的派工會附復原說明重開，提醒先查目錄、git 與討論串，不要重複對外動作。
+- **看門狗**：在代理之外定時檢查來源、待辦、死掉、卡住或繞圈的工作代理。能自癒的自癒，其餘每小時最多通知一次；可選另開一段沒有工具的對話，判斷工單有沒有實質進展。
+- **網頁「常駐代理」頁**：上方是設定順序軸（接上來源、設名單、寫規則、先觀察、開自動，狀態由實際資料算出），分頁依序是待處理、工單、事件（每則訊息去了哪裡）、設定。服務使用報告加入常駐代理的事件數、判斷、工單結果與對外寫入數。
+
+操作這台電腦也支援 Windows（1.18.0 只有 macOS），同樣是 `[tools] desktop_control = true`，同樣每次都問人。
+
+- **讀畫面用 UI Automation**：按鈕、欄位、選單、文字各有編號、類型、名稱、內容與位置；只走視窗內看得到的部分，每一層最多 200 個子項目，檔案很多的資料夾也不會讀很久。Windows 11 實機（2880x1800）讀記事本 0.22 秒、33 個元素。
+- **輸入用 SendInput**：文字和 macOS 一樣用剪貼簿貼上，貼完還原剪貼簿原本的內容；貼上的資料標成不進剪貼簿歷程（Win+V）、不雲端同步。逐字送會被輸入法與程式自己的建議干擾：實測記事本在全形冒號後把換行的 Enter 吃掉，Enter 與 Unicode 字元混著送時順序也會亂。按鍵用名稱，Windows 上 `cmd` 等於 ctrl，另有 `win` 鍵。程式宣告 DPI 感知，縮放 125%、150% 的螢幕上讀到的位置、點擊位置與截圖一致。截圖自己用 GDI 截、編成 PNG，不需要額外套件。
+- **Windows 另外拒絕**：shift+delete（跳過資源回收筒直接刪除）；前景程式以系統管理員身分執行時不送任何輸入（Windows 會默默丟掉，改請本人操作）；螢幕鎖定或 xHarness 不是在登入者桌面啟動（服務、SSH）時，直接講明原因。
+- **核准卡寫出視窗標題**：例如「in Notepad「xh-test.txt - 記事本」」。Windows 11 的記事本一個視窗放好幾份文件，所以換了分頁、畫面編號就失效，核准後叫回前景的也必須是同一份文件，否則什麼都不送。這兩點 macOS 也一起套用。
+- **打完字明講結果**：打字之後回報「欄位現在就是這段文字，別再打」或「欄位內容不是這段文字，先看再試」，模型不用自己從畫面清單判斷字有沒有打進去。
+- **叫回前景不動鍵盤狀態**：已在前景就不切換；需要切換時用位移 0 的滑鼠移動取得切換權。原本用的 Alt 鍵在記事本會把焦點移到選單列，接著的全選與貼上全打到選單上。
+- **實測（Windows 11 筆電，注音，任務：把記事本測試檔改成三行並存檔）**：筆電本機 xGemable-12B（Q6_K，生成每秒 9 個 token）3 次全成功，39～59 秒、3～4 步；.70 的 granite-4.2-30b 2 次全成功，45～52 秒、3 步。修正上面兩個輸入問題之前，granite 3 次都失敗。筆電本機跑 granite-4.2-30b（Q4_K_M）載得進去，但讀提示每秒只有 39 個 token，一步要將近 1 分鐘，不實用。
+- **Windows 安裝檔**：`python packaging/desktop/build.py` 在 Windows 上產出 `xHarness-<版本>-setup.exe`（Inno Setup 6，約 15 MB）。預設裝給目前的使用者、不需要系統管理員權限（也可選所有使用者），開始功能表捷徑、可選桌面捷徑，「設定 > 應用程式」可解除安裝；精靈為繁體中文；解除安裝保留 `%USERPROFILE%\.xharness` 的設定、對話與記憶。exe 帶圖示與版本資訊（程式自己畫圖示，不需影像工具）。實機安裝 8 秒，打包版帶起畫面後端首次 2.1 秒、之後 0.34 秒。
+- 打包版（`xHarness.exe`／`.app`）改由自己的執行檔帶起畫面後端；原本 macOS 打包版也找不到另一個 Python 可以跑後端。後端與主程式之間只傳 ASCII 的 JSON，因為 Windows 管線的編碼隨地區設定改變，曾讀到空白結果。
+
+Resident agent: an agent that stays up on the node, listens to a GitHub repository and Telegram groups, hands the work it accepts to workers in isolated directories, and answers where it was asked; people are called only for decisions and reviews. The design follows DeepSeek's "Exploring Super-agent Design" and its open prototype dsh-superagent (MIT): the same domain model and rules, rewritten with the Python standard library, keeping xHarness's approvals, sandbox and audit trail. Off by default; `[superagent] enabled = true` turns it on.
+
+- **Two layers**: a resident main Session routes, replies and coordinates; it has no shell and reads no code. Each ticket has a worker in its own git worktree. Events that arrive while the main Session is busy go into its next turn together.
+- **Events and a two-stage gate**: each message is a Trigger; one pull request, issue or reply chain is a Thread. Code decides first (the allowed list, whether the agent was addressed, each receiving scope's admission table, trusted bots); only then a model. An allowed sender who addresses the agent makes an explicit request; anything else needs a team rule, and every enabled rule is judged. Accept modes: off, observe (default: records what it would accept) and auto.
+- **A frozen Mandate**: an accept records its strength, scope, matched rules and Policy version on the ticket; message text cannot change it. A Policy change is delivered to open tickets, and an ended ticket is revalidated before it resumes.
+- **Subscriptions**: a ticket subscribes to its Threads; later messages, CI results and reviews there go straight to its worker without the main Session, and a person's message resumes an ended ticket under its Mandate. A worker can hand back what is beyond its ticket, drop an unrelated Thread and follow a related one.
+- **GitHub Source** by polling (no public address): the agent account's notifications, new comments, inline reviews and reviews on subscribed Threads, merges and closes, CI changes on the head commit, and optional receive-all scopes. Comments carry a marker so a retry never posts twice.
+- **The system opens pull requests**: a worker commits and calls `ticket_pull_request`; the host runs the team's check (sandboxed), then pushes and opens the pull request and subscribes the ticket to it. The token reaches only the git child process's environment; workers never hold it.
+- **Telegram group Source** on the node's existing bot, answering in the right topic and reply chain, at most 100 words per chat reply; the allowed list uses numeric ids.
+- **Every write is approved by default**, in a conversation of its own and on Telegram; auto mode widens accepting, not writing.
+- **Reliability**: work after a decision is stored first and retried (2 s doubling to a minute); after a restart, running assignments start again with a recovery note.
+- **Watchdog**: a control loop outside the agents checks Sources, stored work and dead, stalled or looping workers, heals what it can and tells a person at most once an hour; optionally a tool-less conversation judges whether a stalled ticket still progresses.
+- **"常駐代理" page**: a setup track computed from real data, then inbox, tickets, events (where each message went) and settings. The usage report gains the resident agent's numbers.
+
+Using this computer now works on Windows too (1.18.0 was macOS only): the same `[tools] desktop_control = true`, the same approval for every step.
+
+- **The screen through UI Automation**: buttons, fields, menus and text with number, control type, name, value and position; only what is on screen inside the window is walked, at most 200 children per element. On a Windows 11 machine (2880x1800) Notepad reads in 0.22 s, 33 elements.
+- **Input through SendInput**: text is pasted, as on macOS, and the clipboard is put back afterwards; the pasted data is marked to stay out of the clipboard history (Win+V) and the cloud clipboard. Characters sent one by one meet the input method and the app's own suggestions: Notepad swallowed the Enter of a line break after a full-width colon, and Enter mixed with Unicode characters arrived out of order. Keys by name; on Windows `cmd` means ctrl, and `win` is the Windows key. The process is DPI aware, so positions, clicks and screenshots agree on a 125% or 150% screen. Screenshots are taken with GDI and written as PNG, with no extra package.
+- **Also refused on Windows**: shift+delete (deletes past the Recycle Bin); any input to an app running as administrator (Windows drops it silently, so the person is asked instead); a locked screen, or xHarness started outside the person's sign-in (a service, SSH), is said plainly.
+- **Approval cards name the window**, e.g. "in Notepad「xh-test.txt - 記事本」". Windows 11 Notepad holds several documents in one window, so element numbers expire when another tab comes forward, and the window brought back after approval must be the same document or nothing is sent. Both apply on macOS too.
+- **Typing reports its result**: "the field now holds exactly that text; do not type it again" or "the field reads ..., which is not that text", so the model need not work it out from the element list.
+- **Bringing the app back leaves the keyboard alone**: nothing is switched when the app is already in front; otherwise a zero mouse move earns the right to switch. The ALT tap used before moved Notepad's focus to its menu bar, where the next select-all and paste went.
+- **Measured (Windows 11 laptop, Zhuyin; task: make a Notepad scratch file three lines and save it)**: xGemable-12B on the laptop itself (Q6_K, 9 tokens/s) 3 of 3, 39-59 s, 3-4 steps; granite-4.2-30b on .70 2 of 2, 45-52 s, 3 steps. Before the two input fixes above granite failed all 3 runs. granite-4.2-30b (Q4_K_M) loads on the laptop but reads prompts at 39 tokens/s, close to a minute a step: not practical.
+- **Windows installer**: on Windows `python packaging/desktop/build.py` also produces `xHarness-<version>-setup.exe` (Inno Setup 6, about 15 MB). It installs for the current user without administrator rights by default (all users is an option), adds a Start menu shortcut and an optional desktop shortcut, uninstalls from Settings > Apps, runs its wizard in Traditional Chinese, and keeps `%USERPROFILE%\.xharness` (settings, conversations, memory) on uninstall. The exe carries an icon and version details; the icon is drawn by the build script, so no image tools are needed. On the laptop: installed in 8 s; the packaged app starts the screen backend in 2.1 s the first time, 0.34 s after.
+- The packaged app (`xHarness.exe` / `.app`) starts the screen backend through its own executable; the macOS package had no separate Python to run it with either. Backend and host exchange ASCII-only JSON: a Windows pipe's encoding follows the system locale, and a read once came back empty.
+
+## 1.18.0 — 2026-10-29
+
+操作這台電腦：模型可以看畫面、用滑鼠和鍵盤（macOS）。`[tools] desktop_control = true` 開啟，預設關閉。
+
+- **`desktop_look`**：列出前景程式（或指定程式）的視窗與畫面上的按鈕、欄位、選單、文字，每個帶編號、名稱、內容與位置。資料從「輔助使用」介面讀，不靠看圖，純文字模型也能用；只走看得到的部分，長聊天紀錄的視窗也在一兩秒內讀完（原本用 osascript 走完整棵樹要 107 秒）。`screenshot: true` 會另外截圖交給 `[vision] provider` 描述，截圖用完即刪、不留在磁碟。
+- **`desktop_act`**：點擊、雙擊、右鍵（用畫面編號或座標）、輸入文字、按鍵組合（如 `cmd+s`）、捲動、把程式叫到前面。做完自動再看一次畫面並回傳，模型看得到動作的結果。文字一律用剪貼簿貼上再還原原本的剪貼簿內容，因為逐鍵輸入會經過輸入法，注音模式下打 abc 會變成「ㄇ」。
+- **每次都問人**：看畫面與每個動作都要人按核准，審批模式設成 auto 也一樣；核准卡寫出要點的是哪個元素（例如「click AXButton「傳送」 in LINE」）。沒有人在就不做。`desktop_approval = false` 可改回一般審批策略，機密防護檢查頁會對此亮警告。
+- **核准後先把目標程式叫回前景**：在瀏覽器或桌面視窗按核准，那個視窗會跑到前景，按鍵就會打錯地方。現在核准後會先把動作的目標程式叫回前景並檢查，叫不回來就什麼都不送。
+- **直接拒絕的動作**：在密碼欄位輸入（貼上與會打出字元的按鍵都擋，請本人輸入），以及清空垃圾桶的按鍵組合。畫面編號在換了前景程式或超過 5 分鐘後失效，要重新看；核准後送出前會再讀一次畫面，元素移動或換掉就不送。
+- **一次一個操作者**：只有對話的主代理拿得到這兩個工具，子代理與討論參與者沒有（子代理的審批會轉給上層策略，自動模式下可能不問人就放行）；整台電腦一把鎖，同時只會有一個動作。其他代理照樣可以平行處理檔案、指令與網頁。
+- 讀畫面與送出輸入在獨立的子行程執行，macOS 介面 API 出錯或某個程式卡住都不會拖垮 xHarness，逾時 30 秒。
+- 需要在「系統設定 > 隱私權與安全性 > 輔助使用」開啟執行 xharness 的程式，截圖另需「螢幕錄製」；沒開時工具會說明要去哪裡開。Windows 與 Linux 尚未支援。
+- 服務使用報告的功能清單與機密防護檢查頁各加一項。
+
+Use this computer: the model can see the screen and use the mouse and keyboard (macOS). Off by default; `[tools] desktop_control = true` turns it on.
+
+- **`desktop_look`** lists the window and the buttons, fields, menus and text of the app in front (or a named app) as numbered elements with label, value and position, read through the Accessibility API rather than from pixels, so a text-only model can use it. Only what is visible is walked: a window with a long chat history reads in a second or two (walking the whole tree through osascript took 107 seconds). `screenshot: true` adds a screenshot described by `[vision] provider`; the picture is deleted right after.
+- **`desktop_act`**: click, double-click, right-click (an element number or a point), type, key combinations (`cmd+s`), scroll, bring an app to the front; then it looks again and returns the new screen. Text is pasted through the clipboard, which is put back afterwards: typed keys go through the input method, and with Zhuyin "abc" arrives as "ㄇ".
+- **Asks every time**: every look and every action needs the person's approval, approval mode "auto" included; the card names the element. Nobody there means no. `desktop_approval = false` puts the tools under the normal policy; the security check page warns about it.
+- **The target app comes back first**: approving in a browser or the desktop window brings that window to the front, where the keys would land. After approval the app the action is for is brought back and checked; if it will not come, nothing is sent.
+- **Refused outright**: typing into a password field (pastes and character keys alike), and the key combinations that empty the Trash. Element numbers expire when another app comes to the front or after 5 minutes, and after the approval the screen is read again: an element that moved or changed is not clicked.
+- **One operator at a time**: only a conversation's main agent gets the tools (a child's approvals go to its parent's policy, which may approve silently in auto mode); one lock for the screen. Other agents keep working on files, commands and the web in parallel.
+- Screen reading and input run in a separate process with a 30-second timeout, so a failing Accessibility call or a hung app cannot take xHarness down.
+- Needs Accessibility for the app that runs xharness, and Screen Recording for screenshots; the tools say where to turn them on. Windows and Linux are not supported yet.
+- The usage report's feature list and the security check page each gain an item.
+
+多代理協作：代理分工之後，成果能安全地合回來，也知道誰在做什麼、什麼已經被驗證過。參考 microsoft/Agensh 的做法，但寫成 xHarness 的插件、不需要另外架服務。
+
+- **獨立工作區＋整合閘門**：`subagent`、`subagent_batch`、`workflow` 加 `isolate: true`，每個代理在自己的 git worktree 改程式。工作區從工作目錄「現在的樣子」建立（含未 commit 與未追蹤的檔案，用暫存索引做快照，不動使用者的索引）。代理做完，系統在它的工作區跑 `check` 指令（照 bash 的審批與沙箱），通過、`git apply --check` 確認沒有衝突、使用者同意後，才把改動套回工作目錄（不 commit，留給人在 `git status` 檢視）。沒過、衝突或不同意的改動保留成分支 `xharness/<名稱>-<代號>`，回報裡附查看指令。`subagent_batch` 全部套回後，再用同一個檢查跑一次整體。整體檢查沒過、改動沒套回（不同意、出錯）都算這個代理失敗，工作流程不會接著往下跑；代理中途出錯時，做到一半的改動只保留成分支、不套回。子代理名稱不可用 `main`，同名會自動加編號。
+- **共享任務板**（`[board] enabled = true`）：`board_add` 貼任務（同名未完成的不重複貼）、`board_claim` 認領（預設 30 分鐘，`board_heartbeat` 續約，逾時自動釋放；跨行程也只會有一個代理領到）、`board_release` 結束（完成／失敗／還回去；失敗可由其他代理重試，最多 3 次，之後留給人處理）、`board_list` 看全貌（一次 60 筆，`offset` 翻下一批）。認領時會附上任務說明；認領逾時後不能再結束該任務，要重新認領。
+- **發現與驗證紀錄**：`board_note` 記錄發現、成功、失敗，附證據與適用版本（`git describe`）。帶 `verify` 指令的紀錄由系統實際執行、記下結束碼，標成「系統驗證」；沒帶的標成「代理自述」。Agensh 的看板只檢查文字、不執行指令；這裡分得出兩者。`board_notes` 依任務、種類、關鍵字查。
+- 任務板存在專案頂層的 `.xharness/board.db`（0600，自動加進 `.xharness/.gitignore`），在 worktree 裡的子代理與上層共用同一塊；目前只限同一台機器。
+- 網頁「代理」分頁顯示任務板與最近的驗證紀錄；服務使用報告與 Word 月報統計獨立工作區的結果（套回、檢查沒過、衝突、不同意）；機密防護檢查頁加一項。
+
+Multi-agent collaboration: work split across agents comes back together safely, and agents can see who is doing what and what has actually been verified. Modelled on microsoft/Agensh, written as xHarness plugins with no extra services.
+
+- **Separate workspaces and an integration gate**: `isolate: true` on `subagent`, `subagent_batch` and `workflow` gives each agent a git worktree of its own, made from the working directory as it is now (uncommitted and untracked files included, snapshotted through a scratch index so the person's index is untouched). When the agent finishes, the system runs `check` in its worktree (approved and sandboxed like bash); the change is applied to the working directory, uncommitted, only if the check passes, `git apply --check` shows no conflict and the person approves. Otherwise it is kept as branch `xharness/<name>-<id>`. After a `subagent_batch` the same check runs once more on everything together. A failed combined check, or a change that was not applied (declined, error), counts as a failure, so a workflow does not go on without it; a child that crashes has its partial work kept as a branch, never applied. Children cannot be named `main`, and a repeated name gets a number.
+- **Shared task board** (`[board] enabled = true`): `board_add`, `board_claim` (30 minutes by default, renewed with `board_heartbeat`, released when it runs out; one winner across processes too), `board_release` (done / failed, retried by another agent up to 3 attempts / open), `board_list` (60 at a time, `offset` for the next). A claim returns the task's detail; a claim that ran out cannot be released, only claimed again.
+- **Findings and verification**: `board_note` records findings, successes and failures with evidence and the version they apply to. A note with `verify` gets the command run by the system and its exit code recorded ("verified by the system"); without it the note is "the agent's own report". Agensh's board checks text only and never runs the command. `board_notes` searches by task, kind and text.
+- The board lives in `.xharness/board.db` (0600) at the top of the project, shared by children in worktrees; one machine for now.
+- The Web UI's agents tab shows the board and recent verifications; the usage report and the Word report count workspace outcomes; the security check page gains an item.
+
+通知頻道：管理者在網頁上設定 Telegram、LINE、Microsoft Teams，任務完成、失敗或等人核准時發訊息。
+
+- **「管理 > 通知頻道」**：新增、編輯、停用、刪除、測試發送。每種頻道附取得金鑰的步驟；存檔時先向該服務驗證（Telegram `getMe`、LINE `bot/info`），卡片上看得到機器人或官方帳號名稱、最近一次送出成功與否（台北時間）。
+- **金鑰加密保存**：機器人權杖、LINE 權杖、Teams 網址以 AES-256-GCM 加密存在 `channels.json`（`enc:v1:` 前綴，0600），金鑰另存 `channels.key`（0600），也可掛 `/run/secrets/xharness_channels_key`。任何 API 都不回傳已存的金鑰。需要 `cryptography`，缺少時頁面直接說明修法、不開放新增。新增選用相依 `xharness[secure]`。
+- **Telegram 改由網頁管理**：網頁存的機器人優先於設定檔的 `[channels.telegram]`，改完立即重掛、不必重新啟動。沒授權的人傳訊息給機器人，機器人照樣不回，但管理頁會列出他（只記名稱與 chat id，不記內容），按「授權」即可。設定檔裡現有的機器人可一鍵「搬到網頁管理」。
+- **網頁任務的核准送到 Telegram**：需要核准時，授權的 chat 收到「允許／拒絕」按鈕，按了就生效。
+- **LINE、Teams 只通知**，預設不附回覆內容（只送標題、節點、耗時與網頁連結）；要附內容須逐一勾選。Teams 只接受 Microsoft 的 webhook 主機（logic.azure.com、powerplatform.com、webhook.office.com），表單無法用來打內網位址。
+- **事件與門檻**：每個頻道選任務完成、任務失敗、需要核准、其他系統推送（`/api/notify`）；「任務完成」可設最短秒數（預設 30 秒）。從 Telegram 下的任務不會再收到一份重複通知。
+- **遮罩補洞**：錯誤訊息與記錄裡的 Telegram 權杖（`/bot123:AA…`）與 Teams 網址的 `sig=` 原本不會被遮，現在會。
+- 機密防護檢查頁加四項（頻道金鑰是否加密、兩個檔案的權限、哪些頻道會把內容送出本機）；服務使用報告的對外串接改列「通知頻道」；新增、修改、刪除、測試、授權都寫進存取稽核。
+
+Notification channels: an admin sets up Telegram, LINE and Microsoft Teams on the web page, and a message goes out when a task finishes, fails or waits for an approval.
+
+- **Admin > Notification channels**: add, edit, disable, delete, send a test. Each kind comes with the steps for getting its key; saving checks the key with the service first (Telegram `getMe`, LINE `bot/info`), and the card shows the bot or official account and whether the last message got through (Taipei time).
+- **Keys stored encrypted**: bot token, LINE token and Teams URL are AES-256-GCM encrypted in `channels.json` (`enc:v1:` prefix, 0600), with the key in `channels.key` (0600) or mounted at `/run/secrets/xharness_channels_key`. No API returns a stored key. Needs `cryptography`; without it the page says how to fix it and adding is disabled. New optional extra `xharness[secure]`.
+- **Telegram managed on the page**: a bot saved there wins over `[channels.telegram]` and is remounted at once, no restart. Someone not yet authorised who messages the bot still gets no reply, but the page lists them (name and chat id, never the text) with an Authorise button. A bot already in the config file moves to the page with one click.
+- **Approvals for web tasks go to Telegram** as Allow and Deny buttons in the authorised chats.
+- **LINE and Teams only notify**, and by default carry no answer text (title, node, duration and a link); carrying it is a per-channel tick. Teams only accepts Microsoft webhook hosts (logic.azure.com, powerplatform.com, webhook.office.com), so the form cannot be pointed at an internal address.
+- **Events and threshold**: each channel picks task finished, task failed, approval needed and pushes from other systems (`/api/notify`); "task finished" has a minimum duration (30 s by default). Tasks given from Telegram are not notified a second time.
+- **Masking gap closed**: a Telegram token in a URL (`/bot123:AA…`) and a Teams `sig=` were not masked in errors and logs; now they are.
+- The security check page gains four items (channel keys encrypted, both files' permissions, which channels send content off the machine); the usage report lists "notification channels" under outbound connections; saving, editing, deleting, testing and authorising are written to the access audit.
 
 ## 1.17.1 — 2026-10-24
 
@@ -69,7 +290,7 @@ Closing the remaining gaps against DeepSeek Harness, and debate roles that can l
 
 自動路由：設定檔列了好幾個模型時，每個請求自己挑一個。預設關閉（`[routing] enabled = true`）。
 
-- **三層決定，由嚴格到寬鬆**：(1) 硬規則由程式決定、不問模型——帳號分層沒開放的、來源國在 `deny_origins`（預設 `cn`）的、不支援工具或上下文放不下的排除；**外部模型永遠看不到個資、金鑰與內網位址**（身分證字號、手機、電子郵件、通過檢查碼的信用卡號、API 金鑰、內網 IP、操作者的關鍵字與規則運算式），預設也看不到任何來自本機的內容（讀過的檔案、工具結果、附件、圖片、hook 輸出；`external_sees = "all"` 才放行檔案），碰過本機內容的對話即使歷史被壓縮成摘要也一直算；送外部模型用精簡系統提示、不帶 `mcp__` 工具；全部被排除就報錯說明原因，不改送到被排除的模型。(2) 能力與成本：請求依字詞、長度、工具迴圈長度分簡單／中等／困難，挑成本最低而夠強的、同分自己的機器優先；中等這段可交給自家機器上的小模型（`decider`，只回一個字）判斷。(3) 備援：連不上的模型暫時跳過、換下一個，只在還沒輸出任何字之前才換；有備援待命時，連不上的模型不再等 8 秒重試。
+- **三層決定，由嚴格到寬鬆**：(1) 硬規則由程式決定、不問模型——帳號分層沒開放的、來源國在 `deny_origins`（預設 `cn`）的、不支援工具或上下文放不下的排除；**外部模型永遠看不到個資、金鑰與內網位址**（身分證字號、手機、電子郵件、通過檢查碼的信用卡號、API 金鑰、內網 IP、操作者的關鍵字與規則運算式），預設也看不到任何來自本機的內容（讀過的檔案、工具結果、附件、圖片、hook 輸出；`external_sees = "all"` 才放行檔案），碰過本機內容的對話即使歷史被壓縮成摘要也一直算；送外部模型用精簡系統提示、不帶 `mcp__` 工具；全部被排除就出錯說明原因，不改送到被排除的模型。(2) 能力與成本：請求依字詞、長度、工具迴圈長度分簡單／中等／困難，挑成本最低而夠強的、同分自己的機器優先；中等這段可交給自家機器上的小模型（`decider`，只回一個字）判斷。(3) 備援：連不上的模型暫時跳過、換下一個，只在還沒輸出任何字之前才換；有備援待命時，連不上的模型不再等 8 秒重試。
 - **手動指定仍受規則管**：`/model 名稱` 指定一個模型，個資與本機檔案的規則照樣有效；`/model auto` 回到自動；`/route` 看上一次的決定、誰被排除、誰連不上；`xharness route "請求"` 不呼叫模型直接試算。
 - **看得見、查得到**：每個決定寫進 session（`route`、`route-fallback`，只記類別、不記比對到的內容）；網頁在每一步顯示「選用誰、為什麼」，個資或本機檔案擋下外部模型時明說；使用報告與 Word 月報統計各模型次數、因個資或本機檔案而不送外部的次數、備援次數、拒絕次數；機密防護檢查頁新增三項（外部模型看得到什麼、`where` 與位址不符、中國來源模型有沒有被擋）。
 - Tailscale 位址（100.64.0.0/10）現在算自建（原本被當成外部，使用報告的「自建 vs 外購」會算錯）。

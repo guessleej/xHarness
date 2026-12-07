@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "xharness"
-version = "1.17.1"
+version = "2.1.0"
 description = "xHarness: a plugin-based AI agent harness by xCloudinfo. Standard library only; runs against any OpenAI-compatible endpoint."
 readme = "README.md"
 license = { text = "MIT" }
@@ -32,9 +32,10 @@ Issues = "https://github.com/guessleej/xHarness/issues"
 xharness = "xharness.cli:main"
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
-desktop = ["pywebview>=6"]
-build = ["pywebview>=6", "pyinstaller>=6.16"]
+dev = ["pytest>=9.2.0", "cryptography>=50.0.2"]
+desktop = ["pywebview>=6.2.1"]
+secure = ["cryptography>=50.0.2"]
+build = ["pywebview>=6.2.1", "pyinstaller>=6.22.3", "cryptography>=50.0.2"]
 
 [tool.setuptools.packages.find]
 include = ["xharness*"]

@@ -146,8 +146,8 @@ def test_session_preview_is_the_first_request(tmp_path, monkeypatch):
         for event in ({"type": "meta"}, {"type": "message", "role": "user", "content": "子代理的", "agent": "c1"},
                       {"type": "message", "role": "user", "content": "整理 README"}):
             handle.write(json.dumps(event, ensure_ascii=False) + "\n")
-    assert session_summary("s1", None) == {"title": "", "preview": "整理 README"}
-    assert session_summary("missing", None) == {"title": "", "preview": ""}
+    assert session_summary("s1", None) == {"title": "", "preview": "整理 README", "last": "整理 README", "chat": None}
+    assert session_summary("missing", None) == {"title": "", "preview": "", "last": "", "chat": None}
 
 
 def test_page_has_no_colour_bars_and_honours_hidden():
@@ -176,8 +176,11 @@ def test_every_enter_to_send_field_is_ime_safe():
     script = INDEX_HTML.split("<script>")[2]
     composer = script.split("// composer: IME-safe Enter", 1)[1].split("function autosize", 1)[0]
     assert "compositionstart" in composer and "isComposing" in composer and "keyCode===229" in composer
-    users = script.split("the user-add form submits on Enter", 1)[1][:600]
-    assert "compositionstart" in users and "isComposing" in users and "keyCode===229" in users
+    guard = script.split("function imeGuard(fields){", 1)[1][:500]
+    assert "compositionstart" in guard and "isComposing" in guard and "keyCode===229" in guard
+    # every form that submits on Enter goes through it: accounts, and the notification channel form
+    assert "imeGuard(['#usr-name','#usr-display','#usr-pass']" in script
+    assert "imeGuard([name,secret,mins])" in script
 
 
 def test_side_panels_float_and_start_closed():

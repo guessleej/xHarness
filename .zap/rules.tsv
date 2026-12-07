@@ -1,0 +1,7 @@
+# .zap/rules.tsv — 已審視的 ZAP 規則調整。格式：規則id<TAB>WARN|IGNORE|FAIL<TAB>理由
+10055	IGNORE	CSP的script-src與style-src仍為unsafe-inline：介面是單一檔案內嵌，已列威脅模型缺口第4項（116年6月30日改nonce）；其餘指令（default-src、connect-src、frame-ancestors、base-uri、form-action）已收緊
+10111	IGNORE	Authentication Request Identified：資訊性，只是辨識出登入表單
+10027	IGNORE	Suspicious Comments：內嵌腳本的變數名稱含token、password等字，已人工檢視，無內部資訊
+10109	IGNORE	Modern Web Application：資訊性，單頁應用
+10049	IGNORE	Cacheability：資訊性；API回應已設no-store，頁面設no-cache以便升級後立即換新
+10202	IGNORE	Absence of Anti-CSRF Tokens：防CSRF不靠表單權杖。兩張表單由腳本送出，所有POST必須帶自訂標頭X-XHarness-Client，跨站請求會觸發CORS預檢而永不放行，伺服器也不送CORS標頭（tests/test_web.py::test_csrf_and_host_guards）；method=post只為腳本載入失敗時密碼不進網址。見威脅模型第1節CSRF列

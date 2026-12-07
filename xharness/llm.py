@@ -48,6 +48,10 @@ class AssistantTurn:
     content: str
     tool_calls: list[dict[str, str]] = field(default_factory=list)
     usage: Usage | None = None
+    #: The reply in the endpoint's own block format, sent back as-is on the next request.
+    #: Anthropic signs its thinking blocks against the conversation; rebuilding them from
+    #: content and tool_calls would drop the reasoning.
+    blocks: list[dict[str, Any]] | None = None
 
 
 def _retry_after(value: str | None) -> float | None:
@@ -56,6 +60,26 @@ def _retry_after(value: str | None) -> float | None:
         return min(max(float(value), 0.0), MAX_RETRY_AFTER_SECONDS) if value else None
     except ValueError:
         return None  # the HTTP-date form; the default delay is close enough
+
+
+def resolve_key(api_key: str | None, api_key_env: str | None) -> str | None:
+    """The key itself, a mounted file named by <ENV>_FILE or /run/secrets/<env>, else the variable.
+
+    A file comes first: an environment variable shows up in docker inspect and /proc/<pid>/environ.
+    """
+    if api_key:
+        if api_key.startswith("enc:v1:"):   # a model added on the web page (modelstore.py)
+            from .modelstore import unseal
+
+            return unseal(api_key)
+        return api_key
+    if not api_key_env:
+        return None
+    for path in (os.environ.get(f"{api_key_env}_FILE"), os.path.join("/run/secrets", api_key_env.lower())):
+        if path and os.path.isfile(path):
+            with open(path, encoding="utf-8") as handle:
+                return handle.read().strip() or None
+    return os.environ.get(api_key_env) or None
 
 
 def endpoint_host(base_url: Any) -> str:
@@ -92,6 +116,7 @@ class OpenAIAdapter:
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
         context_tokens: int | None = None,
         vision: bool = False,
+        api: str = "openai",
     ) -> None:
         if not base_url:
             raise ValueError("provider base_url is required")
@@ -126,6 +151,8 @@ class OpenAIAdapter:
         self.context_tokens = int(context_tokens) if context_tokens else None
         #: True when the endpoint accepts images (OpenAI image_url parts).
         self.vision = bool(vision)
+        #: Wire format; make_adapter() picks the class from it.
+        self.api = api
 
     def _open(self, request: urllib.request.Request) -> Any:
         """Send the request, retrying transient failures.
@@ -216,7 +243,7 @@ class OpenAIAdapter:
         tools: list[dict[str, Any]],
         on_delta: Callable[[str], None] | None = None,
     ) -> AssistantTurn:
-        key = self.api_key or (os.environ.get(self.api_key_env) if self.api_key_env else None)
+        key = resolve_key(self.api_key, self.api_key_env)
         headers = {"Content-Type": "application/json", **self.extra_headers}
         if key:
             headers["Authorization"] = f"Bearer {key}"
@@ -303,10 +330,21 @@ class OpenAIAdapter:
         return AssistantTurn(content="".join(content_parts), tool_calls=tool_calls, usage=usage)
 
 
+def make_adapter(entry: dict[str, Any]) -> OpenAIAdapter:
+    """The adapter for a provider entry: OpenAI-compatible unless `api = "anthropic"`."""
+    if entry.get("api") == "anthropic":
+        from .llm_anthropic import AnthropicAdapter
+
+        return AnthropicAdapter(**entry)
+    if entry.get("api", "openai") != "openai":
+        raise ValueError(f"provider api must be openai or anthropic, got: {entry.get('api')}")
+    return OpenAIAdapter(**entry)
+
+
 def llm_plugin(adapter_config: dict[str, Any]) -> Plugin:
-    """Mount an OpenAI-compatible adapter as the "llm" service."""
+    """Mount the provider's adapter as the "llm" service."""
 
     def apply(ctx: Context, _config: Any) -> None:
-        ctx.provide("llm", OpenAIAdapter(**adapter_config))
+        ctx.provide("llm", make_adapter(adapter_config))
 
     return Plugin("llm-openai", apply)

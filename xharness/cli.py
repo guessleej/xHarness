@@ -17,7 +17,7 @@ from .evals import format_report, load_cases, run_suite, write_results
 from .fleet import format_table, load_nodes, poll_all, poll_usage_all
 from .usage import format_history, history
 from .consolidate import apply_plan, apply_verdicts, build_plan, verify_plan
-from .memory import MemoryStore, default_memory_dir
+from .memory import MemoryStore, memory_dir
 from .identity import UserStore
 from .report import collect as collect_report, format_report as format_usage_report
 from .providers import PRESETS, probe_provider
@@ -28,6 +28,8 @@ from .goal import run_goal
 from .mentions import expand as expand_mentions
 from .vision import describer_from_config
 from .session import SessionLog, export_markdown, messages_from_events
+
+WEB_TOKEN_SECRET = "/run/secrets/xharness_web_token"  # nosec B105 - where the token is mounted, not the token
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -43,7 +45,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "task",
         nargs="*",
-        help='the task; "sessions" lists saved sessions; "users" manages accounts; "report" prints the service usage report; "eval <path>" runs a suite; "acp" serves an editor over the Agent Client Protocol; "web" starts the local UI; "desktop" opens it in a native window; "memory [list|topics|show|search|audit|consolidate|stale|verify|expire]" inspects, tidies, and re-verifies memory; "providers [presets|probe]" lists and probes endpoints; "fleet" polls the configured nodes; "route <text>" shows which model routing would pick, and why; "usage" shows token history; empty starts a REPL',
+        help='the task; "sessions" lists saved sessions; "users" manages accounts; "report" prints the service usage report; "eval <path>" runs a suite; "acp" serves an editor over the Agent Client Protocol; "mcp-serve" offers the browser, python_run and desktop tools to an MCP client over stdio; "a2a-serve" takes tasks from other agent platforms over A2A (loopback, Bearer token); "web" starts the local UI; "desktop" opens it in a native window; "memory [list|topics|show|search|audit|consolidate|stale|verify|expire]" inspects, tidies, and re-verifies memory; "providers [presets|probe]" lists and probes endpoints; "fleet" polls the configured nodes; "route <text>" shows which model routing would pick, and why; "usage" shows token history; empty starts a REPL',
     )
     parser.add_argument("--config", dest="config_path", help="config file (default: ./xharness.toml, then $XHARNESS_HOME/config.toml)")
     parser.add_argument("--provider", help="provider from the config's [providers] table")
@@ -62,6 +64,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--token", help="web: bearer token for the API (or XHARNESS_WEB_TOKEN / XHARNESS_WEB_TOKEN_FILE)")
     parser.add_argument("--no-open", action="store_true", dest="no_open", help="web: do not open a browser")
     parser.add_argument("--apply", action="store_true", help="memory consolidate: execute the plan (default: dry run)")
+    parser.add_argument("--user", dest="memory_user", help="memory: work on this account's store (with [auth] on, every account has its own; default: the machine-wide store used without [auth])")
     parser.add_argument("--llm", action="store_true", dest="use_llm", help="memory consolidate: also ask the model for proposals")
     parser.add_argument("--since", default="7d", help="usage: window such as 24h, 7d, 30d (default 7d)")
     parser.add_argument("--bucket", choices=["hour", "day"], help="usage: bucket size (default by window)")
@@ -85,17 +88,19 @@ def _list_sessions() -> None:
 
 
 def _web_token(explicit: str | None) -> str | None:
-    """--token, else XHARNESS_WEB_TOKEN, else the contents of XHARNESS_WEB_TOKEN_FILE."""
+    """--token, else a mounted file (XHARNESS_WEB_TOKEN_FILE, then /run/secrets/xharness_web_token),
+    else XHARNESS_WEB_TOKEN: an environment variable shows up in docker inspect and /proc/<pid>/environ."""
     if explicit:
         return explicit
+    for path in (os.environ.get("XHARNESS_WEB_TOKEN_FILE"), WEB_TOKEN_SECRET):
+        if path and os.path.isfile(path):
+            with open(path, encoding="utf-8") as handle:
+                return handle.read().strip() or None
     from_env = os.environ.get("XHARNESS_WEB_TOKEN")
     if from_env:
-        return from_env
-    path = os.environ.get("XHARNESS_WEB_TOKEN_FILE")
-    if path:
-        with open(path, encoding="utf-8") as handle:
-            return handle.read().strip() or None
-    return None
+        print("warning: the web token comes from XHARNESS_WEB_TOKEN; mount it as a file "
+              "(XHARNESS_WEB_TOKEN_FILE or /run/secrets/xharness_web_token) instead", file=sys.stderr)
+    return from_env or None
 
 
 def _run_usage(args: argparse.Namespace, config: Any) -> int:
@@ -152,8 +157,16 @@ def _run_providers(args: argparse.Namespace, config: Any) -> int:
 
 
 def _run_memory(args: argparse.Namespace, config: Any) -> int:
+    user = getattr(args, "memory_user", None)
+    try:
+        directory = memory_dir(config.memory, user)
+    except ValueError as error:
+        print(f"xharness: {error}", file=sys.stderr)
+        return 2
+    owner = f"account {user}" if user else "machine-wide, used without [auth]"
+    print(f"memory store: {directory} ({owner})", file=sys.stderr)
     store = MemoryStore(
-        str(config.memory.get("dir") or default_memory_dir()),
+        directory,
         stale_days=int(config.memory.get("stale_days", 90)),
         expire_days=int(config.memory.get("expire_days", 0)),
     )
@@ -195,9 +208,9 @@ def _run_memory(args: argparse.Namespace, config: Any) -> int:
             return 0
         llm = None
         if args.use_llm:
-            from .llm import OpenAIAdapter
+            from .llm import make_adapter
 
-            llm = OpenAIAdapter(**config.provider)
+            llm = make_adapter(config.provider)
         changed = 0
         for topic in topics:
             plan = build_plan(store, topic, llm=llm)
@@ -227,9 +240,9 @@ def _run_memory(args: argparse.Namespace, config: Any) -> int:
             return 0 if memory else 1
         llm = None
         if args.use_llm:
-            from .llm import OpenAIAdapter
+            from .llm import make_adapter
 
-            llm = OpenAIAdapter(**config.provider)
+            llm = make_adapter(config.provider)
         topics = list(store.topics()) if target == "all" else [target]
         total: list[Any] = []
         for topic in topics:
@@ -268,7 +281,7 @@ def _run_memory(args: argparse.Namespace, config: Any) -> int:
         if not records:
             print("no audit records")
         return 0
-    print("usage: xharness memory [list | topics | show <name> | search <words> | audit | consolidate <topic|all> | stale | verify <name|topic|all> | expire] [--apply] [--llm]", file=sys.stderr)
+    print("usage: xharness memory [list | topics | show <name> | search <words> | audit | consolidate <topic|all> | stale | verify <name|topic|all> | expire] [--user <account>] [--apply] [--llm]", file=sys.stderr)
     return 2
 
 
@@ -475,6 +488,16 @@ def main(argv: list[str] | None = None) -> int:
         return _run_users(args, config)
     if args.task and args.task[0] in ("report", "usage-report"):
         return _run_report(args, config)
+    if args.task and args.task[0] == "a2a-serve":
+        from .a2a import run_a2a_serve
+
+        # --port defaults to the web UI's 3080; A2A keeps its own default (3090) unless one is given.
+        return run_a2a_serve(config, host=args.host or "127.0.0.1", port=None if args.port == 3080 else args.port)
+    if args.task and args.task[0] == "mcp-serve":
+        # Stdout belongs to the protocol from here on.
+        from .mcp_serve import run_mcp_serve
+
+        return run_mcp_serve(config)
     if args.task and args.task[0] == "acp":
         # Stdout belongs to the protocol from here on.
         from .acp import run_acp

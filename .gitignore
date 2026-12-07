@@ -14,3 +14,9 @@ xharness.toml
 .env.*
 users.json
 *-node-token
+
+# docker compose: site-local settings, secrets and data stay on the host
+/secrets/
+/compose.override.yaml
+/data/
+/work/
