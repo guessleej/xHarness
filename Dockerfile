@@ -27,5 +27,6 @@ ENV XHARNESS_HOME=/data \
 USER xharness
 WORKDIR /work
 EXPOSE 3080
-ENTRYPOINT ["xharness"]
+# umask 077: sessions, audit logs and uploads land on the host 0600, not readable by other host accounts.
+ENTRYPOINT ["sh", "-c", "umask 077 && exec xharness \"$@\"", "xharness"]
 CMD ["web", "--host", "0.0.0.0", "--port", "3080", "--no-open"]
