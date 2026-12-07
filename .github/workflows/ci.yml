@@ -22,3 +22,39 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python" -m pip install -q --disable-pip-version-check --upgrade pip
       - run: python -m pip install -e ".[dev]"
       - run: python -m pytest -q
+  container:
+    # docker 指令走 runner 設定的 DOCKER_HOST（.50 是 CI 專用的 rootless Docker），不碰正式服務那套
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-latest"' || '["self-hosted","xharness"]') }}
+    env:
+      TAG: ci-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: compose 設定檢查
+        run: |
+          cp compose.env.example .env
+          echo "COMPOSE_PROFILES=demo" >> .env
+          docker compose config -q
+      - name: 建置映像
+        run: docker build -t "xharness:$TAG" .
+      # 容器以 compose 裡同樣的限制起來（唯讀根目錄、拿掉全部 capability），權杖用檔案掛載，從容器內實打 /healthz 與受保護的 API
+      - name: 實際啟動並打端點
+        run: |
+          mkdir -p "$RUNNER_TEMP/secrets" "$RUNNER_TEMP/work"
+          (umask 077; openssl rand -base64 32 > "$RUNNER_TEMP/secrets/token")
+          chmod 0644 "$RUNNER_TEMP/secrets/token"
+          printf '%s\n' 'default_provider = "local"' '[providers.local]' 'base_url = "http://127.0.0.1:9/v1"' 'model = "none"' > "$RUNNER_TEMP/work/xharness.toml"
+          chmod -R a+rwX "$RUNNER_TEMP/work"
+          docker run -d --name "xh-$TAG" --read-only --tmpfs /tmp --tmpfs /data:mode=1777 --cap-drop ALL --security-opt no-new-privileges:true \
+            -v "$RUNNER_TEMP/secrets/token:/run/secrets/xharness_web_token:ro" -v "$RUNNER_TEMP/work:/work" "xharness:$TAG"
+          probe='import sys, urllib.request as u
+          r = u.Request("http://127.0.0.1:3080/api/meta", headers={"Authorization": "Bearer " + open("/run/secrets/xharness_web_token").read().strip()})
+          u.urlopen("http://127.0.0.1:3080/healthz", timeout=3)
+          sys.exit(0 if u.urlopen(r, timeout=3).status == 200 else 1)'
+          for i in $(seq 1 30); do docker exec "xh-$TAG" python -c "$probe" 2>/dev/null && ok=1 && break; sleep 1; done
+          docker logs "xh-$TAG"
+          test -n "$ok"
+          ! docker inspect "xh-$TAG" --format '{{json .Config.Env}}' | grep -qi token
+      - if: always()
+        run: |
+          docker rm -f "xh-$TAG" || true
+          docker image rm "xharness:$TAG" || true

@@ -79,12 +79,21 @@ jobs:
         run: |
           syft dir:. -o cyclonedx-json=sbom-source.cdx.json --exclude './build/**' --exclude './dist/**'
           syft dir:"$RUNNER_TEMP/venv" -o cyclonedx-json=sbom-installed.cdx.json
+      # 交付的容器映像另出一份：多了 Debian 基底與 git
+      - name: SBOM — 容器映像
+        run: |
+          docker build -t "xharness:sbom-${{ github.run_id }}" .
+          syft "docker:xharness:sbom-${{ github.run_id }}" -o cyclonedx-json=sbom-image.cdx.json
+      # 映像只擋已有修補版本的 critical：基底映像尚未修補的弱點，改程式也擋不掉，靠重建映像跟上
       - name: grype 掃 SBOM（critical 即失敗）
         run: |
           export GRYPE_DB_CACHE_DIR="${XDG_CACHE_HOME:-$RUNNER_TEMP}/grype"
           for f in sbom-source sbom-installed; do
             grype "sbom:$f.cdx.json" --fail-on critical -o table | tee "grype-$f.txt"
           done
+          grype sbom:sbom-image.cdx.json --fail-on critical --only-fixed -o table | tee grype-sbom-image.txt
+      - if: always()
+        run: docker image rm "xharness:sbom-${{ github.run_id }}" || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:

@@ -26,6 +26,9 @@
 - **群組裡一律顯示組員本人的名字**：組長常把`name`填成工作標籤（例如「檢查計算」），畫面就寫成「組員「檢查計算」接手」，看不出是誰；現在派給組員時一律用組員的名字，同一位組員第二次接手寫成「b-2」。
 - **跟同事一對一**：一對一交談會用那位同事的說明、模型與工具；交談種類寫進紀錄，伺服器重開後接續還是同一位。Telegram的對話列在「外部頻道」。
 - **修正**：通知頻道推播的程式把變數取名為`chats`，蓋掉了同名模組，新的交談端點會在那裡出錯；沒開帳號的單機安裝找不到存在伺服器目錄的同事；只打開沒說話的助理對話不再留在清單上。討論頁與指令提示裡幾處小於14px的字放大到14px。
+- **docker compose打包**：新增`Dockerfile`與`compose.yaml`，`docker compose up -d`拉起機群節點（:3080），設`COMPOSE_PROFILES=demo`再加學校展示站（:3081）。容器以非root、唯讀根目錄、拿掉全部capability執行，資料與工作目錄掛載，網頁權杖與頻道金鑰走compose secrets檔案；健康檢查實打新的`/healthz`。部署與從systemd服務搬家的步驟見`docs/deployment-compose.zh.md`。CI加上compose設定檢查、映像建置與實際啟動，SBOM與grype也涵蓋映像。
+- **網頁權杖檔案優先**：`XHARNESS_WEB_TOKEN_FILE`或`/run/secrets/xharness_web_token`先於`XHARNESS_WEB_TOKEN`，用環境變數時啟動會提醒改用檔案。
+- **容器內的沙箱說明**：在容器裡且沒有bwrap時，機密防護檢查頁照實寫出指令碰得到哪些東西（掛進來的目錄、網路、同容器的其他對話），不再只說「退回無沙箱」。
 
 **English**
 
@@ -51,6 +54,9 @@ The first two parts of conversations: model management, then colleagues, groups 
 - **Groups show the member's own name**: leads often put a task label in `name` ("check the sums"), so the page said that label had taken over; a child working as a member now always carries the member's name, numbered when the same member is called again.
 - **One-to-one**: a colleague chat uses that colleague's instructions, model and tools; the chat kind is logged, so a resumed session after a restart is the same colleague. Telegram chats are listed under outside channels.
 - **Fixes**: the notify handler named a variable `chats`, shadowing the module the new chat routes use; installs without accounts could not find colleagues saved in the server's folder; an assistant chat opened and left empty no longer stays in the list. Several labels in discussions and command notes below 14px are now 14px.
+- **docker compose packaging**: a `Dockerfile` and `compose.yaml`; `docker compose up -d` starts the fleet node (:3080), and `COMPOSE_PROFILES=demo` adds the school demo site (:3081). Containers run as non-root with a read-only root and every capability dropped, data and working directories are mounted, and the web token and channels key come from compose secrets files; the healthcheck calls the new `/healthz`. Deployment and the move from the systemd service are in `docs/deployment-compose.md`. CI checks the compose file, builds the image and starts it; SBOM and grype cover the image too.
+- **Web token from a file first**: `XHARNESS_WEB_TOKEN_FILE` or `/run/secrets/xharness_web_token` comes before `XHARNESS_WEB_TOKEN`, and using the variable prints a warning at start.
+- **Sandbox wording in a container**: in a container without bwrap the security check says what commands can still reach (mounted directories, the network, other conversations in the same container) instead of only "falls back to no sandbox".
 
 ## 2.0.0 — 2026-11-23
 

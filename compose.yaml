@@ -1,5 +1,6 @@
 # xHarness: `docker compose up -d` starts the fleet node (:3080);
 # with COMPOSE_PROFILES=demo it also starts the school demo site (:3081).
+# Create ./data, ./work and ./secrets first (docs/deployment-compose.md).
 # Paths and ports come from .env (see compose.env.example); secrets are files under ./secrets.
 name: xharness
 
@@ -32,8 +33,8 @@ services:
     <<: *node
     ports: ["${XHARNESS_NODE_BIND:-0.0.0.0}:${XHARNESS_NODE_PORT:-3080}:3080"]
     volumes:
-      - ${XHARNESS_NODE_HOME:-node-data}:/data
-      - ${XHARNESS_NODE_WORK:-node-work}:/work
+      - ${XHARNESS_NODE_HOME:-./data/node}:/data
+      - ${XHARNESS_NODE_WORK:-./work/node}:/work
     secrets:
       - source: node_web_token
         target: xharness_web_token
@@ -45,8 +46,8 @@ services:
     profiles: [demo]
     ports: ["${XHARNESS_DEMO_BIND:-0.0.0.0}:${XHARNESS_DEMO_PORT:-3081}:3080"]
     volumes:
-      - ${XHARNESS_DEMO_HOME:-demo-data}:/data
-      - ${XHARNESS_DEMO_WORK:-demo-work}:/work
+      - ${XHARNESS_DEMO_HOME:-./data/demo}:/data
+      - ${XHARNESS_DEMO_WORK:-./work/demo}:/work
     secrets:
       - source: demo_channels_key
         target: xharness_channels_key
@@ -59,8 +60,3 @@ secrets:
   demo_channels_key:
     file: ./secrets/demo-channels.key
 
-volumes:
-  node-data:
-  node-work:
-  demo-data:
-  demo-work:

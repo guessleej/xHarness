@@ -92,4 +92,4 @@ claude mcp add xharness -- xharness mcp-serve
 
 ## More
 
-[Config example (every option, commented)](xharness.example.toml) · [Architecture notes](docs/architecture.md) · [SSDLC](docs/ssdlc.md) · [Security policy](SECURITY.md) · [Changelog](CHANGELOG.md) · MIT licence
+[Config example (every option, commented)](xharness.example.toml) · [Architecture notes](docs/architecture.md) · [Deploying with docker compose](docs/deployment-compose.md) · [SSDLC](docs/ssdlc.md) · [Security policy](SECURITY.md) · [Changelog](CHANGELOG.md) · MIT licence
