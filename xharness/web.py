@@ -55,8 +55,8 @@ from .mentions import expand as expand_mentions, list_files
 from .hall import HallRegistry
 from .board import board_snapshot
 from .vision import describer_from_config, save_images
-from .session import (SessionLog, clean_title, export_markdown, messages_from_events, search_sessions,
-                      session_summary, sessions_dir)
+from .session import (SessionLog, clean_title, export_markdown, messages_from_events, plain_line,
+                      search_sessions, session_summary, sessions_dir)
 from .telegram import TelegramBridge, load_token, telegram_settings
 from .channels import EVENTS as CHANNEL_EVENTS, TYPES as CHANNEL_TYPES, ChannelError, ChannelHub, crypto_available
 from .telemetry import BudgetExceeded
@@ -702,6 +702,9 @@ class WebApp:
                           and not str(m["content"]).startswith(SUMMARY_PREFIX)), None)
             conv.preview = str(first["content"])[:80] if first else ""
             conv.title = session_summary(resume, principal_name(user))["title"] if resume else ""
+            if not conv.title and chat["kind"] in ("colleague", "group"):
+                # Its name is only held in memory when opened, so a restart would fall back to the first request.
+                conv.title = str(chat.get("name") or "")
             for message in initial:
                 text = str(message.get("content") or "")
                 if message["role"] not in ("user", "assistant") or not text or text == SUMMARY_ACK:
@@ -955,7 +958,7 @@ class WebApp:
                         "pending": len(info["pending_approvals"]) + len(info["pending_questions"])})
             last = next((e for e in reversed(conv.events) if e.get("type") in ("done", "user")), None)
             if last:
-                row["last"] = " ".join(str(last.get("answer") or last.get("text") or "").split())[:80]
+                row["last"] = plain_line(last.get("answer") or last.get("text") or "")
             rows[conv.session_id] = row
         talked = set()
         for row in rows.values():

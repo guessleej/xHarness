@@ -193,6 +193,15 @@ def clean_title(text: str) -> str:
     return line[:MAX_TITLE_CHARS]
 
 
+_MARKUP = re.compile(r"\*\*|__|`+|^#+\s*|^\s*(?:[-*+]|\d+\.)\s+|^>\s*", re.MULTILINE)
+_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+
+
+def plain_line(text: str, limit: int = 80) -> str:
+    """One line of a reply for a list: Markdown marks removed, whitespace collapsed."""
+    return " ".join(_MARKUP.sub("", _LINK.sub(r"\1", str(text))).split())[:limit]
+
+
 def session_summary(session_id: str, user: str | None) -> dict[str, Any]:
     """Title (latest title event), first request, last line and the chat it was opened as, for lists."""
     path = _session_path(session_id, user)
@@ -208,7 +217,7 @@ def session_summary(session_id: str, user: str | None) -> dict[str, Any]:
         elif kind == "message" and event.get("role") in ("user", "assistant") and event.get("content") \
                 and not event.get("internal") and not event.get("source"):
             text = " ".join(str(event["content"]).split())
-            last = text[:80]
+            last = plain_line(event["content"])
             if not first and event.get("role") == "user":
                 first = text[:80]
     return {"title": title, "preview": first, "last": last, "chat": chat}

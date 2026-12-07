@@ -225,6 +225,23 @@ def test_talking_to_a_colleague_uses_its_instructions_and_survives_a_restart(tmp
     again, _ = make_app(tmp_path)
     resumed = again.create(resume=conv.session_id, user=ALICE)
     assert resumed.chat["kind"] == "colleague" and resumed.chat["colleague"] == "writer"
+    assert resumed.title == "writer"
+
+
+def test_the_list_shows_a_markdown_reply_as_plain_text(tmp_path):
+    from xharness.session import plain_line
+
+    assert plain_line("**個數：42**\n- 總和 `6321`\n## 結論 見[說明](http://x)") == "個數：42 總和 6321 結論 見說明"
+    app, llm = make_app(tmp_path)
+    llm.stream = lambda messages, tools, on_delta=None: AssistantTurn(content="**結果**：\n- 個數 **42**", usage=Usage(5, 5))
+    app.save_colleague(ALICE, fields())
+    conv = app.open_chat(ALICE, {"kind": "colleague", "colleague": "writer"})
+    app.send(conv, "算一下")
+    wait_idle(conv)
+    live = next(i for i in app.chat_list(ALICE)["items"] if i["session"] == conv.session_id)
+    again, _ = make_app(tmp_path)
+    stored = next(i for i in again.chat_list(ALICE)["items"] if i["session"] == conv.session_id)
+    assert live["last"] == stored["last"] == "結果： 個數 42"
 
 
 def test_unread_until_opened(tmp_path):
@@ -301,6 +318,8 @@ def test_a_group_lead_hands_work_to_its_members_only(tmp_path):
     row = next(i for i in app.chat_list(ALICE)["items"] if i["session"] == conv.session_id)
     assert row["section"] == "群組" and [m["name"] for m in row["members"]] == ["a", "b"]
     assert row["last"] == "組員交回了，整合如下。"
+    again, _ = make_app(tmp_path)
+    assert again.create(resume=conv.session_id, user=ALICE).title == "開發組"
 
 
 def test_the_chat_routes(tmp_path):
