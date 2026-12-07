@@ -1,0 +1,31 @@
+# xHarness node image: the web UI and API on :3080, run as a non-root user.
+FROM python:3.12.16-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+
+# The same UID as the host account that owns the bind-mounted data and secret files,
+# so they can stay 0600 on the host and still be readable here.
+ARG UID=1000
+ARG GID=1000
+
+# git: the agent's worktree isolation and the shared task board call it.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --gid "$GID" xharness \
+ && useradd --uid "$UID" --gid "$GID" --create-home --shell /bin/bash xharness \
+ && install -d -o xharness -g xharness -m 0700 /data /work
+
+WORKDIR /opt/xharness
+COPY pyproject.toml README.md LICENSE ./
+COPY xharness ./xharness
+RUN pip install --no-cache-dir --root-user-action=ignore ".[secure]"
+
+ENV XHARNESS_HOME=/data \
+    XHARNESS_CONTAINER=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+USER xharness
+WORKDIR /work
+EXPOSE 3080
+ENTRYPOINT ["xharness"]
+CMD ["web", "--host", "0.0.0.0", "--port", "3080", "--no-open"]

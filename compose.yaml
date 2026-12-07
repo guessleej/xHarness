@@ -1,0 +1,66 @@
+# xHarness: `docker compose up -d` starts the fleet node (:3080);
+# with COMPOSE_PROFILES=demo it also starts the school demo site (:3081).
+# Paths and ports come from .env (see compose.env.example); secrets are files under ./secrets.
+name: xharness
+
+x-node: &node
+  image: xharness:${XHARNESS_IMAGE_TAG:-local}
+  build:
+    context: .
+    args:
+      UID: ${XHARNESS_UID:-1000}
+      GID: ${XHARNESS_GID:-1000}
+  init: true
+  restart: unless-stopped
+  read_only: true
+  tmpfs:
+    - /tmp
+    - /home/xharness:uid=${XHARNESS_UID:-1000},gid=${XHARNESS_GID:-1000},mode=0700
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  # Models and the browser service on the same machine are reached as host.docker.internal.
+  extra_hosts: ["host.docker.internal:host-gateway"]
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3080/healthz', timeout=4)"]
+    interval: 30s
+    timeout: 5s
+    start_period: 20s
+    retries: 3
+
+services:
+  node:
+    <<: *node
+    ports: ["${XHARNESS_NODE_BIND:-0.0.0.0}:${XHARNESS_NODE_PORT:-3080}:3080"]
+    volumes:
+      - ${XHARNESS_NODE_HOME:-node-data}:/data
+      - ${XHARNESS_NODE_WORK:-node-work}:/work
+    secrets:
+      - source: node_web_token
+        target: xharness_web_token
+      - source: node_channels_key
+        target: xharness_channels_key
+
+  demo:
+    <<: *node
+    profiles: [demo]
+    ports: ["${XHARNESS_DEMO_BIND:-0.0.0.0}:${XHARNESS_DEMO_PORT:-3081}:3080"]
+    volumes:
+      - ${XHARNESS_DEMO_HOME:-demo-data}:/data
+      - ${XHARNESS_DEMO_WORK:-demo-work}:/work
+    secrets:
+      - source: demo_channels_key
+        target: xharness_channels_key
+
+secrets:
+  node_web_token:
+    file: ./secrets/node-web-token
+  node_channels_key:
+    file: ./secrets/node-channels.key
+  demo_channels_key:
+    file: ./secrets/demo-channels.key
+
+volumes:
+  node-data:
+  node-work:
+  demo-data:
+  demo-work:

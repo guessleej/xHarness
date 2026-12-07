@@ -151,20 +151,25 @@ def test_poll_all_runs_in_parallel(monkeypatch):
     assert [report["name"] for report in reports] == ["a", "b"] and all(report["ok"] for report in reports)
 
 
-def test_web_token_sources(tmp_path, monkeypatch):
-    from xharness.cli import _web_token
+def test_web_token_sources(tmp_path, monkeypatch, capsys):
+    from xharness import cli
 
     monkeypatch.delenv("XHARNESS_WEB_TOKEN", raising=False)
     monkeypatch.delenv("XHARNESS_WEB_TOKEN_FILE", raising=False)
-    assert _web_token("explicit") == "explicit"
-    assert _web_token(None) is None
+    monkeypatch.setattr(cli, "WEB_TOKEN_SECRET", str(tmp_path / "missing"))
+    assert cli._web_token("explicit") == "explicit"
+    assert cli._web_token(None) is None
     monkeypatch.setenv("XHARNESS_WEB_TOKEN", "from-env")
-    assert _web_token(None) == "from-env"
-    monkeypatch.delenv("XHARNESS_WEB_TOKEN")
+    assert cli._web_token(None) == "from-env"
+    assert "mount it as a file" in capsys.readouterr().err
+    mounted = tmp_path / "xharness_web_token"
+    mounted.write_text("from-secret\n", encoding="utf-8")
+    monkeypatch.setattr(cli, "WEB_TOKEN_SECRET", str(mounted))
+    assert cli._web_token(None) == "from-secret"
     secret = tmp_path / "tok"
     secret.write_text("from-file\n", encoding="utf-8")
     monkeypatch.setenv("XHARNESS_WEB_TOKEN_FILE", str(secret))
-    assert _web_token(None) == "from-file"
+    assert cli._web_token(None) == "from-file"
 
 
 def test_hub_merges_node_usage_history(two_servers, tmp_path, monkeypatch):

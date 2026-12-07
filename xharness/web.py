@@ -1453,6 +1453,10 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 self.end_headers()
                 self.wfile.write(data)
                 return
+            if parts == ["healthz"]:
+                # Liveness for a container healthcheck: answers only when the request loop is serving.
+                self._json(200, {"status": "ok"})
+                return
             if parts[:1] != ["api"]:
                 self._json(404, {"error": "not found"})
                 return

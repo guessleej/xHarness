@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import stat
 from typing import Any
 
@@ -46,6 +47,11 @@ def _mode(path: str) -> int | None:
 def _group_or_world_readable(path: str) -> bool | None:
     mode = _mode(path)
     return None if mode is None else bool(mode & 0o077)
+
+
+def in_container() -> bool:
+    """Set by the image's Dockerfile; a host install never has it."""
+    return os.environ.get("XHARNESS_CONTAINER") == "1"
 
 
 def _item(key: str, title: str, state: str, detail: str, fix: str = "") -> dict[str, str]:
@@ -344,13 +350,22 @@ def run(config: Any, *, bound_host: str | None = None, has_token: bool = False, 
         ))
 
     sandbox = str((getattr(config, "sandbox", {}) or {}).get("mode", "auto"))
-    items.append(_item(
-        "sandbox", "指令沙箱", {"require": PASS, "auto": WARN, "off": FAIL}.get(sandbox, WARN),
-        {"require": "沒有沙箱後端就拒絕啟動，保證每個指令都被圈住。",
-         "auto": "有後端就圈住，沒有後端會退回無沙箱執行——在未裝 bwrap 的機器上等於沒有隔離。",
-         "off": "沙箱關閉，bash 工具可以寫到工作目錄以外的任何地方。"}.get(sandbox, "設定值無法辨識。"),
-        "" if sandbox == "require" else '在設定檔寫 [sandbox] mode = "require"。',
-    ))
+    if in_container() and sandbox == "auto" and not shutil.which("bwrap"):
+        items.append(_item(
+            "sandbox", "指令沙箱", WARN,
+            "在容器裡執行，容器內沒有 bwrap，指令不再逐一圈住：碰不到主機的其他檔案與程式，"
+            "但碰得到掛進來的資料目錄與工作目錄、容器連得到的網路，而且同一個容器裡的對話彼此看得到。",
+            "要逐指令隔離，改用主機安裝並裝 bwrap，設 [sandbox] mode = \"require\"；"
+            "容器裡設 require 會讓對話建不起來。",
+        ))
+    else:
+        items.append(_item(
+            "sandbox", "指令沙箱", {"require": PASS, "auto": WARN, "off": FAIL}.get(sandbox, WARN),
+            {"require": "沒有沙箱後端就拒絕啟動，保證每個指令都被圈住。",
+             "auto": "有後端就圈住，沒有後端會退回無沙箱執行——在未裝 bwrap 的機器上等於沒有隔離。",
+             "off": "沙箱關閉，bash 工具可以寫到工作目錄以外的任何地方。"}.get(sandbox, "設定值無法辨識。"),
+            "" if sandbox == "require" else '在設定檔寫 [sandbox] mode = "require"。',
+        ))
 
     if (getattr(config, "board", None) or {}).get("enabled"):
         items.append(_item(

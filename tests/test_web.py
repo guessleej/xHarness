@@ -268,6 +268,14 @@ def test_favicon_is_served(server_factory):
     assert 'rel="icon"' in page
 
 
+def test_healthz_needs_no_token_and_says_nothing_else(server_factory):
+    client, _app = server_factory([], token="node-secret")
+    status, body = client.request("GET", "/healthz", bearer=False)
+    assert status == 200 and body == {"status": "ok"}
+    status, _ = client.request("GET", "/api/meta", bearer=False)
+    assert status == 401
+
+
 def test_tools_endpoint_lists_tools_and_flags_mutating(server_factory):
     client, _app = server_factory([])
     status, payload = client.request("GET", "/api/tools")

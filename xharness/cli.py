@@ -29,6 +29,8 @@ from .mentions import expand as expand_mentions
 from .vision import describer_from_config
 from .session import SessionLog, export_markdown, messages_from_events
 
+WEB_TOKEN_SECRET = "/run/secrets/xharness_web_token"  # nosec B105 - where the token is mounted, not the token
+
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -86,17 +88,19 @@ def _list_sessions() -> None:
 
 
 def _web_token(explicit: str | None) -> str | None:
-    """--token, else XHARNESS_WEB_TOKEN, else the contents of XHARNESS_WEB_TOKEN_FILE."""
+    """--token, else a mounted file (XHARNESS_WEB_TOKEN_FILE, then /run/secrets/xharness_web_token),
+    else XHARNESS_WEB_TOKEN: an environment variable shows up in docker inspect and /proc/<pid>/environ."""
     if explicit:
         return explicit
+    for path in (os.environ.get("XHARNESS_WEB_TOKEN_FILE"), WEB_TOKEN_SECRET):
+        if path and os.path.isfile(path):
+            with open(path, encoding="utf-8") as handle:
+                return handle.read().strip() or None
     from_env = os.environ.get("XHARNESS_WEB_TOKEN")
     if from_env:
-        return from_env
-    path = os.environ.get("XHARNESS_WEB_TOKEN_FILE")
-    if path:
-        with open(path, encoding="utf-8") as handle:
-            return handle.read().strip() or None
-    return None
+        print("warning: the web token comes from XHARNESS_WEB_TOKEN; mount it as a file "
+              "(XHARNESS_WEB_TOKEN_FILE or /run/secrets/xharness_web_token) instead", file=sys.stderr)
+    return from_env or None
 
 
 def _run_usage(args: argparse.Namespace, config: Any) -> int:
