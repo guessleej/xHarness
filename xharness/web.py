@@ -3180,6 +3180,13 @@ body.work-on .conv-head{max-width:1180px}
   .whobtn{padding:4px}
   .conv-head{padding:8px 12px}
   .conv-head .use{display:none}
+  .convseg{flex:none}
+  .convseg button{white-space:nowrap;padding:5px 9px}
+  .conv-head .pill,#btn-export{display:none}
+  .wv-head{padding:16px}
+  .wv-kpi{flex-wrap:nowrap;width:100%}
+  .wv-kpi div{flex:1;min-width:0;padding:6px 8px}
+  .wv-kpi b{font-size:20px}
   .thread,.landing{padding-left:14px;padding-right:14px}
   .composer-wrap{padding:0 10px 10px}
   .hero{padding:22px 20px 18px}
@@ -4868,7 +4875,7 @@ body.work-on .conv-head{max-width:1180px}
   function deskEmpty(){
     const d=h('div','dempty');d.append(h('h3',null,'還沒有進行中的工作'),h('div',null,'調度台是你指揮群組做事的地方：'));
     const ol=h('ol');['先到「同事」準備幾位同事，每位只負責一件事。','開群組，選一位組長帶這幾位組員。','在群組交代工作，組長拆開分給組員同時做。',
-      '組員遇到規則沒寫到的狀況，會在右邊「等你判斷」等你決定；勾「記成規則」，下次就照辦。'].forEach(x=>ol.appendChild(h('li',null,x)));
+      '組員遇到規則沒寫到的狀況，會出現在「等你判斷」等你決定；勾「記成規則」，下次就照辦。'].forEach(x=>ol.appendChild(h('li',null,x)));
     const a=h('div','acts'),g=h('button','btn primary','開群組'),m=h('button','btn','準備同事'),n=h('button','btn','交代一件事');
     g.onclick=()=>openGroupForm();m.onclick=()=>{loadMates();showView('team');};n.onclick=()=>newConversation();
     a.append(g,m,n);d.append(ol,a);return d;
