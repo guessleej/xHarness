@@ -147,9 +147,13 @@ def test_a_member_asks_and_the_answer_becomes_a_rule(tmp_path):
     assert conv.work[0]["state"] == "done" and conv.work_counts() == {"done": 1, "running": 0, "waiting": 0, "failed": 0}
     assert conv.rules_applied == {"R1": 1} and RuleStore().get("R1")["hits"] == 1
     assert app.desk(ALICE)["waiting"] == []
+    app.send(conv, "沒有要派的事")
+    wait_idle(conv)
+    assert len(conv.work) == 1 and conv.summary()["work"] == [] and conv.work_counts()["done"] == 0
     again, _ = make_app(tmp_path)
     resumed = again.create(resume=conv.session_id, user=ALICE)
     assert [w["state"] for w in resumed.work] == ["done"] and resumed.rules_applied == {"R1": 1}
+    assert resumed.requests == 2 and resumed.summary()["work"] == []
 
 
 class Quiet(Team):

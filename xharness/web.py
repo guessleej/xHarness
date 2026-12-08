@@ -226,9 +226,13 @@ class Conversation:
         #: Rule id -> times a member said it followed it in this conversation.
         self.rules_applied: dict[str, int] = {}
 
+    def current_work(self) -> list[dict[str, Any]]:
+        """The pieces of work handed out for the latest request; earlier requests stay in the log."""
+        return [w for w in self.work if w.get("turn", 0) == self.requests]
+
     def work_counts(self) -> dict[str, int]:
         counts = {"done": 0, "running": 0, "waiting": 0, "failed": 0}
-        for item in self.work:
+        for item in self.current_work():
             counts[item["state"] if item["state"] in counts else "failed"] += 1
         return counts
 
@@ -304,7 +308,7 @@ class Conversation:
             "tool_calls": self.turns,
             "pending_approvals": pending,
             "pending_questions": asking,
-            "work": [dict(w) for w in self.work],
+            "work": [dict(w) for w in self.current_work()],
             "work_counts": self.work_counts(),
             "rules_applied": dict(self.rules_applied),
         }
@@ -724,7 +728,7 @@ class WebApp:
             if chat["kind"] != "group" or payload.get("parent") != "main":
                 return
             with conv.work_lock:
-                item = {"id": len(conv.work) + 1, "agent": name, "who": str(payload.get("role") or name),
+                item = {"id": len(conv.work) + 1, "turn": conv.requests, "agent": name, "who": str(payload.get("role") or name),
                         "task": task[:WORK_TASK_CHARS], "state": "running", "about": "", "start": time.time(), "end": None}
                 conv.work.append(item)
             conv.push({"type": "work", **item})
@@ -1172,13 +1176,14 @@ class WebApp:
                      "chat": conv.chat}
             waiting += [{**where, "kind": "approval", **a} for a in info["pending_approvals"]]
             waiting += [{**where, "kind": "question", **q} for q in info["pending_questions"]]
-            if conv.work or (conv.running and conv.chat.get("kind") == "group"):
-                running = [w for w in conv.work if w["state"] in ("running", "waiting")]
+            current = conv.current_work()
+            if current or (conv.running and conv.chat.get("kind") == "group"):
+                running = [w for w in current if w["state"] in ("running", "waiting")]
                 asked = next((e for e in reversed(conv.events) if e.get("type") in ("user", "history")
                               and e.get("role", "user") == "user"), None)
                 where["request"] = plain_line(str((asked or {}).get("text") or ""))[:120]
                 work.append({**where, "state": info["state"], "running": conv.running, "counts": info["work_counts"],
-                             "total": len(conv.work), "last_activity": conv.last_activity,
+                             "total": len(current), "last_activity": conv.last_activity,
                              "now": [{"who": w["who"], "task": w["task"][:120], "state": w["state"]} for w in running][:8],
                              "rules_applied": sum(conv.rules_applied.values())})
         waiting.sort(key=lambda w: float(w.get("created") or 0))
@@ -4895,7 +4900,7 @@ body.work-on .conv-head{max-width:1180px}
     else if(t==='approval_resolved')delete pendA[ev.id];
     else if(t==='rules_applied'){rulesApplied=ev.counts||{};if(Object.keys(rulesApplied).some(id=>!ruleText(id)))loadRules().then(workChanged);}
     else if(t==='rule_added'){if(ruleCache&&ev.rule)ruleCache.items.push(ev.rule);}
-    else if(t==='user')lastRequest=ev.text||'';
+    else if(t==='user'){lastRequest=ev.text||'';workItems=[];}
     else if(t==='history'){if(ev.role==='user')lastRequest=ev.text||'';else lastAnswer=ev.text||'';}
     else if(t==='done'){if(ev.answer||assistantText)lastAnswer=ev.answer||assistantText;}
     else if(!['delta','tool_start','tool_end','error'].includes(t))return;
@@ -4922,7 +4927,7 @@ body.work-on .conv-head{max-width:1180px}
       main.append(ans,mates,items);
       const wait=h('div','dq'),rules=h('div','wv-box');
       wait.append(h('div','sect'),h('div'));wait.firstChild.append(h('h2',null,'等你判斷'),h('span','m','只有規則沒寫到的才來這裡'));wait.lastChild.id='wv-wait';
-      rules.id='wv-rules-box';rules.append(h('div','sect'),h('div'));rules.firstChild.append(h('h2',null,'這次照規則辦的'),h('span','m','過去的判斷，組員直接照辦'));
+      rules.id='wv-rules-box';rules.append(h('div','sect'),h('div'));rules.firstChild.append(h('h2',null,'照規則辦的'),h('span','m','過去的判斷，組員直接照辦'));
       side.append(wait,rules);grid.append(main,side);box.append(head,grid);
     }
     const c={done:0,running:0,waiting:0,failed:0};workItems.forEach(w=>{c[w.state in c?w.state:'failed']++;});
