@@ -56,11 +56,11 @@ class Watchdog:
         for sid, source in self.sa.sources.items():
             health = getattr(source, "health", {}) or {}
             if health.get("state") == "error":
-                found.append({"key": f"source:{sid}", "kind": "source", "text": f"來源 {sid} 連不上：{health.get('detail', '')}"})
+                found.append({"key": f"source:{sid}", "kind": "source", "text": f"來源{sid}連不上：{health.get('detail', '')}"})
         for effect in self.sa.store.effects():
             if effect["attempts"] >= 3:
                 found.append({"key": f"effect:{effect['kind']}:{effect['key'][:12]}", "kind": "work",
-                              "text": f"待辦「{effect['kind']}」已失敗 {effect['attempts']} 次：{effect['error'][:200]}"})
+                              "text": f"待辦「{effect['kind']}」已失敗{effect['attempts']}次：{effect['error'][:200]}"})
         for ticket in self.sa.store.tickets_open():
             running = running_assignment(ticket)
             if not running:
@@ -76,13 +76,13 @@ class Watchdog:
             calls = self._recent_calls(worker)
             if len(calls) >= settings["loop_calls"] and len(set(calls[-settings["loop_calls"]:])) == 1:
                 found.append({"key": f"loop:{ticket['id']}", "kind": "loop", "ticketId": ticket["id"],
-                              "text": f"工單「{title}」的工作代理連續 {settings['loop_calls']} 次做同一個動作，可能卡在迴圈。"})
+                              "text": f"工單「{title}」的工作代理連續{settings['loop_calls']}次做同一個動作，可能卡在迴圈。"})
             busy = worker.busy
             idle_since = max(ticket["updatedAt"], running.get("idleAt") or "")
             if busy and _age_minutes(idle_since) >= settings["stall_minutes"]:
                 verdict = self._judge(ticket) if settings["judge"] else None
                 found.append({"key": f"stall:{ticket['id']}", "kind": "stall", "ticketId": ticket["id"], "verdict": verdict,
-                              "text": f"工單「{title}」已經 {int(_age_minutes(idle_since))} 分鐘沒有進展。"
+                              "text": f"工單「{title}」已經{int(_age_minutes(idle_since))}分鐘沒有進展。"
                                       + (f"判斷：{verdict}" if verdict else "")})
         self.findings = found
         self._notify(found)

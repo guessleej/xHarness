@@ -120,7 +120,7 @@ def switch_model(host: CommandHost, name: str) -> CommandResult:
         if name == "auto":
             return CommandResult("已切換到自動路由：每個請求依規則挑模型。",
                                  data={"provider": "auto", "model": "自動路由"})
-        return CommandResult(f"已指定 {name}（{router.model}）。個資與本機檔案的規則仍然有效；用 /model auto 回到自動路由。",
+        return CommandResult(f"已指定{name}（{router.model}）。個資與本機檔案的規則仍然有效；用「/model auto」回到自動路由。",
                              data={"provider": name, "model": router.model})
     entry = host.config.providers[name]
     adapter = make_adapter(entry)
@@ -130,7 +130,7 @@ def switch_model(host: CommandHost, name: str) -> CommandResult:
     if session:
         session.append({"type": "model-switch", "provider": name, "model": adapter.model,
                         "endpoint": endpoint_host(adapter.base_url), "hosting": hosting_of(adapter.base_url)})
-    return CommandResult(f"已切換到 {name}（{adapter.model}），接下來的回覆由它處理。",
+    return CommandResult(f"已切換到{name}（{adapter.model}），接下來的回覆由它處理。",
                          data={"provider": name, "model": adapter.model})
 
 
@@ -157,7 +157,7 @@ def _compact(host: CommandHost, _args: str) -> CommandResult:
     result = host.agent.compact(reason="command")
     if not result:
         return CommandResult("對話還很短，不需要壓縮。")
-    return CommandResult(f"已把較早的 {result['replaced']} 則訊息整理成摘要，保留最近 {result['kept']} 則。",
+    return CommandResult(f"已把較早的{result['replaced']}則訊息整理成摘要，保留最近{result['kept']}則。",
                          data={"summary": result["summary"]})
 
 
@@ -172,12 +172,12 @@ def _model(host: CommandHost, args: str) -> CommandResult:
             current = "自動路由" if not state["pinned"] else state["pinned"]
             lines = [f"{'＊' if r['name'] == ('auto' if not state['pinned'] else state['pinned']) else '　'}{r['name']}　{r['model']}"
                      + ("" if r["name"] == "auto" else f"（{'地端' if r['hosting'] == 'self-hosted' else '外部'}）") for r in rows]
-            return CommandResult(f"目前：{current}\n" + "\n".join(lines) + "\n用 /model 名稱 指定，/model auto 自動路由。")
+            return CommandResult(f"目前：{current}\n" + "\n".join(lines) + "\n用「/model 名稱」指定，「/model auto」自動路由。")
         if not rows:
             return CommandResult(f"目前模型：{current}。設定檔裡沒有其他可切換的模型。")
         lines = [f"{'＊' if r['model'] == current else '　'}{r['name']}　{r['model']}（{'地端' if r['hosting'] == 'self-hosted' else '外部'}）"
                  for r in rows]
-        return CommandResult("目前模型：" + current + "\n" + "\n".join(lines) + "\n用 /model 名稱 切換。")
+        return CommandResult("目前模型：" + current + "\n" + "\n".join(lines) + "\n用「/model 名稱」切換。")
     if host.running:
         return CommandResult("任務還在進行，等它結束再換模型。", ok=False)
     return switch_model(host, name)
@@ -186,7 +186,7 @@ def _model(host: CommandHost, args: str) -> CommandResult:
 def _route(host: CommandHost, _args: str) -> CommandResult:
     router = host.ctx.optional("router")
     if router is None:
-        return CommandResult("這台沒有開自動路由。在設定檔加 [routing] enabled = true 與 [routing.models.名稱]。", ok=False)
+        return CommandResult("這台沒有開自動路由。在設定檔加上「[routing] enabled = true」與「[routing.models.名稱]」。", ok=False)
     state = router.status()
     last = state["last"]
     lines = [("指定模型：" + state["pinned"]) if state["pinned"] else "自動路由中",
@@ -194,10 +194,10 @@ def _route(host: CommandHost, _args: str) -> CommandResult:
     if last:
         lines.append("上一次：" + str(last.get("reason") or ""))
         for item in last.get("excluded") or []:
-            lines.append(f"　排除 {item['provider']}：{ROUTE_WHY.get(item['why'], item['why'])}")
+            lines.append(f"　排除{item['provider']}：{ROUTE_WHY.get(item['why'], item['why'])}")
     for name, left in state["down"].items():
-        lines.append(f"　{name} 連不上，{left} 秒後再試")
-    lines.append("模型：" + "、".join(f"{m['name']}（{ {'local': '本機', 'private': '私有雲', 'public': '外部'}[m['where']] }，強度 {m['strength']}，成本 {m['cost']:g}）"
+        lines.append(f"　{name}連不上，{left}秒後再試")
+    lines.append("模型：" + "、".join(f"{m['name']}（{ {'local': '本機', 'private': '私有雲', 'public': '外部'}[m['where']] }，強度{m['strength']}，成本{m['cost']:g}）"
                                       + ("" if m["allowed"] else "［這個帳號沒開］") for m in state["models"]))
     return CommandResult("\n".join(lines), data=state)
 
@@ -211,7 +211,7 @@ def _skills(host: CommandHost, _args: str) -> CommandResult:
     cwd = getattr(host.agent.options, "cwd", None) or os.getcwd()
     skills = store.discover(cwd) if store else []
     if not skills:
-        return CommandResult("目前沒有技能。把含 SKILL.md 的資料夾放進工作目錄的 .xharness/skills/ 就會出現。")
+        return CommandResult("目前沒有技能。把含SKILL.md的資料夾放進工作目錄的.xharness/skills/就會出現。")
     return CommandResult("可以用的技能（模型會在任務符合時自己載入）：\n"
                          + "\n".join(f"{s.name}（{s.source}）　{s.description}" for s in skills),
                          data={"skills": [{"name": s.name, "description": s.description, "source": s.source} for s in skills]})
@@ -226,7 +226,7 @@ def _agents(host: CommandHost, args: str) -> CommandResult:
     live = host.ctx.optional("agents")
     if args.strip() == "stop":
         count = live.stop_all() if live is not None else 0
-        return CommandResult(f"已要求 {count} 個代理停止。" if count else "沒有進行中的代理。")
+        return CommandResult(f"已要求{count}個代理停止。" if count else "沒有進行中的代理。")
     cwd = getattr(host.agent.options, "cwd", None) or os.getcwd()
     roles = store.discover(cwd) if store else []
     working = live.public() if live is not None else []
@@ -234,19 +234,19 @@ def _agents(host: CommandHost, args: str) -> CommandResult:
     if working:
         lines.append("這段對話的代理：")
         lines += [f"{a['name']}（{KIND_WORDS.get(a['kind'], a['kind'])}{'・' + a['role'] if a['role'] else ''}）"
-                  f"　{AGENT_WORDS.get(a['status'], a['status'])}・{a['tokens']:,} token・{a['calls']} 次呼叫"
+                  f"　{AGENT_WORDS.get(a['status'], a['status'])}・{a['tokens']:,} token・{a['calls']}次呼叫"
                   + (f"・{a['activity']}" if a["status"] == "running" and a["activity"] else "") for a in working]
         lines.append("")
     if roles:
-        lines.append("可以指派的代理角色（請模型「交給 名稱」或「讓 A、B 辯論」）：")
+        lines.append("可以指派的代理角色（請模型「交給 名稱」或「讓A、B辯論」）：")
         lines += [f"{r.name}（{r.source}）　{r.description}"
                   + (f"　工具：{'、'.join(r.tools)}" if r.tools else "") + (f"　模型：{r.model}" if r.model else "")
                   for r in roles]
     else:
-        lines.append("目前沒有代理角色。在工作目錄的 .xharness/agents/ 放一個 名稱.md（開頭寫 name、description、"
-                     "tools、model），就會出現；Claude Code 的 .claude/agents/ 也讀得到。")
+        lines.append("目前沒有代理角色。在工作目錄的.xharness/agents/放一個「名稱.md」（開頭寫name、description、"
+                     "tools、model），就會出現；Claude Code的.claude/agents/也讀得到。")
     if working and any(a["status"] == "running" for a in working):
-        lines.append("\n用 /agents stop 停止這段對話所有進行中的代理。")
+        lines.append("\n用「/agents stop」停止這段對話所有進行中的代理。")
     return CommandResult("\n".join(lines), data={"roles": [r.public() for r in roles], "agents": working})
 
 
@@ -254,7 +254,7 @@ def _title(host: CommandHost, args: str) -> CommandResult:
     text = clean_title(args)
     if not text:
         current = host.get_title() if host.get_title else ""
-        return CommandResult(f"目前標題：{current or '（尚未命名）'}。用 /title 新標題 修改。")
+        return CommandResult(f"目前標題：{current or '（尚未命名）'}。用「/title 新標題」修改。")
     if host.set_title:
         host.set_title(text)
     return CommandResult(f"標題改為「{text}」。", data={"title": text})
@@ -264,7 +264,7 @@ def _tools(host: CommandHost, _args: str) -> CommandResult:
     registry = host.ctx.get("tools")
     lines = [f"{t.name}{'（會改東西，走審批）' if t.mutating else ''}" for t in registry.list()
              if t.name not in getattr(host.agent.options, "exclude_tools", set())]
-    return CommandResult(f"{len(lines)} 個工具：\n" + "\n".join(lines))
+    return CommandResult(f"{len(lines)}個工具：\n" + "\n".join(lines))
 
 
 def _memory(host: CommandHost, _args: str) -> CommandResult:
@@ -278,20 +278,20 @@ def _usage(host: CommandHost, _args: str) -> CommandResult:
     if not telemetry:
         return CommandResult("沒有掛上用量統計。")
     r = telemetry.report()
-    return CommandResult(f"這段對話：{r['total_tokens']:,} tokens（輸入 {r['prompt_tokens']:,}、輸出 {r['completion_tokens']:,}），"
-                         f"{r['calls']} 次模型呼叫、{r['tool_calls']} 個步驟。")
+    return CommandResult(f"這段對話：{r['total_tokens']:,} tokens（輸入{r['prompt_tokens']:,}、輸出{r['completion_tokens']:,}），"
+                         f"{r['calls']}次模型呼叫、{r['tool_calls']}個步驟。")
 
 
 def _feedback(host: CommandHost, args: str) -> CommandResult:
     words = args.strip().split(maxsplit=1)
     rating = FEEDBACK_RATINGS.get(words[0].lower()) if words else None
     if not rating:
-        return CommandResult("用法：/feedback up 或 /feedback down，後面可以加一句備註。", ok=False)
+        return CommandResult("用法：「/feedback up」或「/feedback down」，後面可以加一句備註。", ok=False)
     note = words[1][:MAX_FEEDBACK_NOTE] if len(words) > 1 else ""
     turn = host.rate(rating, note) if host.rate else None
     if turn is None:
         return CommandResult("還沒有回覆可以評價。", ok=False)
-    return CommandResult(f"已記下對第 {turn} 則回覆的評價，謝謝。")
+    return CommandResult(f"已記下對第{turn}則回覆的評價，謝謝。")
 
 
 def _plan(host: CommandHost, args: str) -> CommandResult:
@@ -303,7 +303,7 @@ def _plan(host: CommandHost, args: str) -> CommandResult:
     elif not word:
         on = not getattr(host.agent, "plan_mode", False)
     else:
-        return CommandResult("用法：/plan、/plan on 或 /plan off", ok=False)
+        return CommandResult("用法：/plan、/plan on或/plan off", ok=False)
     host.agent.plan_mode = on
     session = host.ctx.optional("session")
     if session:
@@ -320,8 +320,8 @@ def _goal(host: CommandHost, args: str) -> CommandResult:
     state = host.ctx.optional("goal")
     if not text:
         if state is None or not state.objective:
-            return CommandResult("用法：/goal 目標（預設最多 5 輪），或 /goal --rounds 8 目標")
-        return CommandResult(f"目標：{state.objective}（第 {state.round}/{state.max_rounds} 輪，狀態 {state.status or '未開始'}）"
+            return CommandResult("用法：「/goal 目標」（預設最多5輪），或「/goal --rounds 8 目標」")
+        return CommandResult(f"目標：{state.objective}（第{state.round}/{state.max_rounds}輪，狀態{state.status or '未開始'}）"
                              + (f"\n{state.summary}" if state.summary else ""))
     if host.running:
         return CommandResult("任務還在進行，等它結束再設目標。", ok=False)
@@ -331,7 +331,7 @@ def _goal(host: CommandHost, args: str) -> CommandResult:
     match = re.match(r"^--rounds\s+(\d+)\s+(.+)$", text, flags=re.DOTALL)
     if match:
         rounds, text = max(1, min(int(match.group(1)), MAX_ROUNDS)), match.group(2).strip()
-    return CommandResult(f"開始目標模式（最多 {rounds} 輪）：{text}", action="goal",
+    return CommandResult(f"開始目標模式（最多{rounds}輪）：{text}", action="goal",
                          data={"objective": text, "rounds": rounds})
 
 
@@ -339,9 +339,9 @@ def _jobs(host: CommandHost, _args: str) -> CommandResult:
     manager = host.ctx.optional("jobs")
     jobs = list(manager.jobs.values()) if manager else []
     if not jobs:
-        return CommandResult("沒有背景工作。模型用 job_start 啟動的長指令會列在這裡。")
+        return CommandResult("沒有背景工作。模型用job_start啟動的長指令會列在這裡。")
     words = {"running": "執行中", "done": "完成", "failed": "失敗", "stopped": "已停止", "timeout": "逾時被停止"}
-    return CommandResult("\n".join(f"{j.id}　{words.get(j.state, j.state)}　{j.runtime()} 秒　{j.command[:80]}" for j in jobs),
+    return CommandResult("\n".join(f"{j.id}　{words.get(j.state, j.state)}　{j.runtime()}秒　{j.command[:80]}" for j in jobs),
                          data={"jobs": [j.public() for j in jobs]})
 
 
@@ -360,20 +360,20 @@ def _remind(host: CommandHost, args: str) -> CommandResult:
         if not args.strip():
             pending = scheduler.pending()
             if not pending:
-                return CommandResult("沒有待送的提醒。用法：/remind 30 檢查訓練進度")
+                return CommandResult("沒有待送的提醒。用法：「/remind 30 檢查訓練進度」")
             return CommandResult("\n".join(f"{r.id}　{r.public()['due_local']}　{r.message}" for r in pending))
-        return CommandResult("用法：/remind 分鐘 要做的事，例如 /remind 30 檢查訓練進度", ok=False)
+        return CommandResult("用法：「/remind 分鐘 要做的事」，例如「/remind 30 檢查訓練進度」", ok=False)
     try:
         reminder = scheduler.add(message.strip()[:1000], _time.time() + value * 60)
     except ValueError as error:
         return CommandResult(str(error), ok=False)
-    return CommandResult(f"好，{reminder.public()['due_local']} 會把「{reminder.message}」交給模型（{reminder.id}）。")
+    return CommandResult(f"好，{reminder.public()['due_local']}會把「{reminder.message}」交給模型（{reminder.id}）。")
 
 
 def _hooks(host: CommandHost, _args: str) -> CommandResult:
     runner = host.ctx.optional("hooks")
     if not runner:
-        return CommandResult("沒有設定 hooks。在設定檔的 [hooks] 加上 Claude Code 的 settings 檔或 [[hooks.PreToolUse]]。")
+        return CommandResult("沒有設定hooks。在設定檔的[hooks]加上Claude Code的settings檔或[[hooks.PreToolUse]]。")
     lines = [f"{h.event}　{h.matcher or '*'}　（{'設定檔' if h.source == 'config' else os.path.basename(h.source)}）" for h in runner.hooks]
     if runner.notify_argv:
         lines.append("notify　每個任務結束後通知")
@@ -399,15 +399,15 @@ COMMANDS: dict[str, Command] = {c.name: c for c in (
     Command("model", "[名稱]", "看目前的模型，或切換到設定檔裡的另一個", _model),
     Command("route", "", "看自動路由：上一次選了哪個模型、為什麼、誰被排除", _route),
     Command("skills", "", "列出可以用的技能", _skills),
-    Command("agents", "[stop]", "列出代理角色與這段對話的代理；stop 停止全部", _agents),
+    Command("agents", "[stop]", "列出代理角色與這段對話的代理；stop停止全部", _agents),
     Command("plan", "[on|off]", "計畫模式：先看、提計畫，你核准後才動手", _plan),
     Command("goal", "[--rounds N] 目標", "目標模式：一輪接一輪做到完成或卡住為止", _goal),
     Command("jobs", "", "列出背景工作", _jobs),
     Command("remind", "分鐘 內容", "幾分鐘後把一件事交給模型（網頁介面）", _remind, surfaces=("web",)),
-    Command("hooks", "", "列出設定的 hooks", _hooks),
+    Command("hooks", "", "列出設定的hooks", _hooks),
     Command("title", "[標題]", "看或修改這段對話的標題", _title),
     Command("feedback", "up|down [備註]", "評價上一則回覆", _feedback),
-    Command("export", "", "把這段對話匯出成 Markdown", _export),
+    Command("export", "", "把這段對話匯出成Markdown", _export),
     Command("stop", "", "停止進行中的任務", _stop, surfaces=("web",)),
     Command("tools", "", "列出模型可以用的工具", _tools),
     Command("memory", "", "列出記住的事", _memory),
@@ -437,7 +437,7 @@ def dispatch(host: CommandHost, line: str, surface: str = "web") -> CommandResul
     command = COMMANDS.get(name.lower())
     if command is None or surface not in command.surfaces:
         if COMMAND_LIKE.match(text):
-            return CommandResult(f"沒有 {text} 這個指令。輸入 /help 看全部。", ok=False)
+            return CommandResult(f"沒有{text}這個指令。輸入/help看全部。", ok=False)
         return None
     host.surface = surface
     try:
@@ -445,4 +445,4 @@ def dispatch(host: CommandHost, line: str, surface: str = "web") -> CommandResul
     except Exception as error:  # noqa: BLE001 - a command failure is reported, never fatal
         from .redact import scrub
 
-        return CommandResult(f"/{command.name} 失敗：{scrub(error)}", ok=False)
+        return CommandResult(f"/{command.name}失敗：{scrub(error)}", ok=False)

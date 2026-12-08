@@ -450,7 +450,7 @@ def _run_route(args: argparse.Namespace, config: Any) -> int:
     if len(decision["ranking"]) > 1:
         print("備援順序：" + " → ".join(decision["ranking"][1:]))
     for item in decision["excluded"]:
-        print(f"排除 {item['provider']}：{item['why']}")
+        print(f"排除{item['provider']}：{item['why']}")
     return 0 if decision["choice"] else 3
 
 
@@ -550,9 +550,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     agent = Agent(harness.ctx, options)
     # Discussions run inside one tool call; show each utterance as it happens.
-    harness.ctx.on("discussion/start", lambda info: print(f"\n[討論 {info['room']}] {info['topic']}（{'、'.join(info['participants'])}）"))
-    harness.ctx.on("discussion/turn", lambda info: print(f"\n[第 {info['round']} 輪・{info['speaker']}] {info['text']}"))
-    harness.ctx.on("discussion/end", lambda info: print(f"\n[討論結束] {info['turns']} 次發言、{info['tokens']:,} tokens"))
+    harness.ctx.on("discussion/start", lambda info: print(f"\n[討論{info['room']}] {info['topic']}（{'、'.join(info['participants'])}）"))
+    harness.ctx.on("discussion/turn", lambda info: print(f"\n[第{info['round']}輪・{info['speaker']}] {info['text']}"))
+    harness.ctx.on("discussion/end", lambda info: print(f"\n[討論結束] {info['turns']}次發言、{info['tokens']:,} tokens"))
 
     try:
         if not interactive:
@@ -572,7 +572,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"xHarness {__version__} — session {session.id}")
         print(f"model: {config.provider['model']} @ {config.provider['base_url']}")
         print(f"sandbox: {sandbox.name if sandbox else 'off'}")
-        print("指令：/help 列出全部，/exit 離開")
+        print("指令：/help列出全部，/exit離開")
         state = {"requests": 0, "title": ""}
 
         def rate(rating: str, note: str) -> int | None:
@@ -611,9 +611,9 @@ def main(argv: list[str] | None = None) -> int:
                     state["requests"] += 1
                     try:
                         run_goal(agent, result.data["objective"], result.data["rounds"],
-                                 on_event=lambda e: print(f"\n[目標] 第 {e['round']}/{e['max_rounds']} 輪") if e.get("state") == "round" else None)
+                                 on_event=lambda e: print(f"\n[目標]第{e['round']}/{e['max_rounds']}輪") if e.get("state") == "round" else None)
                         goal = harness.ctx.get("goal")
-                        print(f"\n[目標] 結束：{goal.status}" + (f"——{goal.summary}" if goal.summary else ""))
+                        print(f"\n[目標]結束：{goal.status}" + (f"——{goal.summary}" if goal.summary else ""))
                     except Exception as error:  # noqa: BLE001 - keep the REPL alive
                         print(f"\nerror: {error}", file=sys.stderr)
                     continue
@@ -623,7 +623,7 @@ def main(argv: list[str] | None = None) -> int:
                         path = os.path.abspath(f"xharness-{session.id}.md")
                         with open(path, "w", encoding="utf-8") as handle:
                             handle.write(text)
-                        print(f"已匯出到 {path}")
+                        print(f"已匯出到{path}")
                         continue
                 print(result.text)
                 continue

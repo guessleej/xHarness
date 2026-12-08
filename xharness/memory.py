@@ -279,7 +279,7 @@ class MemoryStore:
             lines.append(f"[{topic}]")
             for memory in memories:
                 age, _source = self.freshness(memory, now)
-                flag = f", 待確認 {age} 天未確認" if self.is_stale(memory, now) else ""
+                flag = f", 待確認{age}天未確認" if self.is_stale(memory, now) else ""
                 lines.append(f"- {memory.name} ({memory.kind}{flag}): {memory.description}")
         return lines
 

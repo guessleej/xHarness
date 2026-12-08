@@ -60,7 +60,7 @@ def test_merge_labels_differing_older_text_with_provenance(tmp_path):
     apply_plan(store, plan)
     merged = store.read("port-new")
     assert merged is not None
-    assert "port 3080" in merged.body and "併入自 port-old" in merged.body and "較舊" in merged.body
+    assert "port 3080" in merged.body and "併入自port-old" in merged.body and "較舊" in merged.body
     assert merged.body.index("port 3080") < merged.body.index("port 8080")  # newer fact stays first
     actions = [record["action"] for record in store.audit()]
     assert actions[-2:] == ["consolidate", "consolidate"]

@@ -209,7 +209,7 @@ class A2AService:
 def agent_card(url: str, version: str) -> dict[str, Any]:
     return {
         "protocolVersion": PROTOCOL_VERSION, "name": "xHarness", "version": version,
-        "description": "云碩 xHarness：在這台電腦上查網頁、算數字、畫圖表、讀寫檔案的代理。需要核准時任務會停在 input-required。",
+        "description": "云碩xHarness：在這台電腦上查網頁、算數字、畫圖表、讀寫檔案的代理。需要核准時任務會停在input-required。",
         "url": url, "preferredTransport": "JSONRPC",
         "capabilities": {"streaming": False, "pushNotifications": False, "stateTransitionHistory": False},
         "defaultInputModes": ["text/plain"], "defaultOutputModes": ["text/plain"],

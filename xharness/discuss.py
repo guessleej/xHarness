@@ -296,7 +296,7 @@ def tag_one_sided(summary: str, transcript: list[dict[str, Any]]) -> str:
         speakers = {e["speaker"] for e in transcript if any(m in e["text"] for m in marks)}
         if len(speakers) == 1:
             who = next(iter(speakers))
-            lines[index] = line.rstrip() + f"（主持人註記：此點只出現在 {who} 的發言，沒有其他人提到或同意）"
+            lines[index] = line.rstrip() + f"（主持人註記：此點只出現在{who}的發言，沒有其他人提到或同意）"
     return "\n".join(lines)
 
 
@@ -362,14 +362,14 @@ def _seat_prompt(seat: Seat, seats: list[Seat], topic: str, mode: str, context: 
 def _line(entry: dict[str, Any]) -> str:
     flags = []
     if entry.get("unverified"):
-        flags.append(f"{'、'.join(entry['unverified'])} 在查到的資料裡找不到原文")
+        flags.append(f"{'、'.join(entry['unverified'])}在查到的資料裡找不到原文")
     if entry.get("uncited"):
         flags.append(f"引用的「{'」「'.join(entry['uncited'])}」不在任何查到的資料裡")
     flag = f"（主持人註記：{'；'.join(flags)}）" if flags else ""
     where = ""
     if entry.get("team"):
         where = f"・{entry['team']}{'組內' if entry.get('scope') == 'caucus' else '代表'}"
-    return f"[第 {entry['round']} 輪{where}] {entry['speaker']}：{entry['text']}{flag}"
+    return f"[第{entry['round']}輪{where}] {entry['speaker']}：{entry['text']}{flag}"
 
 
 def _visible(entry: dict[str, Any], seat: Seat) -> bool:
@@ -481,7 +481,7 @@ class Room:
         seat.seen = len(self.transcript)
         seat.tools_used = []
         if self.live is not None:
-            self.live.activity(seat.live_id, f"第 {round_no} 輪發言")
+            self.live.activity(seat.live_id, f"第{round_no}輪發言")
         before = seat.agent.total_usage.prompt_tokens + seat.agent.total_usage.completion_tokens
         text = self._ask(seat, prompt)
         if text is None:
@@ -494,8 +494,8 @@ class Room:
             rechecked = True
             named = "、".join(missing + [f"「{r}」" for r in refs])
             self._log({"type": "discussion-note", "room": self.id,
-                       "text": f"{seat.name} 提到 {named} 但沒有查證，請它先查再發言"})
-            again = self._ask(seat, f"主持人提醒：你提到的 {named} 在任何查到的資料裡都找不到原文。"
+                       "text": f"{seat.name}提到{named}但沒有查證，請它先查再發言"})
+            again = self._ask(seat, f"主持人提醒：你提到的{named}在任何查到的資料裡都找不到原文。"
                                     "請先用工具查證，再把這次發言整段重講：新的發言會取代上一段，不要道歉、不要提到上一段，"
                                     "查不到的數字不要寫出來。")
             if again is None:
@@ -506,7 +506,7 @@ class Room:
                 and not _argues(text)):
             # "No data, so nothing to say" is a stall, not a position: ask once for the argument itself.
             self._log({"type": "discussion-note", "room": self.id,
-                       "text": f"{seat.name} 只說查不到資料而沒有表達立場，請它依推論論述"})
+                       "text": f"{seat.name}只說查不到資料而沒有表達立場，請它依推論論述"})
             again = self._ask(seat, "主持人提醒：查不到資料不是不論述的理由。你的立場是「" + (seat.stance or seat.team or "指定方") +
                                     "」，請直接從原則、推論、利弊與具體情境提出你的論點，並回應對方最強的一點。"
                                     "資料查不到就用一句話帶過，推論性的內容標明「依推論」，不要把推論說成已查證的事實。"
@@ -615,7 +615,7 @@ class Room:
         self.ctx.emit("discussion/invite", {"room": self.id, "invite": self.hall.invite(), "open": self.remote_names(),
                                             "until": self.hall.join_until})
         self._log({"type": "discussion-note", "room": self.id,
-                   "text": f"討論廳開放加入，等待 {'、'.join(self.remote_names())}（邀請碼只顯示在畫面上，不寫入紀錄）"})
+                   "text": f"討論廳開放加入，等待{'、'.join(self.remote_names())}（邀請碼只顯示在畫面上，不寫入紀錄）"})
         seen = 0
         while time.time() < self.hall.join_until and self.hall.open_seats() and not self.stopped():
             with self.hall.cond:
@@ -628,7 +628,7 @@ class Room:
         missing = self.hall.open_seats()
         self.hall.start()
         if missing:
-            self._log({"type": "discussion-note", "room": self.id, "text": f"{'、'.join(missing)} 沒有在時限內加入"})
+            self._log({"type": "discussion-note", "room": self.id, "text": f"{'、'.join(missing)}沒有在時限內加入"})
         self.teams = [t for t in self.teams if not t.get("remote")] + [
             {"name": s.name, "stance": s.stance, "remote": True, "members": s.members, "node": s.node}
             for s in self.hall.joined()]
@@ -660,12 +660,12 @@ class Room:
                 return None
             if time.time() > deadline:
                 self.hall.leave(seat, "沒有在時限內發言")
-                self._log({"type": "discussion-note", "room": self.id, "text": f"{team} 沒有在時限內發言，之後不再等它"})
+                self._log({"type": "discussion-note", "room": self.id, "text": f"{team}沒有在時限內發言，之後不再等它"})
                 return None
             with self.hall.cond:
                 self.hall.cond.wait(1.0)
         if seat is not None and seat.left:
-            self._log({"type": "discussion-note", "room": self.id, "text": f"{team} 離開了討論（{seat.left}）"})
+            self._log({"type": "discussion-note", "room": self.id, "text": f"{team}離開了討論（{seat.left}）"})
         return None
 
     # -- the moderator ---------------------------------------------------------
@@ -856,7 +856,7 @@ class Room:
             text = tag_one_sided(clean_utterance(text), self.transcript)
             missing = unsourced(text, self.sources)
             if missing:
-                text += f"\n\n（主持人註記：結論中的 {'、'.join(missing)} 在查到的資料裡找不到原文，使用前請查證。）"
+                text += f"\n\n（主持人註記：結論中的{'、'.join(missing)}在查到的資料裡找不到原文，使用前請查證。）"
             return text
         last: dict[str, str] = {}
         for entry in self.transcript:
@@ -1003,7 +1003,7 @@ class GuestRoom(Room):
 
 
 END_REASONS = {"unchanged": "作者稿沒有再變動", "rounds": "輪數用完", "converged": "整輪都沒有新意見", "approved": "審查者全數通過",
-               "moderator": "主持人判斷已有結論", "budget": "token 額度用完", "stopped": "被停止",
+               "moderator": "主持人判斷已有結論", "budget": "token額度用完", "stopped": "被停止",
                "no-hall": "這裡不能開討論廳（只有網頁介面可以）", "not-enough": "加入的組別不足兩組",
                "host": "討論廳結束", "host-lost": "連不上討論廳"}
 

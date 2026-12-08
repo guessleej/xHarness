@@ -68,8 +68,8 @@ def lead_brief(chat: dict[str, Any], colleagues: dict[str, dict[str, Any]]) -> s
             f"{roster}\n\n"
             "做法：\n"
             "1. 先想清楚這件事要拆成哪幾塊、各交給哪位組員最合適；一句話就能答的小事自己回答。\n"
-            "2. 用 subagent 工具交辦，agent 填組員的名字，task 寫清楚要交出什麼；"
-            "彼此不相依的工作用 subagent_batch 一次派出去，讓組員同時做。\n"
+            "2. 用subagent工具交辦，agent填組員的名字，task寫清楚要交出什麼；"
+            "彼此不相依的工作用subagent_batch一次派出去，讓組員同時做。\n"
             "3. 只能派給上面這幾位組員。\n"
             "4. 收到成果後自己檢查，有缺漏或錯誤就再派一次。\n"
             "5. 最後由你整合成一份答覆，說明每位組員做了哪一塊。")

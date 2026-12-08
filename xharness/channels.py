@@ -73,8 +73,8 @@ def _aesgcm() -> Any:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     except ImportError as error:
         raise ChannelError(
-            "這台伺服器缺少加密套件，無法安全保存金鑰。請在執行 xharness 的環境安裝："
-            "pip install 'xharness[secure]'（或 pip install cryptography），再重新啟動。"
+            "這台伺服器缺少加密套件，無法安全保存金鑰。請在執行xharness的環境安裝："
+            "pip install 'xharness[secure]'（或pip install cryptography），再重新啟動。"
         ) from error
     return AESGCM
 
@@ -109,14 +109,14 @@ def _key() -> bytes:
                 raw = handle.read().strip()
             key = base64.b64decode(raw) if len(raw) != 32 else raw
             if len(key) != 32:
-                raise ChannelError(f"金鑰檔 {path} 不是 32 位元組（AES-256）的金鑰。")
+                raise ChannelError(f"金鑰檔{path}不是32位元組（AES-256）的金鑰。")
             return key
     path = key_file()
     if os.path.isfile(path):
         with open(path, "rb") as handle:
             key = base64.b64decode(handle.read().strip())
         if len(key) != 32:
-            raise ChannelError(f"金鑰檔 {path} 損毀；刪除它會讓已存的頻道全部無法解密，請先備份。")
+            raise ChannelError(f"金鑰檔{path}損毀；刪除它會讓已存的頻道全部無法解密，請先備份。")
         return key
     key = secrets.token_bytes(32)
     _write_private(path, base64.b64encode(key))
@@ -264,35 +264,35 @@ class ChannelHub:
         """Validate and, for Telegram and LINE, ask the service who the token belongs to."""
         if kind == "telegram":
             if not TELEGRAM_TOKEN.match(secret):
-                raise ChannelError("Telegram 機器人權杖格式不對：應該像 123456789:AAH…，從 @BotFather 複製整串。")
+                raise ChannelError("Telegram機器人權杖格式不對：應該像123456789:AAH…，從@BotFather複製整串。")
             for target in targets:
                 if not re.fullmatch(r"-?\d{3,20}", target):
-                    raise ChannelError(f"Telegram 對象「{target}」不是 chat id（一串數字，群組是負數）。")
+                    raise ChannelError(f"Telegram對象「{target}」不是chat id（一串數字，群組是負數）。")
             status, payload = self.post(f"https://api.telegram.org/bot{secret}/getMe", None, {})
             if status != 200 or not isinstance(payload, dict) or not payload.get("ok"):
-                raise ChannelError("Telegram 不接受這個權杖：" + _why(status, payload) + "。請到 @BotFather 確認。")
+                raise ChannelError("Telegram不接受這個權杖：" + _why(status, payload) + "。請到@BotFather確認。")
             bot = payload.get("result") or {}
             return {"account": "@" + str(bot.get("username") or "")}
         if kind == "line":
             if len(secret) < 20 or re.search(r"\s", secret):
-                raise ChannelError("LINE 頻道存取權杖格式不對：到 LINE Developers 的 Messaging API 分頁按 Issue 取得長效權杖。")
+                raise ChannelError("LINE頻道存取權杖格式不對：到LINE Developers的Messaging API分頁按Issue取得長效權杖。")
             if not targets:
-                raise ChannelError("LINE 至少要一個接收對象（你的 User ID，U 開頭 33 碼）。")
+                raise ChannelError("LINE至少要一個接收對象（你的User ID，U開頭33碼）。")
             for target in targets:
                 if not LINE_TARGET.match(target):
-                    raise ChannelError(f"LINE 對象「{target}」格式不對：User ID 是 U 開頭、後接 32 個 0-9a-f。")
+                    raise ChannelError(f"LINE對象「{target}」格式不對：User ID是U開頭、後接32個0-9a-f。")
             status, payload = self.post("https://api.line.me/v2/bot/info", None, {"Authorization": f"Bearer {secret}"})
             if status != 200 or not isinstance(payload, dict):
-                raise ChannelError("LINE 不接受這個權杖：" + _why(status, payload) + "。請到 LINE Developers 重新發行。")
+                raise ChannelError("LINE不接受這個權杖：" + _why(status, payload) + "。請到LINE Developers重新發行。")
             return {"account": str(payload.get("displayName") or payload.get("basicId") or "")}
         if kind == "teams":
             parsed = urllib.parse.urlsplit(secret)
             host = (parsed.hostname or "").lower()
             if parsed.scheme != "https" or not any(host.endswith(suffix) for suffix in TEAMS_HOSTS):
-                raise ChannelError("Teams 網址要是 Teams「工作流程」產生的 https 網址（主機名稱以 logic.azure.com、"
-                                   "powerplatform.com 或 webhook.office.com 結尾）。")
+                raise ChannelError("Teams網址要是Teams「工作流程」產生的https網址（主機名稱以logic.azure.com、"
+                                   "powerplatform.com或webhook.office.com結尾）。")
             return {"account": host}
-        raise ChannelError("頻道類型只能是 telegram、line 或 teams。")
+        raise ChannelError("頻道類型只能是telegram、line或teams。")
 
     # --- edits ---
     def save(self, form: dict[str, Any], who: str = "") -> dict[str, Any]:
@@ -313,11 +313,11 @@ class ChannelHub:
                 raise ChannelError("找不到這個頻道，可能已被刪除；請重新整理。")
             kind = str(existing["type"] if existing else form.get("type") or "")
             if kind not in TYPES:
-                raise ChannelError("頻道類型只能是 telegram、line 或 teams。")
+                raise ChannelError("頻道類型只能是telegram、line或teams。")
             if not existing and kind == "telegram" and any(c.get("type") == "telegram" for c in data["channels"]):
-                raise ChannelError("已經有一個 Telegram 機器人；一個節點只接一個機器人，請編輯現有的那個。")
+                raise ChannelError("已經有一個Telegram機器人；一個節點只接一個機器人，請編輯現有的那個。")
             if not existing and not secret:
-                raise ChannelError("請填入金鑰（Telegram 權杖、LINE 權杖或 Teams 網址）。")
+                raise ChannelError("請填入金鑰（Telegram權杖、LINE權杖或Teams網址）。")
             if not events:
                 raise ChannelError("至少勾一種要通知的事件。")
         # The service check talks to the network, so it runs outside the lock.
@@ -382,12 +382,12 @@ class ChannelHub:
         """Authorise one more Telegram chat (from the pairing list)."""
         target = str(target).strip()
         if not re.fullmatch(r"-?\d{3,20}", target):
-            raise ChannelError("chat id 應該是一串數字。")
+            raise ChannelError("chat id應該是一串數字。")
         with self.lock:
             data = self._read()
             channel = next((c for c in data["channels"] if c.get("id") == channel_id), None)
             if channel is None or channel.get("type") != "telegram":
-                raise ChannelError("找不到這個 Telegram 頻道。")
+                raise ChannelError("找不到這個Telegram頻道。")
             if target not in channel.setdefault("targets", []):
                 channel["targets"].append(target)
             channel["updated"] = _now()
@@ -430,14 +430,14 @@ class ChannelHub:
             if kind == "telegram":
                 targets = channel.get("targets") or []
                 if not targets:
-                    return False, "還沒有授權任何對象：先在 Telegram 傳訊息給機器人，再到頁面按「授權」。"
+                    return False, "還沒有授權任何對象：先在Telegram傳訊息給機器人，再到頁面按「授權」。"
                 for target in targets:
                     status, payload = self.post(f"https://api.telegram.org/bot{secret}/sendMessage",
                                                 {"chat_id": int(target), "text": f"{title}\n{body}",
                                                  "disable_web_page_preview": True}, {})
                     if status != 200:
                         return False, _why(status, payload)
-                return True, f"已送到 {len(targets)} 個對象"
+                return True, f"已送到{len(targets)}個對象"
             if kind == "line":
                 for target in channel.get("targets") or []:
                     status, payload = self.post("https://api.line.me/v2/bot/message/push",
@@ -445,7 +445,7 @@ class ChannelHub:
                                                 {"Authorization": f"Bearer {secret}"})
                     if status != 200:
                         return False, _why(status, payload)
-                return True, f"已送到 {len(channel.get('targets') or [])} 個對象"
+                return True, f"已送到{len(channel.get('targets') or [])}個對象"
             card = {
                 "type": "message",
                 "attachments": [{
@@ -464,7 +464,7 @@ class ChannelHub:
             status, payload = self.post(secret, card, {})
             if status not in (200, 202):
                 return False, _why(status, payload)
-            return True, "已送到 Teams 頻道"
+            return True, "已送到Teams頻道"
         except ChannelError as error:
             return False, str(error)
         except Exception as error:  # noqa: BLE001 - a network failure is reported, never raised into a task
@@ -474,7 +474,7 @@ class ChannelHub:
         channel = self.get(channel_id)
         if channel is None:
             raise ChannelError("找不到這個頻道。")
-        ok, detail = self.send(channel, "這是測試訊息。看到這則，代表通知設定正確。", "xHarness 測試通知")
+        ok, detail = self.send(channel, "這是測試訊息。看到這則，代表通知設定正確。", "xHarness測試通知")
         self._record(channel_id, ok, detail)
         return ok, detail
 
@@ -505,7 +505,7 @@ class ChannelHub:
                 reached = sum(bool(self.telegram_offer(int(t), conv, approval_id, f"{title}\n{detail}\n\n{text}"))
                               for t in channel.get("targets") or [])
                 if reached:
-                    self._record(channel["id"], True, f"已送核准按鈕到 {reached} 個對象")
+                    self._record(channel["id"], True, f"已送核准按鈕到{reached}個對象")
                     return
             if detail and channel.get("include_text"):
                 body = f"{detail}\n\n{text}"

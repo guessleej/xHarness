@@ -190,7 +190,7 @@ class TelegramBridge:
         conv = self._conversation(chat)
         start = len(conv.events)  # 同一段對話的舊回合事件已經送過，只轉送這回合的
         if not self.app.send(conv, text):
-            self.send(chat, "上一個任務還在跑；先 /stop 或等它結束。")
+            self.send(chat, "上一個任務還在跑；先送/stop，或等它結束。")
             return
         threading.Thread(target=self._relay, args=(chat, conv, start), name=f"xharness-telegram-{chat}", daemon=True).start()
 
@@ -210,7 +210,7 @@ class TelegramBridge:
         command = text.split()[0].split("@")[0].lower()
         conv = self.chats.get(chat)
         if command in ("/start", "/help"):
-            self.send(chat, "xHarness 節點。直接打字就是任務。\n/new 開新對話　/stop 停止　/usage 用量　/status 節點狀態")
+            self.send(chat, "xHarness節點。直接打字就是任務。\n開新對話/new　停止/stop　用量/usage　節點狀態/status")
         elif command == "/new":
             self.chats.pop(chat, None)
             self.send(chat, "已開新對話。")
@@ -223,10 +223,10 @@ class TelegramBridge:
         elif command == "/status":
             report = self.app.fleet(include_nodes=False)
             summary = report["summary"]
-            self.send(chat, f"節點 {report['node']}（v{report['version']}）：模型 {report['model']}、"
-                            f"對話 {summary['conversations']}、跑中 {summary['running']}、等審批 {summary['waiting']}")
+            self.send(chat, f"節點{report['node']}（v{report['version']}）：模型{report['model']}、"
+                            f"對話{summary['conversations']}、跑中{summary['running']}、等審批{summary['waiting']}")
         else:
-            self.send(chat, "不認得這個指令；/help 看清單。")
+            self.send(chat, "不認得這個指令；清單請送/help。")
 
     def _conversation(self, chat: int) -> Any:
         with self.lock:
