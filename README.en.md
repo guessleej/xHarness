@@ -36,6 +36,10 @@ Five entrances share one core and one approval path; the core is a roughly 150-l
 
 ![Multiple agents](docs/images/xharness_agents_en.png)
 
+## Dispatch desk and rules
+
+One person runs several groups: in each group the lead splits the work and hands the pieces to members who work at the same time. The person watches progress on the dispatch desk and answers only the judgement calls members cannot settle. Ticking "keep as a rule" turns an answer into a rule members follow from then on; the rules page shows where each rule came from and how often it was used, and every edit is audited.
+
 ## Model routing
 
 ![Model routing](docs/images/xharness_routing_en.png)

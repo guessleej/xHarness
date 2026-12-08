@@ -318,6 +318,18 @@ def build_docx(report: dict, output: str) -> str:
         table(document, ["代理角色", "執行次數", "tokens", "模型呼叫", "失敗", "被停止"],
               [[row["role"], row["runs"], f"{row['tokens']:,}", row["calls"], row["failed"], row["stopped"]]
                for row in agents.get("by_role", [])] or [["本期無資料", 0, "0", 0, 0, 0]])
+    decisions = agents.get("decisions") or {}
+    if decisions.get("asked") or decisions.get("rules"):
+        wait = decisions.get("average_wait_minutes")
+        body(document, (
+            f"群組裡的組員遇到規則沒寫到的狀況，本期共送來{decisions['asked']}次判斷，同仁回答{decisions['answered']}次"
+            + (f"，平均等{wait}分鐘才有人回答" if wait is not None else "")
+            + f"。同仁把判斷記成規則後，組員照規則直接處理共{decisions['rules_applied']}次，不必再問人。"
+        ))
+        table(document, ["項目", "數量"], [
+            ["組員送來的判斷", decisions["asked"]], ["同仁回答", decisions["answered"]],
+            ["照規則直接處理", decisions["rules_applied"]], ["規則總數", decisions["rules"]],
+            ["其中停用", decisions["rules_off"]], ["本期新增規則", decisions["rules_new"]]])
     spaces = agents.get("workspaces") or {}
     if spaces:
         held = sum(spaces.get(k, 0) for k in ("check-failed", "conflict", "denied", "kept"))

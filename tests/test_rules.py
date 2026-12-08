@@ -8,6 +8,7 @@ import pytest
 
 from xharness import rules
 from xharness.llm import AssistantTurn, Usage
+from xharness.report import format_report
 from xharness.rules import RuleError, RuleStore
 from xharness.subagent import subagent_plugin
 from xharness.tools.ask import ask_tool_plugin
@@ -147,6 +148,10 @@ def test_a_member_asks_and_the_answer_becomes_a_rule(tmp_path):
     assert conv.work[0]["state"] == "done" and conv.work_counts() == {"done": 1, "running": 0, "waiting": 0, "failed": 0}
     assert conv.rules_applied == {"R1": 1} and RuleStore().get("R1")["hits"] == 1
     assert app.desk(ALICE)["waiting"] == []
+    decisions = app.usage_report("1d")["agents"]["decisions"]
+    assert {k: decisions[k] for k in ("asked", "answered", "rules_applied", "rules", "rules_new")} == {
+        "asked": 1, "answered": 1, "rules_applied": 1, "rules": 2, "rules_new": 2}
+    assert "組員送來判斷1次、回答1次" in format_report(app.usage_report("1d"))
     app.send(conv, "沒有要派的事")
     wait_idle(conv)
     assert len(conv.work) == 1 and conv.summary()["work"] == [] and conv.work_counts()["done"] == 0
@@ -217,7 +222,8 @@ def test_rule_routes_check_who_may_change_what(tmp_path):
         app.save_rule(BOB, {"action": "update", "id": made["id"], "text": "改掉"})
     listing = app.rules(BOB)
     assert listing["items"][0]["can_edit"] is False and app.rules(ADMIN)["items"][0]["can_edit"] is True
-    assert app.save_rule(ADMIN, {"action": "update", "id": made["id"], "active": False})["active"] is False
+    changed = app.save_rule(ADMIN, {"action": "update", "id": made["id"], "active": False})
+    assert changed["active"] is False and changed["edited_by"] == ADMIN.name and changed["author"] == "alice"
     assert app.save_rule(ALICE, {"action": "delete", "id": made["id"]}) == {"id": made["id"], "deleted": True}
     with pytest.raises(KeyError):
         app.save_rule(ALICE, {"action": "delete", "id": made["id"]})

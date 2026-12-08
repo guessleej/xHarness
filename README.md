@@ -36,6 +36,10 @@ XHARNESS_BASE_URL=http://localhost:8080/v1 XHARNESS_MODEL=your-model ./.venv/bin
 
 ![多代理](docs/images/xharness_agents.png)
 
+## 調度台與規則
+
+一位同仁帶好幾個群組做事：群組裡組長拆工作、派給組員同時進行，同仁在「調度台」看每件工作的進度，只回答組員拿不定主意的判斷。回答時勾「記成規則」，之後組員照規則辦、不再問；「規則與經驗」頁列出每條規則從哪次判斷來、用了幾次，可修改、停用，改動都寫稽核。
+
 ## 自動路由
 
 ![自動路由](docs/images/xharness_routing.png)

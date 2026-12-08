@@ -23,6 +23,7 @@ from typing import Any
 
 from . import __version__
 from .identity import UserStore
+from .rules import RuleStore
 from .sandbox import resolve_sandbox
 from .session import session_owners
 from .usage import parse_since, task_records
@@ -89,14 +90,17 @@ def _count_events(directory: str, session_id: str, kinds: tuple[str, ...]) -> di
     return counts
 
 
+AGENT_EVENT_TYPES = ("agent-run", "discussion-end", "workspace", "judgement", "rules-applied")
+
+
 def _agent_events(directory: str, session_id: str, start: datetime) -> list[dict[str, Any]]:
-    """agent-run, discussion-end and workspace records logged since `start`."""
+    """agent-run, discussion-end, workspace, judgement and rules-applied records logged since `start`."""
     path = os.path.join(directory, f"{session_id}.jsonl")
     found: list[dict[str, Any]] = []
     try:
         with open(path, encoding="utf-8") as handle:
             for line in handle:
-                if '"agent-run"' not in line and '"discussion-end"' not in line and '"workspace"' not in line:
+                if not any(f'"{kind}"' in line for kind in AGENT_EVENT_TYPES):
                     continue
                 try:
                     event = json.loads(line)
@@ -108,7 +112,7 @@ def _agent_events(directory: str, session_id: str, start: datetime) -> list[dict
                     continue
                 if stamp.tzinfo is None:
                     stamp = stamp.replace(tzinfo=timezone.utc)
-                if stamp >= start and event.get("type") in ("agent-run", "discussion-end", "workspace"):
+                if stamp >= start and event.get("type") in AGENT_EVENT_TYPES:
                     found.append(event)
     except OSError:
         return found
@@ -159,6 +163,7 @@ def collect(
     roles: dict[str, dict[str, Any]] = {}
     discussions = {"count": 0, "turns": 0, "tokens": 0}
     workspaces: dict[str, int] = {}    # separate worktrees by outcome: integrated, check-failed, conflict, ...
+    judgements = {"asked": 0, "answered": 0, "waited": 0, "rules_applied": 0}
     routing: dict[str, Any] = {"decisions": 0, "by_model": {}, "by_where": {}, "kept_off_external": 0,
                                "fallbacks": 0, "refused": 0}
 
@@ -225,6 +230,15 @@ def collect(
                         status = "integrated-unchecked"     # applied, but nothing was run first
                     workspaces[status] = workspaces.get(status, 0) + 1
                     continue
+                if event.get("type") == "judgement":
+                    judgements["asked"] += 1
+                    if event.get("answered"):
+                        judgements["answered"] += 1
+                        judgements["waited"] += int(event.get("waited") or 0)
+                    continue
+                if event.get("type") == "rules-applied":
+                    judgements["rules_applied"] += len(event.get("ids") or [])
+                    continue
                 if event.get("type") == "discussion-end":
                     discussions["count"] += 1
                     discussions["turns"] += int(event.get("turns") or 0)
@@ -270,6 +284,13 @@ def collect(
 
     outbound = _outbound_posture(config, users)
     machines = _machines(config, nodes, totals)
+    rules = RuleStore().load()
+    answered = judgements.pop("answered")
+    waited = judgements.pop("waited")
+    decisions = {**judgements, "answered": answered,
+                 "average_wait_minutes": round(waited / answered / 60, 1) if answered else None,
+                 "rules": len(rules), "rules_off": sum(1 for r in rules if r.get("active") is False),
+                 "rules_new": sum(1 for r in rules if float(r.get("created") or 0) >= start.timestamp())}
 
     return {
         "generated": now.isoformat(),
@@ -298,6 +319,7 @@ def collect(
             "by_role": sorted(roles.values(), key=lambda item: item["tokens"], reverse=True)[:TOP_N],
             "discussions": discussions,
             "workspaces": workspaces,
+            "decisions": decisions,
         },
         "outbound": outbound,
         "health": {
@@ -474,6 +496,16 @@ def _agent_lines(agents: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _decision_lines(decisions: dict[str, Any]) -> list[str]:
+    if not decisions.get("asked") and not decisions.get("rules"):
+        return []
+    wait = decisions.get("average_wait_minutes")
+    return [f"      其中判斷與規則：組員送來判斷{decisions['asked']}次、回答{decisions['answered']}次"
+            + (f"（平均等{wait}分鐘）" if wait is not None else "")
+            + f"；照規則辦{decisions['rules_applied']}次；規則共{decisions['rules']}條"
+            + f"（停用{decisions['rules_off']}條、本期新增{decisions['rules_new']}條）"]
+
+
 WHERE_WORDS = {"local": "本機", "private": "私有雲", "public": "外部"}
 
 
@@ -503,6 +535,7 @@ def format_report(report: dict[str, Any]) -> str:
         f"      {spend['cost']['assumption']}"
         + (f"，估算 {spend['cost']['estimate']:,}" if spend["cost"]["estimate"] else ""),
         *_agent_lines(report.get("agents") or {}),
+        *_decision_lines((report.get("agents") or {}).get("decisions") or {}),
         *_routing_lines(report.get("routing") or {}),
         "",
         f"三、自建 vs 外購：地端自建 {hosting['self_hosted']['tokens']:,} tokens／"

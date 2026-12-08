@@ -148,6 +148,7 @@ class RuleStore:
             if "active" in changes:
                 rule["active"] = bool(changes["active"])
             rule["updated"] = time.time()
+            rule["edited_by"] = editor
             self._save(rules)
             return rule
 

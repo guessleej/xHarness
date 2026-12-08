@@ -2,12 +2,36 @@
 
 中文 | English below
 
-## Unreleased
+## 2.2.0 — 2026-12-08
 
+一位同仁調度很多個AI代理：電腦版首頁改成「調度台」，同仁只處理組員拿不定主意的判斷與例外；每次判斷都可以記成規則，之後組員照規則辦，不必再問。
+
+- **調度台**：電腦版（寬度900以上）登入後先到調度台。左邊「進行中的工作」一件一張卡，寫出交代了什麼、幾件完成、幾件處理中、幾件等你判斷，以及現在誰在做什麼；右邊「等你判斷」把所有交談裡待回答的判斷與待核准的動作排在一起，在這裡就能回答，不必一個個交談點進去。導覽列的調度台旁邊顯示待處理件數。手機版仍以交談清單為首頁。
+- **群組的「工作」檢視**：打開群組交談預設看「工作」：上方是這次交代的事與進度條（完成、處理中、等你判斷、沒做完），下面「誰在做什麼」每位組員一張卡、「每一件工作」一格一件可點開看交辦內容，右側是「等你判斷」與「照規則辦的」。切到「過程紀錄」看完整逐字稿。計數只算最近一次交代的工作，前幾次的留在過程紀錄。組員工作時組長顯示「處理中・等組員交回成果」。
+- **組員可以直接問你**：群組組員現在可以送判斷卡給你（原本只有組長能問），卡片寫出是哪位組員、哪一件（例如「第37張・大同文具」），也會走通知頻道的「需要核准」推播。群組以外的子代理仍然不能直接問人。
+- **組員沒問、程式幫它問**：地端模型常常不叫判斷工具，只在成果裡寫「請使用者確認」。組員交回成果後，若這一輪沒有問過人，系統會追問一次（不帶工具，只能回JSON），把需要人決定的狀況列出來，最多3件由程式送出判斷卡；同仁回答後，組員依判斷重新交回完整成果。
+- **判斷記成規則**：回答判斷卡時先勾「這次的決定要記成規則」，再選做法，規則會接上問題與你的選擇，送出前可以改寫，適用範圍可選「只用在這個群組」或「所有群組」。規則編號R1、R2…，之後組長與組員的說明會帶入適用的規則（依套用次數取前60條），組員照規則辦時寫「依規則R編號」，系統記下套用次數。
+- **規則與經驗頁**：列出所有規則：內容、適用群組、誰定的、從哪一次判斷來、誰改過、用了幾次、上次什麼時候用。可依「全部／我定的／已停用」與群組篩選，可新增、修改、停用、刪除；只有訂規則的人與管理者能改，每次新增、修改、停用、刪除都寫稽核。
+- **重新啟動不會弄丟工作**：每一件工作的狀態寫進交談紀錄，伺服器重開後接續交談，工作與規則套用次數照樣還原；重開時正在做的工作標為「沒做完」。
+- **服務使用報告**：新增「判斷與規則」：本期組員送來幾次判斷、同仁回答幾次、平均等多久才有人回答、照規則直接處理幾次、規則總數、停用與本期新增幾條。終端機版與Word版都有。
+- **許可卡片**：寫出要用哪個工具，程式碼放在可捲動、有高度上限的區塊，不再把整段程式攤開撐長側欄。
+- **字更清楚**：次要文字顏色加深到白底對比7:1以上（淺色`#44525e`、深色`#b8c2ce`）；畫面上時間、次數這類中文與數字之間多出的空格全部拿掉。
 - **出處名稱裡的括號與「與」**：「（出處：人事規章（示範））」原本在文件名自己的右括號就截斷，變成「人事規章（示範」；「差旅報支與請假規定」會被當成「差旅報支」「請假規定」兩個出處。現在名稱的括號成對讀完；整段名稱先和查到的資料、讀過的檔名比對，比不到才在括號外依「、，與及和」拆開逐段比。（staffKM回報）
 
 **English**
 
+One person dispatching many agents: the desktop home page is now a dispatch desk, and people handle only the judgement calls and exceptions members cannot settle. Any judgement can be kept as a rule that members follow from then on.
+
+- **Dispatch desk**: on a desktop-width screen people land on the desk: work in progress on the left, one card per request with done/running/waiting counts and who is doing what; on the right, every pending question and approval across conversations, answerable in place. The nav shows the pending count. Phones keep the chat list as home.
+- **A group's work view**: a group conversation opens on "Work": the request and a progress bar, one card per member, one square per piece of work, and on the side what is waiting for you and which rules were applied. "Process log" shows the full transcript. Counts cover the latest request only. The lead shows as busy while members work.
+- **Members can ask you**: group members can now send judgement cards (previously only the lead could), naming the member and the item; the "needs approval" notification channels carry them. Subagents outside a group still cannot ask people directly.
+- **The program asks for a member that did not**: local models rarely call the ask tool and write "please confirm with the user" into their result instead. After a member hands its work back without having asked, it is asked once more, with no tools, to list what needs a person's decision as JSON; the program raises up to three cards and the member redoes its result with the answers.
+- **Judgements become rules**: tick "keep this decision as a rule" before choosing, edit the drafted rule, and scope it to this group or all groups. Rules R1, R2… go into the lead's and members' instructions (top 60 by use); members write "依規則R#" when they follow one, and uses are counted.
+- **Rules page**: every rule with its text, groups, author, the judgement it came from, who edited it, how often and when it was last used; filter, add, edit, disable, delete. Only the author and admins can change a rule; every change is audited.
+- **Work survives a restart**: work items are logged and restored with the conversation; work cut off by a restart shows as not finished.
+- **Service usage report**: a judgements-and-rules block: judgements raised and answered, average wait, rule uses, rule counts.
+- **Approval cards** name the tool and show code in a bounded, scrollable block.
+- **Readability**: secondary text darkened to 7:1 contrast; spaces between Chinese and digits removed from UI strings.
 - **Brackets and 與 inside a source name**: a name with its own brackets was cut at the first close bracket, and a title containing 與／及／和 was split into several sources. Names are now read with brackets balanced; the whole name is matched against what was found and the files read first, and only split (outside brackets) when it is not found.
 
 ## 2.1.0 — 2026-12-07
