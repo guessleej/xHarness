@@ -241,7 +241,8 @@ class AgentOptions:
     prompt: Callable[[str], bool] | None = None
     #: Puts a question from the ask_user tool to the human; returns their reply
     #: or None. Absent means nobody is there to answer, and the tool says so.
-    ask: Callable[[str, list[dict[str, str]]], str | None] | None = None
+    #: A third argument, when given, says who asks and about what (see subagent.py).
+    ask: Callable[..., str | None] | None = None
     on_delta: Callable[[str], None] | None = None
     on_tool_start: Callable[[str, str], None] | None = None
     on_tool_end: Callable[[str, str, bool], None] | None = None

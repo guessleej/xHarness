@@ -121,6 +121,17 @@ def run_child(
 
     live = ctx.optional("agents")
     holder: dict[str, str] = {}
+    # A group's members may put a judgement to the person: the work is planned around them asking,
+    # and each waits alone while the others carry on. Everyone else stays silent (see CHILD_TOOLS).
+    member = found is not None and found.name in (ctx.optional("team") or ()) and tool_ctx.ask is not None
+    hidden = CHILD_TOOLS - {"ask_user"} if member else CHILD_TOOLS
+    rules = ctx.optional("team_rules")
+    if member and rules is not None:
+        context = "\n\n".join(part for part in (context, rules()) if part)
+
+    def ask(question: str, options: list[dict[str, str]], meta: dict[str, str] | None = None) -> str | None:
+        return tool_ctx.ask(question, options, {**(meta or {}), "who": found.name, "agent": name})
+
     agent = Agent(
         ctx,
         AgentOptions(
@@ -132,7 +143,8 @@ def run_child(
             max_turns=max_turns,
             approval_mode="prompt",
             prompt=approve,
-            exclude_tools=exclusions(ctx.get("tools"), found, CHILD_TOOLS | (
+            ask=ask if member else None,
+            exclude_tools=exclusions(ctx.get("tools"), found, hidden | (
                 {t.name for t in ctx.get("tools").list() if t.mutating} if read_only else set())),
             project_instructions=False,
             llm=llm,
@@ -154,9 +166,10 @@ def run_child(
             outcome = _integrate(ctx, tool_ctx, workspace, check, name, keep_only=True)
             return ToolResult(f"[{name}] failed: {error}\n{isolation.describe(outcome, name)}", is_error=True)
         return ToolResult(f"[{name}] failed: {error}", is_error=True)
+    finished = not answer.startswith("[stopped")
     if live is not None:
-        live.end(holder["id"], ok=not answer.startswith("[stopped"))
-    ctx.emit("subagent/end", {"name": name, "ok": True})
+        live.end(holder["id"], ok=finished)
+    ctx.emit("subagent/end", {"name": name, "ok": finished, "answer": answer[:MAX_CHILD_OUTPUT]})
     if len(answer) > MAX_CHILD_OUTPUT:
         answer = answer[:MAX_CHILD_OUTPUT] + "\n[truncated]"
     if note:

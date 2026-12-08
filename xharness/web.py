@@ -50,6 +50,7 @@ from .sandbox import resolve_sandbox
 from .commands import CommandHost, CommandResult, dispatch as dispatch_command, generate_title, listing as command_listing
 from .commands import MAX_FEEDBACK_NOTE, providers_for, routing_on, switch_model
 from .roles import exclusions
+from .rules import RuleError, RuleStore, brief as rules_brief, cited as rules_cited
 from .goal import run_goal
 from .mentions import expand as expand_mentions, list_files
 from .hall import HallRegistry
@@ -171,9 +172,15 @@ class Question:
     event: threading.Event = field(default_factory=threading.Event)
     answer: str | None = None
     settled: bool = False
+    #: In a group: the member asking, its child agent's name, and which piece of work it is about.
+    who: str = ""
+    agent: str = ""
+    about: str = ""
+    created: float = field(default_factory=time.time)
 
     def public(self, key: str) -> dict[str, Any]:
-        return {"id": key, "question": self.question, "options": self.options}
+        return {"id": key, "question": self.question, "options": self.options, "who": self.who,
+                "about": self.about, "created": self.created}
 
 
 class Conversation:
@@ -213,6 +220,28 @@ class Conversation:
         self.channel = ""
         #: What this conversation is in the chat list (see chats.py).
         self.chat: dict[str, Any] = {"kind": "assistant"}
+        #: A group's pieces of work, one per task handed to a member, in the order given.
+        self.work: list[dict[str, Any]] = []
+        self.work_lock = threading.Lock()
+        #: Rule id -> times a member said it followed it in this conversation.
+        self.rules_applied: dict[str, int] = {}
+
+    def work_counts(self) -> dict[str, int]:
+        counts = {"done": 0, "running": 0, "waiting": 0, "failed": 0}
+        for item in self.work:
+            counts[item["state"] if item["state"] in counts else "failed"] += 1
+        return counts
+
+    def set_work(self, agent: str, **changes: Any) -> dict[str, Any] | None:
+        """Update the latest piece of work of one child agent and tell the page."""
+        with self.work_lock:
+            item = next((w for w in reversed(self.work) if w["agent"] == agent), None)
+            if item is None:
+                return None
+            item.update(changes)
+            snapshot = dict(item)
+        self.push({"type": "work", **snapshot})
+        return snapshot
 
     def push(self, event: dict[str, Any]) -> None:
         with self.cond:
@@ -275,7 +304,29 @@ class Conversation:
             "tool_calls": self.turns,
             "pending_approvals": pending,
             "pending_questions": asking,
+            "work": [dict(w) for w in self.work],
+            "work_counts": self.work_counts(),
+            "rules_applied": dict(self.rules_applied),
         }
+
+
+WORK_TASK_CHARS = 300
+
+
+def restore_work(conv: Conversation, logged: list[dict[str, Any]]) -> None:
+    """A group's pieces of work and rule uses from its log; work cut off by a restart did not finish."""
+    items: dict[int, dict[str, Any]] = {}
+    for event in logged:
+        if event.get("type") == "work" and isinstance(event.get("id"), int):
+            items[event["id"]] = {k: v for k, v in event.items() if k not in ("type", "ts", "user")}
+        elif event.get("type") == "rules-applied":
+            for rule_id in event.get("ids") or []:
+                conv.rules_applied[str(rule_id)] = conv.rules_applied.get(str(rule_id), 0) + 1
+    for item in items.values():
+        if item.get("state") in ("running", "waiting"):
+            item["state"] = "failed"
+            item["interrupted"] = True
+    conv.work = [items[k] for k in sorted(items)]
 
 
 class WebApp:
@@ -567,7 +618,11 @@ class WebApp:
                 members = [m for m in chat.get("members") or [] if m != role.name]
                 found = {m: r.public() for m in members if (r := store.get(m, cwd or os.getcwd())) is not None}
                 parts.append(chats.lead_brief({**chat, "members": members}, found))
+                group_rules = RuleStore()
+                parts.append(rules_brief(group_rules.applicable(chat.get("name"))))
                 harness.ctx.provide("team", tuple(members))
+                # Read when each member starts, so a rule made a minute ago reaches the next piece of work.
+                harness.ctx.provide("team_rules", lambda: rules_brief(group_rules.applicable(chat.get("name"))))
             extra_system = "\n\n".join(part for part in parts if part)
             provider = provider or role.model
         hidden = exclusions(harness.ctx.get("tools"), role, set()) if role is not None else set()
@@ -597,14 +652,22 @@ class WebApp:
                 {"type": "tool_end", "call": calls["current"], "name": name, "ok": not is_error, "output": output[:2000]}
             )
 
-        def ask(question: str, options: list[dict[str, str]]) -> str | None:
+        def ask(question: str, options: list[dict[str, str]], meta: dict[str, str] | None = None) -> str | None:
             conv = holder["conv"]
+            meta = meta or {}
             question_id = secrets.token_hex(4)
-            pending = Question(question=question, options=options)
+            pending = Question(question=question, options=options, who=str(meta.get("who") or ""),
+                               agent=str(meta.get("agent") or ""), about=str(meta.get("about") or ""))
             conv.questions[question_id] = pending
+            if pending.agent:
+                conv.set_work(pending.agent, state="waiting", about=pending.about)
             conv.push({"type": "question", **pending.public(question_id)})
+            if pending.who:
+                self.announce(conv, "approval", f"組員「{pending.who}」需要你判斷：{question}")
             pending.event.wait(QUESTION_TIMEOUT_SECONDS)
             pending.settled = True
+            if pending.agent:
+                conv.set_work(pending.agent, state="running")
             conv.push({"type": "question_resolved", "id": question_id, "answer": pending.answer})
             return pending.answer
 
@@ -655,12 +718,35 @@ class WebApp:
             session.append({"type": "chat", **chat})
 
         def child_start(payload: Any) -> None:
-            conv.children[str(payload.get("name"))] = str(payload.get("task") or "")
-            conv.push({"type": "subagent_start", "name": payload.get("name"), "task": str(payload.get("task") or "")[:200]})
+            name, task = str(payload.get("name")), str(payload.get("task") or "")
+            conv.children[name] = task
+            conv.push({"type": "subagent_start", "name": payload.get("name"), "task": task[:200]})
+            if chat["kind"] != "group" or payload.get("parent") != "main":
+                return
+            with conv.work_lock:
+                item = {"id": len(conv.work) + 1, "agent": name, "who": str(payload.get("role") or name),
+                        "task": task[:WORK_TASK_CHARS], "state": "running", "about": "", "start": time.time(), "end": None}
+                conv.work.append(item)
+            conv.push({"type": "work", **item})
+            if session:
+                session.append({"type": "work", **item})
 
         def child_end(payload: Any) -> None:
-            conv.children.pop(str(payload.get("name")), None)
+            name = str(payload.get("name"))
+            conv.children.pop(name, None)
             conv.push({"type": "subagent_end", "name": payload.get("name"), "ok": bool(payload.get("ok"))})
+            if chat["kind"] != "group":
+                return
+            item = conv.set_work(name, state="done" if payload.get("ok") else "failed", end=time.time())
+            if item is not None and session:
+                session.append({"type": "work", **item})
+            used = RuleStore().record_hits(rules_cited(str(payload.get("answer") or "")))
+            if used:
+                for rule_id in used:
+                    conv.rules_applied[rule_id] = conv.rules_applied.get(rule_id, 0) + 1
+                conv.push({"type": "rules_applied", "counts": dict(conv.rules_applied)})
+                if session:
+                    session.append({"type": "rules-applied", "ids": used})
 
         harness.ctx.on("subagent/start", child_start)
         harness.ctx.on("subagent/end", child_end)
@@ -695,6 +781,8 @@ class WebApp:
             if not outcome.ok:
                 raise ValueError(outcome.text)
             conv.provider = provider
+        if logged and chat["kind"] == "group":
+            restore_work(conv, logged)
         if initial:
             from .agent import SUMMARY_ACK, SUMMARY_PREFIX
 
@@ -1031,6 +1119,71 @@ class WebApp:
         pending.settled = True
         pending.event.set()
         return True
+
+    def decide(self, conv: Conversation, question_id: str, text: str, rule: dict[str, Any]) -> dict[str, Any] | None:
+        """Answer a question and keep the judgement as a rule ({"text", "scope": "group"|"all"});
+        the member is told the rule it now follows. A rule that cannot be saved raises RuleError and
+        leaves the question open. None when there was nothing to answer."""
+        pending = conv.questions.get(question_id)
+        if pending is None or pending.settled or not str(text or "").strip():
+            return None
+        group = conv.chat.get("name") if conv.chat.get("kind") == "group" else None
+        made = RuleStore().add(rule.get("text"), conv.user or "",
+                               groups=[group] if group and rule.get("scope") != "all" else [],
+                               source={"chat": conv.title or group or "", "session": conv.session_id,
+                                       "about": pending.about, "question": pending.question, "answer": str(text)})
+        conv.push({"type": "rule_added", "rule": made})
+        self.answer(conv, question_id, f"{text}\n（使用者把這次判斷記成規則{made['id']}：{made['text']}。之後同樣情況照辦，不必再問。）")
+        return made
+
+    def rules(self, viewer: Any) -> dict[str, Any]:
+        """Every rule, with whether this viewer may change it, and the group names they could apply to."""
+        who, admin = principal_name(viewer) or "", is_admin(viewer)
+        items = [{**r, "mine": r.get("author") == who, "can_edit": admin or r.get("author") == who}
+                 for r in RuleStore().load()]
+        groups = sorted({str(row["chat"].get("name")) for row in self.chat_list(viewer)["items"]
+                         if row["chat"].get("kind") == "group" and row["chat"].get("name")})
+        return {"items": items, "groups": groups, "admin": admin}
+
+    def save_rule(self, viewer: Any, body: dict[str, Any]) -> dict[str, Any]:
+        store, who, admin = RuleStore(), principal_name(viewer) or "", is_admin(viewer)
+        action = str(body.get("action") or "add")
+        if action == "add":
+            return store.add(body.get("text"), who, groups=body.get("groups"))
+        rule_id = str(body.get("id") or "")
+        if action == "delete":
+            if not store.remove(rule_id, who, admin):
+                raise KeyError(rule_id)
+            return {"id": rule_id, "deleted": True}
+        if action == "update":
+            return store.update(rule_id, {k: body[k] for k in ("text", "groups", "active") if k in body}, who, admin)
+        raise RuleError("不認得這個動作")
+
+    def desk(self, viewer: Any) -> dict[str, Any]:
+        """The dispatch desk: every decision waiting for this person, and the work under way."""
+        owner = principal_name(viewer)
+        with self.lock:
+            live = [c for c in self.conversations.values() if c.user == owner]
+        waiting: list[dict[str, Any]] = []
+        work: list[dict[str, Any]] = []
+        for conv in live:
+            info = conv.summary()
+            where = {"conv": conv.id, "session": conv.session_id, "title": conv.title or conv.preview or "交談",
+                     "chat": conv.chat}
+            waiting += [{**where, "kind": "approval", **a} for a in info["pending_approvals"]]
+            waiting += [{**where, "kind": "question", **q} for q in info["pending_questions"]]
+            if conv.work or (conv.running and conv.chat.get("kind") == "group"):
+                running = [w for w in conv.work if w["state"] in ("running", "waiting")]
+                asked = next((e for e in reversed(conv.events) if e.get("type") in ("user", "history")
+                              and e.get("role", "user") == "user"), None)
+                where["request"] = plain_line(str((asked or {}).get("text") or ""))[:120]
+                work.append({**where, "state": info["state"], "running": conv.running, "counts": info["work_counts"],
+                             "total": len(conv.work), "last_activity": conv.last_activity,
+                             "now": [{"who": w["who"], "task": w["task"][:120], "state": w["state"]} for w in running][:8],
+                             "rules_applied": sum(conv.rules_applied.values())})
+        waiting.sort(key=lambda w: float(w.get("created") or 0))
+        work.sort(key=lambda w: (not w["running"], -w["last_activity"]))
+        return {"waiting": waiting, "work": work[:30]}
 
     def stop(self, conv: Conversation) -> bool:
         """Operator brake: stop before the next model call, deny pending approvals
@@ -1539,6 +1692,12 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
             if parts[1:] == ["colleagues"]:
                 self._json(200, app.colleagues(self.principal))
                 return
+            if parts[1:] == ["rules"]:
+                self._json(200, app.rules(self.principal))
+                return
+            if parts[1:] == ["desk"]:
+                self._json(200, app.desk(self.principal))
+                return
             if parts[1:] == ["board"]:
                 enabled = bool((getattr(app.config, "board", None) or {}).get("enabled"))
                 root = workspace.ensure(principal_name(self.principal)) or os.getcwd()
@@ -1779,6 +1938,24 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 chats.SeenStore(principal_name(self.principal)).mark(session_id, time.time())
                 self._json(200, {"ok": True})
                 return
+            if parts[1:] == ["rules"]:
+                who = principal_name(self.principal) or "operator"
+                action = f"rule-{str(body.get('action') or 'add')[:12]}"
+                try:
+                    result = app.save_rule(self.principal, body)
+                except PermissionError as error:
+                    app.users.audit(action, who, False, str(body.get("id") or "")[:16])
+                    self._json(403, {"error": str(error)})
+                    return
+                except KeyError:
+                    self._json(404, {"error": "找不到這條規則"})
+                    return
+                except RuleError as error:
+                    self._json(400, {"error": str(error)})
+                    return
+                app.users.audit(action, who, True, str(result.get("id") or "")[:16])
+                self._json(200, result)
+                return
             if parts[1:] == ["colleagues"]:
                 from .roles import RoleError
 
@@ -1834,8 +2011,21 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                     self._json(200 if ok else 404, {"ok": ok})
                     return
                 if parts[3] == "answers":
-                    ok = app.answer(conv, str(body.get("id") or ""), str(body.get("answer") or ""))
-                    self._json(200 if ok else 404, {"ok": ok})
+                    question_id, reply, rule = str(body.get("id") or ""), str(body.get("answer") or ""), body.get("rule")
+                    if not isinstance(rule, dict):
+                        ok = app.answer(conv, question_id, reply)
+                        self._json(200 if ok else 404, {"ok": ok})
+                        return
+                    try:
+                        made = app.decide(conv, question_id, reply, rule)
+                    except RuleError as error:
+                        self._json(400, {"error": str(error)})
+                        return
+                    if made is None:
+                        self._json(404, {"ok": False})
+                        return
+                    app.users.audit("rule-add", principal_name(self.principal) or "operator", True, made["id"])
+                    self._json(200, {"ok": True, "rule": made})
                     return
                 if parts[3] == "stop":
                     ok = app.stop(conv)
@@ -2825,6 +3015,139 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
 .dlg .acts{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
 .btn.danger{background:var(--brand);color:#fff}
 
+/* ---- dispatch desk, a group's work, rules ----------------------------------------- */
+body:not(.view-desk) #desk{display:none}
+body:not(.view-rules) #rules{display:none}
+.deskgrid{display:grid;grid-template-columns:minmax(0,1fr) 420px;gap:20px;align-items:start}
+.deskside{position:sticky;top:0}
+.dq{background:var(--surface);border-radius:18px;box-shadow:var(--shadow);padding:16px 18px}
+.dq .sect,.wcard .sect{margin:0 0 8px}
+.sect .m{font-size:14px;color:var(--ink-3)}
+.dq-empty{font-size:15px;color:var(--ink-2);padding:6px 0 2px}
+.dcard{padding:12px 0;font-size:16px}
+.dcard+.dcard{border-top:1px solid var(--sep)}
+.dcard .from{font-size:14px;color:var(--ink-3);display:flex;gap:6px;flex-wrap:wrap}
+.dcard .from b{color:var(--ink-2)}
+.dcard .q{margin:3px 0 8px;white-space:pre-wrap;word-break:break-word;color:var(--ink)}
+.dcard .opts{display:flex;gap:8px;flex-wrap:wrap}
+.dcard .opt{font:inherit;font-size:15px;font-weight:600;padding:7px 14px;border-radius:10px;border:0;cursor:pointer;background:var(--surface-2);color:var(--ink)}
+.dcard .opt:hover:not(:disabled){background:var(--tint);color:var(--brand)}
+.dcard .opt.pick{background:var(--brand);color:#fff}
+.dcard .opt:disabled{cursor:default;opacity:.6}
+.dcard .own{display:flex;gap:8px;margin-top:8px}
+.dcard .own input{flex:1;min-width:0}
+.dcard .keep{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:14px;color:var(--ink-2);cursor:pointer}
+.dcard .keep input{width:17px;height:17px;accent-color:var(--brand);margin:0}
+.dcard .rulebox{margin-top:8px;background:var(--surface-2);border-radius:12px;padding:10px 12px}
+.dcard .rulebox .field{width:100%;background:var(--surface)}
+.dcard .rulebox .scope{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;align-items:center;font-size:14px;color:var(--ink-2)}
+.dcard .rulebox .hintline{font-size:14px;color:var(--ink-3);margin-top:6px}
+.dcard .err{color:var(--brand);font-size:14px;margin-top:6px}
+.chipsel{display:inline-flex;gap:2px;background:var(--surface);border-radius:10px;padding:3px}
+.chipsel button{border:0;background:transparent;font:inherit;font-size:14px;font-weight:600;padding:4px 10px;border-radius:8px;cursor:pointer;color:var(--ink-2)}
+.chipsel button.on{background:var(--tint);color:var(--brand)}
+.wlist{display:grid;gap:12px}
+.wcard{background:var(--surface);border-radius:16px;box-shadow:var(--shadow-sm);padding:16px 18px;cursor:pointer;transition:transform .2s var(--ease),box-shadow .2s var(--ease)}
+.wcard:hover{transform:translateY(-2px);box-shadow:var(--shadow)}
+.wcard .wt{display:flex;align-items:center;gap:12px}
+.wcard .wt h3{margin:0;font-size:18px;line-height:1.35;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wcard .wt .sub{font-size:14px;color:var(--ink-3)}
+.wnums{display:flex;gap:16px;flex-wrap:wrap;font-size:14px;color:var(--ink-2);margin-top:10px}
+.wnums b{font-size:18px;color:var(--ink);margin-right:3px}
+.wnums .you b{color:var(--brand)}
+.wbar{display:flex;height:8px;border-radius:99px;background:var(--surface-3);overflow:hidden;margin-top:10px}
+.wbar i{display:block;height:100%;transition:width .4s var(--ease)}
+.wbar .d,.wsq.done{background:var(--ok)}
+.wbar .r,.wsq.running{background:#2563eb}
+.wbar .w,.wsq.waiting{background:var(--brand)}
+.wbar .f,.wsq.failed{background:#d97706}
+.wnow{margin-top:10px;display:grid;gap:4px}
+.wnow div{font-size:14px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wnow b{color:var(--ink)}
+.sp{font-size:14px;font-weight:700;padding:1px 10px;border-radius:99px;white-space:nowrap;background:var(--surface-2);color:var(--ink-2)}
+.sp.running{background:rgba(37,99,235,.11);color:#1d4ed8}
+.sp.waiting{background:var(--tint-2);color:var(--brand-dk)}
+.sp.done{background:var(--ok-tint);color:var(--ok)}
+.sp.failed{background:var(--warn-tint);color:var(--warn)}
+:root[data-theme="dark"] .sp.running{color:#93b4f5}
+.dempty{background:var(--surface);border-radius:18px;box-shadow:var(--shadow-sm);padding:26px 24px;font-size:16px;color:var(--ink-2)}
+.dempty h3{margin:0 0 6px;font-size:19px;color:var(--ink)}
+.dempty ol{margin:8px 0 14px;padding-left:22px}
+.dempty .acts{display:flex;gap:8px;flex-wrap:wrap}
+/* a group's own work, in place of the thread */
+.convseg{display:inline-flex;gap:2px;background:var(--surface-2);border-radius:11px;padding:3px}
+.convseg button{border:0;background:transparent;font:inherit;font-size:14px;font-weight:600;padding:5px 12px;border-radius:9px;cursor:pointer;color:var(--ink-2)}
+.convseg button.on{background:var(--surface);color:var(--ink);box-shadow:var(--shadow-xs)}
+body.work-on .thread,body.work-on .goalwrap{display:none}
+body:not(.work-on) .workview,body.landing .workview{display:none}
+.workview{max-width:1180px;margin:0 auto;padding:6px 24px 24px}
+.wv-head{background:var(--hero);color:#e8eef3;border-radius:18px;padding:18px 22px;position:relative;overflow:hidden}
+.wv-head::before{content:"";position:absolute;width:460px;height:460px;right:-120px;top:-240px;border-radius:50%;pointer-events:none;
+  background:radial-gradient(rgba(191,24,31,.26),transparent 65%);animation:drift 26s ease-in-out infinite}
+.wv-head .row{position:relative;display:flex;gap:18px;align-items:flex-end;flex-wrap:wrap}
+.wv-head .eyebrow{color:#ffb3b6;font-size:14px;font-weight:700}
+.wv-head h2{margin:2px 0 0;font-size:22px;line-height:1.35}
+.wv-head .lead{font-size:15px;color:#c3ccd5;margin-top:2px}
+.wv-kpi{display:flex;gap:8px;flex-wrap:wrap}
+.wv-kpi div{background:rgba(255,255,255,.08);border-radius:12px;padding:6px 14px;min-width:88px}
+.wv-kpi b{display:block;font-size:22px;line-height:1.25}
+.wv-kpi span{font-size:14px;color:#c3ccd5}
+.wv-kpi .you{background:var(--brand)}
+.wv-kpi .you span{color:#ffe3e4}
+.wv-head .wbar{position:relative;background:rgba(255,255,255,.12);margin-top:14px}
+.wv-grid{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:18px;margin-top:16px;align-items:start}
+.wv-box{background:var(--surface);border-radius:16px;box-shadow:var(--shadow-sm);padding:16px 18px}
+.wv-box+.wv-box{margin-top:14px}
+.wv-box .sect{margin:0 0 10px}
+.wv-answer{font-size:16px;max-height:320px;overflow-y:auto}
+.wv-mates{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px}
+.wv-mate{background:var(--surface-2);border-radius:12px;padding:10px 12px;min-width:0}
+.wv-mate .hd{display:flex;align-items:center;gap:10px}
+.wv-mate .nm{font-weight:700;font-size:15px;line-height:1.3}
+.wv-mate .ds{font-size:14px;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wv-mate .now{font-size:14px;color:var(--ink-2);margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wv-items{display:flex;flex-wrap:wrap;gap:5px}
+.wsq{width:18px;height:18px;border-radius:4px;border:0;padding:0;cursor:pointer}
+.wsq.sel{transform:scale(1.25);box-shadow:0 0 0 3px var(--surface),0 0 0 5px var(--ink-3)}
+.wv-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:14px;color:var(--ink-2);margin-top:10px}
+.wv-legend span{display:inline-flex;align-items:center;gap:6px}
+.wv-legend i{width:12px;height:12px;border-radius:3px;display:inline-block}
+.wv-detail{margin-top:10px;font-size:15px;color:var(--ink-2);background:var(--surface-2);border-radius:12px;padding:10px 12px;white-space:pre-wrap;word-break:break-word}
+.wv-rule{display:flex;gap:10px;align-items:flex-start;font-size:15px;padding:7px 0}
+.wv-rule+.wv-rule{border-top:1px solid var(--sep)}
+.wv-rule .x{margin-left:auto;white-space:nowrap;font-size:14px;font-weight:700;color:var(--ok)}
+/* rules page */
+.rbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+.rbar .chipsel{background:var(--surface-2)}
+.rbar select{font:inherit;font-size:14px;padding:6px 10px;border-radius:10px;border:1px solid var(--surface-3);background:var(--surface);color:var(--ink)}
+.rlist{background:var(--surface);border-radius:16px;box-shadow:var(--shadow-sm);overflow:hidden}
+.rrow{display:grid;grid-template-columns:64px minmax(0,1fr) 220px 130px auto;gap:14px;padding:14px 18px;align-items:start;font-size:15px}
+.rrow+.rrow{border-top:1px solid var(--sep)}
+.rrow.off{color:var(--ink-3)}
+.rrow .rid{font-weight:800;color:var(--brand)}
+.rrow.off .rid{color:var(--ink-3)}
+.rrow .rt{word-break:break-word}
+.rrow .src,.rrow .meta{font-size:14px;color:var(--ink-3)}
+.rrow .gchips{display:flex;gap:4px;flex-wrap:wrap;margin-top:4px}
+.rrow .gchips span{font-size:14px;background:var(--surface-2);border-radius:99px;padding:0 9px;color:var(--ink-2)}
+.rrow .acts{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
+.rrow .acts .linkbtn{font-size:14px}
+.rhead{font-size:14px;font-weight:700;color:var(--ink-3);padding:10px 18px;background:var(--surface-2)}
+.rform{background:var(--surface);border-radius:16px;box-shadow:var(--shadow);padding:16px 18px;margin-bottom:14px}
+.rform .field{width:100%;font-size:15px}
+.rform .gpick{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;font-size:14px;color:var(--ink-2)}
+.rform .gpick label{display:inline-flex;align-items:center;gap:6px;background:var(--surface-2);border-radius:99px;padding:3px 12px;cursor:pointer}
+.rform .gpick input{accent-color:var(--brand)}
+.rform .acts{display:flex;gap:8px;margin-top:12px;justify-content:flex-end}
+.rform .err{color:var(--brand);font-size:14px;margin-top:6px}
+@media (max-width:1100px){
+  .deskgrid,.wv-grid{grid-template-columns:1fr}
+  .deskside{position:static;order:-1}
+  .rrow{grid-template-columns:56px minmax(0,1fr)}
+  .rrow>:nth-child(n+3){grid-column:2}
+  .rrow .acts{justify-content:flex-start}
+}
+
 /* ---- narrow screens -------------------------------------------------------------- */
 @media (max-width:899px){
   .modelchip{display:none}
@@ -2886,8 +3209,10 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
   </button>
   <a class="logo" href="#" id="logo"><span class="mark"><svg viewBox="0 0 16 16"><path d="M3 3 13 13M13 3 3 13"/></svg></span><span class="word">xHarness</span></a>
   <nav class="tabs" aria-label="主要">
+    <button class="tab" id="nav-desk">調度台<span class="cnt" id="desk-cnt" hidden></span></button>
     <button class="tab on" id="nav-chat">交談</button>
     <button class="tab" id="nav-team">同事</button>
+    <button class="tab" id="nav-rules">規則與經驗</button>
     <button class="tab" id="nav-fleet">艦隊<span class="cnt" id="fleet-cnt" hidden></span></button>
     <button class="tab" id="nav-agent" hidden>常駐代理<span class="cnt" id="agent-cnt" hidden></span></button>
     <button class="tab" id="nav-admin" hidden>管理</button>
@@ -2938,6 +3263,8 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
         <button class="iconbtn" id="btn-back" title="回到交談清單" aria-label="回到交談清單"><svg class="i" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
         <span class="chead" id="conv-who"></span>
         <span class="title" id="conv-title">新交談</span>
+        <span class="convseg" id="conv-seg" role="tablist" aria-label="群組畫面" hidden>
+          <button class="on" data-cv="work" role="tab">工作</button><button data-cv="log" role="tab">過程紀錄</button></span>
         <span class="pill" id="conv-state" hidden></span>
         <span class="use" id="conv-use"></span>
         <span class="grow"></span>
@@ -2968,6 +3295,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
         </div>
         <div class="goalwrap"><div class="goalbar" id="goalbar" hidden></div></div>
         <div class="thread" id="transcript"></div>
+        <div class="workview" id="workview" aria-label="群組的工作"></div>
       </div>
       <div class="composer-wrap">
         <div class="composer" id="composer">
@@ -3011,6 +3339,38 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
       </div>
     </aside>
 
+    <section class="page" id="desk">
+      <div class="page-in">
+        <div class="page-head"><div><h1>調度台</h1><p>你交代的工作由群組分頭去做；只有組員拿不定主意、規則沒寫到的，才會來「等你判斷」。</p></div>
+          <span class="grow"></span>
+          <button class="btn" id="desk-group">開群組</button>
+          <button class="btn primary" id="desk-new">交代一件事</button></div>
+        <div class="deskgrid">
+          <div>
+            <div class="sect"><h2>進行中的工作</h2><span class="m">點一件看組員各自在做什麼</span></div>
+            <div class="wlist" id="desk-work"></div>
+          </div>
+          <aside class="deskside"><div class="dq">
+            <div class="sect"><h2>等你判斷</h2><span class="m">按下去，等著的組員就繼續做</span></div>
+            <div id="desk-wait"></div>
+          </div></aside>
+        </div>
+      </div>
+    </section>
+    <section class="page" id="rules">
+      <div class="page-in">
+        <div class="page-head"><div><h1>規則與經驗</h1><p>同仁每一次判斷例外，都可以記成一條規則；之後群組的組長與組員做事前先查這裡，照規則辦的不再來問。人請假，判斷還在。</p></div>
+          <span class="grow"></span>
+          <button class="btn primary" id="rule-add">新增規則</button></div>
+        <div id="rule-form"></div>
+        <div class="rbar">
+          <span class="chipsel" id="rule-seg"><button class="on" data-rf="all">全部</button><button data-rf="mine">我定的</button><button data-rf="off">已停用</button></span>
+          <select id="rule-group" aria-label="依群組篩選"><option value="">所有群組</option></select>
+          <span class="grow"></span><span class="m" id="rule-count"></span>
+        </div>
+        <div class="rlist" id="rule-list"></div>
+      </div>
+    </section>
     <section class="page" id="team">
       <div class="page-in">
         <div class="page-head"><div><h1>同事</h1><p>每位同事有自己負責的事、用的模型與能用的工具。跟他一對一講話，或拉幾位同事開群組。</p></div>
@@ -3603,7 +3963,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
   }
   function renderQuestion(ev){
     finishAssistant();
-    const card=h('div','ask question'),t=h('div','ask-t');t.append(icon('help'),h('span','who','需要你的回答'));
+    const card=h('div','ask question'),t=h('div','ask-t');t.append(icon('help'),h('span','who',ev.who?'組員「'+ev.who+'」需要你判斷'+(ev.about?'：'+ev.about:''):'需要你的回答'));
     card.append(t,h('div','ask-q',ev.question));card.dataset.qid=ev.id;
     const opts=h('div','qopts'),free=h('div','qfree');
     const field=h('input');field.placeholder='或用自己的話回答…';field.setAttribute('aria-label','自己輸入回答');
@@ -3634,6 +3994,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
   }
 
   function handle(ev){
+    deskEvent(ev);
     const t=ev.type;
     if(t==='user'){showLanding(false);closeSteps();addUser(ev.text,ev.images,ev.reminder);setState('running');turnWasPlan=planOn;if(!convPreview)setTitle(ev.text);}
     else if(t==='history'){showLanding(false);if(ev.role==='user'){addUser(ev.text);if(!convPreview)setTitle(ev.text);}
@@ -3695,18 +4056,18 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
   function resetThread(){
     transcript.textContent='';assistantEl=null;assistantText='';stepsBox=null;changes=[];lastAiEl=null;convTitle='';knownRatings={};
     jobs={};reminders=[];renderJobs();agents=[];discs={};lastRoute='';renderAgents();$('#goalbar').hidden=true;setPlan(false);
-    Object.keys(rows).forEach(k=>delete rows[k]);renderChanges();$('#conv-use').textContent='';
+    Object.keys(rows).forEach(k=>delete rows[k]);renderChanges();$('#conv-use').textContent='';clearWork();
   }
   async function openConversation(c){
     conv=c.id;resetThread();convSession=c.session||'';convTitle=c.title||'';knownRatings=c.ratings||{};setTitle(c.preview||'');showLanding(false);setState(c.state||'idle');setUsage(c.usage);
     setModelShown(c.provider,c.model);setPlan(c.plan_mode);(c.jobs||[]).forEach(j=>{jobs[j.id]=j;});reminders=c.reminders||[];renderJobs();agents=c.agents||[];renderAgents();
-    hint.textContent='';showView('chat');setChatHead(c.chat);await connect(conv,0);closeDrawer();renderTasks();
+    hint.textContent='';showView('chat');seedWork(c);setChatHead(c.chat);await connect(conv,0);closeDrawer();renderTasks();
   }
   async function newConversation(resume){
     const body=resume?{resume}:{};const choice=pendingProvider||($('#model-select').value||'');
     if(choice&&choice!==models.default)body.provider=choice;
     const c=await api('/api/conversations',{method:'POST',body});
-    conv=c.id;resetThread();convSession=c.session||'';convTitle=c.title||'';setTitle('');showLanding(false);setState('idle');setModelShown(c.provider,c.model);setChatHead(c.chat);
+    conv=c.id;resetThread();convSession=c.session||'';convTitle=c.title||'';setTitle('');showLanding(false);setState('idle');setModelShown(c.provider,c.model);seedWork(c);setChatHead(c.chat);
     hint.textContent=resume?'接續 session '+resume:'';showView('chat');
     await connect(conv,0);refreshTasks();closeDrawer();input.focus();return c;
   }
@@ -4009,6 +4370,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
   async function refreshTasks(){
     try{const [l,c]=await Promise.all([api('/api/conversations'),api('/api/chats')]);liveConvs=l;chatData=c;}catch(e){return;}
     const waiting=chatData.items.filter(it=>it.pending).length,unread=chatData.items.filter(it=>it.unread).length;
+    setDeskBadge(chatData.items.reduce((n,it)=>n+(it.pending||0),0));
     const badge=$('#drawer-badge');badge.hidden=!(waiting+unread);badge.textContent=waiting+unread;
     const open=convSession&&chatData.items.find(it=>it.session===convSession);
     if(open&&open.unread&&!document.body.classList.contains('landing')){open.unread=false;markSeen(convSession);}
@@ -4037,6 +4399,8 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     else if(chat.kind==='colleague'){const m=mate(chat.colleague);who.appendChild(avatar(m&&m.avatar,30));
       input.placeholder='跟'+chat.name+'說…（Enter送出，Shift+Enter換行）';}
     else{who.appendChild(avatar(null,30));input.placeholder=document.body.classList.contains('landing')?'直接交代助理一件事（Enter送出）':'交代一件事，或輸入 / 看指令（Enter送出，Shift+Enter換行）';}
+    if(chat.kind==='group')input.placeholder='補充交代給組長「'+(chat.lead||'')+'」，或交代「'+chat.name+'」下一件事（Enter送出）';
+    groupMode();
   }
   function backToList(){
     if(es){es.close();es=null;}conv=null;convSession='';convTitle='';resetThread();setTitle('');setState('idle');showLanding(true);setChatHead(null);closeDrawer();refreshTasks();
@@ -4373,12 +4737,295 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     }catch(e){box.appendChild(h('div','muted','讀取失敗：'+e.message));}
   }
 
+  // ---- dispatch desk, a group's work, rules --------------------------------------------
+  // The person directs: work goes to a group's members, and only what no rule settles comes
+  // back as a decision. Polled parts are updated in place, keyed, so nothing typed is lost.
+  const DSTATE={running:'進行中',waiting:'等你判斷',done:'已完成'},MSTATE={running:'處理中',waiting:'等你判斷',idle:'空閒'};
+  let workItems=[],pendQ={},pendA={},rulesApplied={},ruleCache=null,lastAnswer='',lastRequest='',convView='work',selItem=null,deskTimer=null,workRaf=0;
+  const HOME=()=>window.innerWidth>=900?'desk':'chat';
+  async function loadRules(){try{ruleCache=await api('/api/rules');}catch(e){ruleCache=ruleCache||{items:[],groups:[],admin:false};}return ruleCache;}
+  function ruleText(id){const r=ruleCache&&ruleCache.items.find(x=>x.id===id);return r?r.text:'';}
+  function setDeskBadge(n){const b=$('#desk-cnt');b.hidden=!n;b.textContent=n||'';}
+  function syncKeyed(box,items,keyOf,make,empty){
+    const want=new Set(items.map(keyOf));
+    [...box.children].forEach(c=>{if(c.dataset.key==='_empty'?items.length:!want.has(c.dataset.key))c.remove();});
+    const have=new Set([...box.children].map(c=>c.dataset.key));
+    items.forEach(it=>{const k=keyOf(it);if(!have.has(k)){const n=make(it);n.dataset.key=k;box.appendChild(n);}});
+    if(!items.length&&empty&&!box.querySelector('[data-key="_empty"]')){const e=empty();e.dataset.key='_empty';box.appendChild(e);}
+  }
+  function syncSig(box,items,keyOf,sigOf,make){
+    const nodes=new Map([...box.children].map(c=>[c.dataset.key,c]));
+    items.forEach((it,i)=>{const k=keyOf(it),sig=sigOf(it);let n=nodes.get(k);
+      if(!n||n.dataset.sig!==sig){const m=make(it);m.dataset.key=k;m.dataset.sig=sig;if(n)n.replaceWith(m);n=m;}
+      nodes.delete(k);if(box.children[i]!==n)box.insertBefore(n,box.children[i]||null);});
+    nodes.forEach(n=>n.remove());
+  }
+  function countsBar(c,total){
+    const bar=h('div','wbar');total=total||0;
+    [['d','done'],['r','running'],['w','waiting'],['f','failed']].forEach(([cls,k])=>{const i=h('i',cls);i.style.width=(total?(c[k]||0)/total*100:0)+'%';bar.appendChild(i);});
+    return bar;
+  }
+  function countsLine(c){
+    const n=h('div','wnums');
+    [['done','已完成'],['running','處理中'],['waiting','等你判斷'],['failed','沒做完']].forEach(([k,l])=>{
+      if(k==='failed'&&!c[k])return;const s=h('span',k==='waiting'&&c[k]?'you':null);s.append(h('b',null,String(c[k]||0)),document.createTextNode(l));n.appendChild(s);});
+    return n;
+  }
+  function mateOf(n){return mateData.items.find(m=>m.name===n)||{name:n};}
+  function peopleOf(chat){return chat&&chat.kind==='group'?[chat.lead].concat(chat.members||[]).filter((n,i,a)=>n&&a.indexOf(n)===i):[];}
+
+  // One decision: a member's question or a request for permission. Picking an option answers at once,
+  // unless "keep it as a rule" is ticked: then the pick fills the rule and the person sends it.
+  function decideCard(d,convId,onSent){
+    const card=h('div','dcard'),from=h('div','from'),err=h('div','err');
+    let who=d.who?'組員「'+d.who+'」':'',body=d.question||'';
+    if(d.kind==='approval'){const m=/^\[([^\]\n]+)\]\s*/.exec(d.summary||'');who=m?'組員「'+m[1]+'」':'';body=m?d.summary.slice(m[0].length):(d.summary||'');}
+    if(view==='desk'&&d.title)from.appendChild(h('b',null,d.title));
+    [who,d.about,d.kind==='approval'?'需要你許可':''].filter(Boolean).forEach(x=>from.appendChild(h('span',null,x)));
+    card.append(from,h('div','q',body));
+    if(d.kind==='approval'){
+      const o=h('div','opts'),y=h('button','opt pick','允許'),n=h('button','opt','拒絕');
+      const go=async allow=>{y.disabled=n.disabled=true;err.textContent='';
+        try{await api('/api/conversations/'+convId+'/approvals',{method:'POST',body:{id:d.id,allow}});if(onSent)onSent();}
+        catch(e){y.disabled=n.disabled=false;err.textContent='送出失敗：'+e.message;}};
+      y.onclick=()=>go(true);n.onclick=()=>go(false);o.append(y,n);card.append(o,err);return card;
+    }
+    const opts=h('div','opts'),own=h('div','own'),field=h('input','field'),go=h('button','btn sm','送出');
+    field.placeholder='或用自己的話回答';field.setAttribute('aria-label','自己輸入回答');field.maxLength=4000;own.append(field,go);
+    const keepL=h('label','keep'),keep=h('input');keep.type='checkbox';keepL.append(keep,document.createTextNode('以後同樣情況照這樣辦，記成規則'));
+    const box=h('div','rulebox'),rt=h('input','field'),scope=h('div','scope'),save=h('button','btn sm primary','送出並記成規則');
+    box.hidden=true;rt.maxLength=300;rt.setAttribute('aria-label','規則內容');
+    let sc='group',picked='';
+    if(d.chat&&d.chat.kind==='group'){
+      const sel=h('span','chipsel'),a=h('button','on','只用在「'+d.chat.name+'」'),b=h('button',null,'所有群組');
+      a.onclick=()=>{sc='group';a.classList.add('on');b.classList.remove('on');};
+      b.onclick=()=>{sc='all';b.classList.add('on');a.classList.remove('on');};
+      sel.append(a,b);scope.append(document.createTextNode('適用：'),sel);
+    }
+    scope.append(h('span','grow'),save);
+    box.append(rt,scope,h('div','hintline','先選上面的做法，規則會接上你的選擇；送出前可以改寫。'));
+    const stem='遇到「'+String(body).replace(/[？?]\s*$/,'').slice(0,200)+'」時：';
+    keep.onchange=()=>{box.hidden=!keep.checked;if(keep.checked){if(!rt.value)rt.value=stem+picked;rt.focus();}};
+    const controls=()=>[...card.querySelectorAll('button,input')];
+    const send=async answer=>{
+      answer=(answer||'').trim();if(!answer){err.textContent=keep.checked?'先選一個做法，或在上面寫你的回答':'';return;}
+      const rule=keep.checked?{text:rt.value.trim(),scope:sc}:null;
+      if(rule&&!rule.text){err.textContent='請寫下規則的內容';return;}
+      controls().forEach(x=>x.disabled=true);err.textContent='';
+      try{const r=await api('/api/conversations/'+convId+'/answers',{method:'POST',body:rule?{id:d.id,answer,rule}:{id:d.id,answer}});
+        if(r.rule){toast('已記成規則'+r.rule.id+'，之後組員照辦');ruleCache=null;}if(onSent)onSent();}
+      catch(e){controls().forEach(x=>x.disabled=false);err.textContent='送出失敗：'+e.message;}
+    };
+    (d.options||[]).forEach(o=>{const b=h('button','opt',o.label);if(o.description)b.title=o.description;
+      b.onclick=()=>{if(!keep.checked){send(o.label);return;}
+        picked=o.label;opts.querySelectorAll('.opt').forEach(x=>x.classList.toggle('pick',x===b));
+        if(!rt.value||rt.value.startsWith(stem))rt.value=stem+o.label;};
+      opts.appendChild(b);});
+    go.onclick=()=>send(field.value);imeSafeEnter(field,()=>send(field.value));
+    save.onclick=()=>send(picked||field.value);imeSafeEnter(rt,()=>save.click());
+    card.append(opts,own,keepL,box,err);return card;
+  }
+
+  // ---- the desk page
+  function deskState(w){return w.counts.waiting||w.state==='waiting'?'waiting':w.running?'running':'done';}
+  function workCard(w){
+    const c=h('div','wcard'),t=h('div','wt'),tx=h('div'),st=deskState(w);
+    const ppl=peopleOf(w.chat);
+    t.appendChild(ppl.length?groupAvatar(ppl.map(mateOf)):avatar(null,44));
+    tx.style.minWidth='0';
+    tx.append(h('h3',null,w.request||w.title),h('div','sub',w.chat&&w.chat.kind==='group'?'「'+w.chat.name+'」・組長'+(w.chat.lead||''):w.title));
+    t.append(tx,h('span','grow'),h('span','sp '+st,DSTATE[st]));
+    c.append(t,countsLine(w.counts),countsBar(w.counts,w.total));
+    if(w.now.length){const n=h('div','wnow');
+      w.now.slice(0,4).forEach(x=>{const d=h('div');d.append(h('b',null,x.who+'：'),document.createTextNode((x.state==='waiting'?'等你判斷・':'')+x.task));n.appendChild(d);});
+      c.appendChild(n);}
+    c.tabIndex=0;c.setAttribute('role','button');
+    c.onclick=()=>openById(w.conv,w.session);c.onkeydown=e=>{if(e.key==='Enter')c.click();};
+    return c;
+  }
+  function deskEmpty(){
+    const d=h('div','dempty');d.append(h('h3',null,'還沒有進行中的工作'),h('div',null,'調度台是你指揮群組做事的地方：'));
+    const ol=h('ol');['先到「同事」準備幾位同事，每位只負責一件事。','開群組，選一位組長帶這幾位組員。','在群組交代工作，組長拆開分給組員同時做。',
+      '組員遇到規則沒寫到的狀況，會在右邊「等你判斷」等你決定；勾「記成規則」，下次就照辦。'].forEach(x=>ol.appendChild(h('li',null,x)));
+    const a=h('div','acts'),g=h('button','btn primary','開群組'),m=h('button','btn','準備同事'),n=h('button','btn','交代一件事');
+    g.onclick=()=>openGroupForm();m.onclick=()=>{loadMates();showView('team');};n.onclick=()=>newConversation();
+    a.append(g,m,n);d.append(ol,a);return d;
+  }
+  async function renderDesk(){
+    let d;try{d=await api('/api/desk');}catch(e){return;}
+    if(view!=='desk')return;
+    setDeskBadge(d.waiting.length);
+    syncKeyed($('#desk-wait'),d.waiting,x=>x.kind+':'+x.conv+':'+x.id,x=>decideCard(x,x.conv,()=>setTimeout(renderDesk,250)),
+      ()=>h('div','dq-empty','現在沒有要你判斷的事。組員遇到規則沒寫到的狀況，會在這裡等你。'));
+    const box=$('#desk-work');
+    if(!d.work.length){if(!box.querySelector('.dempty')){box.textContent='';box.appendChild(deskEmpty());}return;}
+    const empty=box.querySelector('.dempty');if(empty)empty.remove();
+    syncSig(box,d.work,w=>w.conv,w=>JSON.stringify(Object.assign({},w,{last_activity:0})),workCard);
+  }
+  async function openById(convId,session){
+    try{let c=liveConvs.find(x=>x.id===convId);
+      if(!c){liveConvs=await api('/api/conversations');c=liveConvs.find(x=>x.id===convId);}
+      if(c){await openConversation(c);markSeen(session);return;}
+      if(session)await newConversation(session);
+    }catch(e){toast(e.message,true);}
+  }
+  $('#desk-group').onclick=()=>openGroupForm();
+  $('#desk-new').onclick=()=>newConversation();
+
+  // ---- a group's work, in the conversation
+  function seedWork(c){workItems=(c.work||[]).map(w=>Object.assign({},w));rulesApplied=Object.assign({},c.rules_applied||{});
+    if(Object.keys(rulesApplied).length&&!ruleCache)loadRules().then(workChanged);}
+  function clearWork(){workItems=[];pendQ={};pendA={};rulesApplied={};lastAnswer='';lastRequest='';selItem=null;$('#workview').textContent='';}
+  function setConvView(v){convView=v;document.body.classList.toggle('work-on',inGroup()&&v==='work');
+    $('#conv-seg').querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.cv===v));if(v==='work')workChanged();else toBottom(true);}
+  $('#conv-seg').querySelectorAll('button').forEach(b=>b.onclick=()=>setConvView(b.dataset.cv));
+  function groupMode(){const g=inGroup();$('#conv-seg').hidden=!g;if(g)setConvView('work');else document.body.classList.remove('work-on');}
+  function workChanged(){if(!inGroup()||workRaf)return;workRaf=requestAnimationFrame(()=>{workRaf=0;renderWork();});}
+  function deskEvent(ev){
+    const t=ev.type;
+    if(t==='work'){const i=workItems.findIndex(w=>w.id===ev.id);const w=Object.assign({},ev);delete w.type;delete w.seq;if(i<0)workItems.push(w);else workItems[i]=w;}
+    else if(t==='question')pendQ[ev.id]=ev;
+    else if(t==='question_resolved')delete pendQ[ev.id];
+    else if(t==='approval_request')pendA[ev.id]=ev;
+    else if(t==='approval_resolved')delete pendA[ev.id];
+    else if(t==='rules_applied'){rulesApplied=ev.counts||{};if(Object.keys(rulesApplied).some(id=>!ruleText(id)))loadRules().then(workChanged);}
+    else if(t==='rule_added'){if(ruleCache&&ev.rule)ruleCache.items.push(ev.rule);}
+    else if(t==='user')lastRequest=ev.text||'';
+    else if(t==='history'){if(ev.role==='user')lastRequest=ev.text||'';else lastAnswer=ev.text||'';}
+    else if(t==='done'){if(ev.answer||assistantText)lastAnswer=ev.answer||assistantText;}
+    else if(!['delta','tool_start','tool_end','error'].includes(t))return;
+    if(t==='delta'||t==='tool_start')return;
+    workChanged();
+  }
+  function wvPart(id,cls,parent){let n=document.getElementById(id);if(!n){n=h('div',cls);n.id=id;parent.appendChild(n);}return n;}
+  function setText(el,text){if(el.textContent!==text)el.textContent=text;}
+  function renderWork(){
+    const box=$('#workview'),chat=currentChat;if(!chat||chat.kind!=='group')return;
+    if(!box.firstChild){
+      const head=h('div','wv-head'),row=h('div','row'),tx=h('div');
+      tx.style.minWidth='0';tx.style.flex='1';
+      tx.append(h('div','eyebrow'),h('h2'),h('div','lead'));
+      const k=h('div','wv-kpi');[['done','已完成'],['running','處理中'],['waiting','等你判斷'],['failed','沒做完']].forEach(([key,l])=>{const d=h('div');d.dataset.k=key;d.append(h('b',null,'0'),h('span',null,l));k.appendChild(d);});
+      row.append(tx,k);head.append(row,countsBar({},0));
+      const grid=h('div','wv-grid'),main=h('div'),side=h('div');
+      const ans=h('div','wv-box');ans.id='wv-answer-box';ans.append(h('div','sect'),h('div','wv-answer'));ans.firstChild.append(h('h2',null,'組長的答覆'),h('span','m','整合組員交回的成果'));
+      const mates=h('div','wv-box');mates.append(h('div','sect'),h('div','wv-mates'));mates.firstChild.append(h('h2',null,'誰在做什麼'),h('span','m','組長拆工作、派給組員；組員各做一件，同時進行'));
+      const items=h('div','wv-box');items.id='wv-items-box';items.append(h('div','sect'),h('div','wv-items'),h('div','wv-legend'),h('div','wv-detail'));
+      items.firstChild.append(h('h2',null,'每一件工作'),h('span','m','一格一件，點格子看交辦內容'));
+      [['done','完成'],['running','處理中'],['waiting','等你判斷'],['failed','沒做完']].forEach(([k,l])=>{const s=h('span');const i=h('i','wsq '+k);i.style.cursor='default';s.append(i,document.createTextNode(l));items.children[2].appendChild(s);});
+      items.lastChild.hidden=true;
+      main.append(ans,mates,items);
+      const wait=h('div','dq'),rules=h('div','wv-box');
+      wait.append(h('div','sect'),h('div'));wait.firstChild.append(h('h2',null,'等你判斷'),h('span','m','只有規則沒寫到的才來這裡'));wait.lastChild.id='wv-wait';
+      rules.id='wv-rules-box';rules.append(h('div','sect'),h('div'));rules.firstChild.append(h('h2',null,'這次照規則辦的'),h('span','m','過去的判斷，組員直接照辦'));
+      side.append(wait,rules);grid.append(main,side);box.append(head,grid);
+    }
+    const c={done:0,running:0,waiting:0,failed:0};workItems.forEach(w=>{c[w.state in c?w.state:'failed']++;});
+    const pend=Object.keys(pendQ).length+Object.keys(pendA).length,total=workItems.length;
+    const head=box.querySelector('.wv-head'),tx=head.querySelector('.row>div');
+    setText(tx.children[0],'「'+chat.name+'」・組長'+(chat.lead||''));
+    setText(tx.children[1],lastRequest?plainText(lastRequest).slice(0,140):'還沒有交代工作');
+    let lead;
+    if(running)lead=c.running+c.waiting?'組長已派出'+total+'件，交回'+(c.done+c.failed)+'件'+(pend?'；'+pend+'件等你判斷':''):total?'組長正在檢查、整合組員交回的成果':'組長正在拆工作、分派給組員';
+    else lead=total?'做完了：'+total+'件工作，'+c.done+'件完成'+(c.failed?'、'+c.failed+'件沒做完':''):'在下方輸入框交代一件事，組長會拆開分給組員。';
+    setText(tx.children[2],lead);
+    head.querySelectorAll('.wv-kpi>div').forEach(d=>{const v=String(d.dataset.k==='waiting'?Math.max(pend,c.waiting):c[d.dataset.k]);setText(d.firstChild,v);d.classList.toggle('you',d.dataset.k==='waiting'&&v!=='0');});
+    head.querySelectorAll('.wbar i').forEach((i,n)=>{const k=['done','running','waiting','failed'][n];i.style.width=(total?c[k]/total*100:0)+'%';});
+    const ans=$('#wv-answer-box');ans.hidden=running||!lastAnswer;
+    if(!ans.hidden&&ans.dataset.sig!==lastAnswer){ans.dataset.sig=lastAnswer;const a=ans.lastChild;a.textContent='';a.appendChild(md(lastAnswer));}
+    const people=peopleOf(chat).map(n=>{
+      const mine=workItems.filter(w=>w.who===n),cur=[...mine].reverse().find(w=>w.state==='running'||w.state==='waiting');
+      const lead=n===chat.lead,state=cur?cur.state:(lead&&running&&!(c.running+c.waiting)?'running':'idle');
+      return {n,lead,state,task:cur?cur.task:(lead?(running?'調度與整合':'等你交代'):(mine.length?'交回'+mine.filter(w=>w.state==='done').length+'件':'還沒派到工作')),
+        done:mine.filter(w=>w.state==='done').length,all:mine.length};});
+    syncSig(box.querySelector('.wv-mates'),people,p=>p.n,p=>JSON.stringify(p),p=>{
+      const m=mateOf(p.n),d=h('div','wv-mate'),hd=h('div','hd'),nm=h('div');nm.style.minWidth='0';nm.style.flex='1';
+      nm.append(h('div','nm',p.n+(p.lead?'（組長）':'')),h('div','ds',m.description||''));
+      hd.append(avatar(m.avatar,34),nm,h('span','sp '+p.state,MSTATE[p.state]));
+      d.append(hd,h('div','now',p.task+(p.all&&!p.lead?'・完成'+p.done+'/'+p.all:'')));return d;});
+    const ib=$('#wv-items-box');ib.hidden=!total;
+    const sq=ib.querySelector('.wv-items');
+    workItems.forEach((w,i)=>{let b=sq.children[i];
+      if(!b){b=h('button','wsq');b.onclick=()=>{selItem=workItems[i]&&workItems[i].id;workChanged();};sq.appendChild(b);}
+      const cls='wsq '+w.state+(selItem===w.id?' sel':'');if(b.className!==cls)b.className=cls;
+      const tip='第'+w.id+'件・'+w.who+'・'+({running:'處理中',waiting:'等你判斷',done:'完成',failed:'沒做完'}[w.state]||w.state);
+      if(b.title!==tip){b.title=tip;b.setAttribute('aria-label',tip);}});
+    while(sq.children.length>workItems.length)sq.lastChild.remove();
+    const det=ib.querySelector('.wv-detail'),sel=workItems.find(w=>w.id===selItem);det.hidden=!sel;
+    if(sel)setText(det,'第'+sel.id+'件・交給「'+sel.who+'」'+(sel.about?'・'+sel.about:'')+(sel.interrupted?'（服務重開時中斷）':'')+'\n'+sel.task);
+    const waits=Object.values(pendQ).map(q=>Object.assign({kind:'question',chat},q)).concat(Object.values(pendA).map(a=>Object.assign({kind:'approval',chat},a)));
+    syncKeyed($('#wv-wait'),waits,x=>x.kind+':'+x.id,x=>decideCard(x,conv,null),()=>h('div','dq-empty','組員目前都照規則在做，沒有要你決定的事。'));
+    const used=Object.entries(rulesApplied).sort((a,b)=>b[1]-a[1]);const rb=$('#wv-rules-box');rb.hidden=!used.length;
+    syncSig(rb.lastChild,used,u=>u[0],u=>u.join(':')+ruleText(u[0]),u=>{const d=h('div','wv-rule');d.append(h('b',null,u[0]),h('span',null,ruleText(u[0])||'（規則已刪除）'),h('span','x','照辦'+u[1]+'次'));return d;});
+  }
+  function plainText(t){return String(t||'').replace(/[`*_#>\[\]]/g,'').replace(/\s+/g,' ').trim();}
+
+  // ---- rules page
+  let ruleFilter='all',ruleGroup='';
+  function fmtDay(ts){return ts?new Date(ts*1000).toLocaleDateString('zh-TW',{timeZone:'Asia/Taipei'}):'';}
+  async function renderRules(){
+    const data=await loadRules(),list=$('#rule-list'),sel=$('#rule-group');
+    const groups=[...new Set(data.groups.concat(...data.items.map(r=>r.groups||[])))].sort();
+    const keep=sel.value;sel.textContent='';sel.appendChild(h('option',null,'所有群組')).value='';
+    groups.forEach(g=>{const o=h('option',null,g);o.value=g;sel.appendChild(o);});sel.value=groups.includes(keep)?keep:'';ruleGroup=sel.value;
+    const shown=data.items.filter(r=>(ruleFilter==='mine'?r.mine:ruleFilter==='off'?r.active===false:true)&&(!ruleGroup||!(r.groups||[]).length||(r.groups||[]).includes(ruleGroup)))
+      .sort((a,b)=>(b.active!==false)-(a.active!==false)||(b.hits||0)-(a.hits||0));
+    setText($('#rule-count'),'共'+data.items.length+'條，顯示'+shown.length+'條');
+    list.textContent='';
+    if(!shown.length){list.appendChild(h('div','dempty',data.items.length?'沒有符合篩選的規則。':'還沒有規則。組員在「等你判斷」問你時，勾「以後同樣情況照這樣辦」，你的判斷就會記在這裡；也可以按「新增規則」直接寫。'));return;}
+    const head=h('div','rrow rhead');['編號','規則與適用群組','誰定的、從哪次判斷來','用了幾次',''].forEach(x=>head.appendChild(h('div',null,x)));list.appendChild(head);
+    shown.forEach(r=>list.appendChild(ruleRow(r,groups)));
+  }
+  function ruleRow(r,groups){
+    const row=h('div','rrow'+(r.active===false?' off':'')),body=h('div'),gc=h('div','gchips');
+    body.append(h('div','rt',r.text));(r.groups&&r.groups.length?r.groups:['所有群組']).forEach(g=>gc.appendChild(h('span',null,g)));
+    if(r.active===false)gc.appendChild(h('span',null,'已停用'));body.appendChild(gc);
+    const src=h('div');src.append(h('div',null,(r.author||'本機操作者')+'・'+fmtDay(r.created)));
+    const s=r.source||{};if(s.chat||s.about)src.appendChild(h('div','src','從'+(s.chat?'「'+s.chat+'」':'')+(s.about?s.about:'')+'的判斷來'+(s.answer?'：'+s.answer:'')));
+    const use=h('div');use.append(h('div',null,(r.hits||0)+'次'));if(r.last_used)use.appendChild(h('div','meta','上次'+ago(r.last_used)));
+    const acts=h('div','acts');
+    if(r.can_edit){
+      const e=h('button','linkbtn','修改'),t=h('button','linkbtn',r.active===false?'啟用':'停用'),d=h('button','linkbtn','刪除');
+      e.onclick=()=>row.replaceWith(ruleForm(r,groups));
+      t.onclick=()=>saveRule({action:'update',id:r.id,active:r.active===false},t);
+      d.onclick=async()=>{if(await askConfirm('刪除規則'+r.id+'？','刪掉後組員不會再照這條辦，套用次數也一起刪除，不能復原。若只是暫時不用，請改按「停用」。','刪除'))saveRule({action:'delete',id:r.id},d);};
+      acts.append(e,t,d);
+    }
+    row.append(h('div','rid',r.id),body,src,use,acts);return row;
+  }
+  async function saveRule(body,btn,errEl){
+    if(btn)btn.disabled=true;
+    try{await api('/api/rules',{method:'POST',body});ruleCache=null;await renderRules();return true;}
+    catch(e){if(btn)btn.disabled=false;if(errEl)errEl.textContent=e.message;else toast(e.message,true);return false;}
+  }
+  function ruleForm(r,groups){
+    const f=h('div','rform'),t=h('textarea','field'),gp=h('div','gpick'),err=h('div','err'),acts=h('div','acts');
+    t.rows=2;t.maxLength=300;t.value=r?r.text:'';t.placeholder='例：小額差異100元以內，視為四捨五入，照付';t.setAttribute('aria-label','規則內容');
+    const allL=h('label'),all=h('input');all.type='checkbox';all.checked=!r||!(r.groups||[]).length;allL.append(all,document.createTextNode('所有群組'));gp.append(h('span',null,'適用：'),allL);
+    const boxes=[...new Set(groups.concat(r?r.groups||[]:[]))].map(g=>{const l=h('label'),c=h('input');c.type='checkbox';c.value=g;c.checked=!!(r&&(r.groups||[]).includes(g));l.append(c,document.createTextNode(g));gp.appendChild(l);return c;});
+    const sync=()=>boxes.forEach(b=>{b.disabled=all.checked;});all.onchange=sync;sync();
+    const cancel=h('button','btn','取消'),ok=h('button','btn primary',r?'儲存':'新增');
+    cancel.onclick=()=>{if(r)renderRules();else $('#rule-form').textContent='';};
+    ok.onclick=async()=>{const gs=all.checked?[]:boxes.filter(b=>b.checked).map(b=>b.value);
+      if(!all.checked&&!gs.length){err.textContent='請勾選適用的群組，或勾「所有群組」';return;}
+      if(await saveRule(r?{action:'update',id:r.id,text:t.value,groups:gs}:{action:'add',text:t.value,groups:gs},ok,err)&&!r)$('#rule-form').textContent='';};
+    acts.append(cancel,ok);f.append(h('div','sect'),t,gp,err,acts);f.firstChild.append(h('h2',null,r?'修改規則'+r.id:'新增規則'),h('span','m','組長與組員做事前會先看到這條'));
+    setTimeout(()=>t.focus(),0);return f;
+  }
+  $('#rule-add').onclick=async()=>{const data=await loadRules();const box=$('#rule-form');box.textContent='';
+    box.appendChild(ruleForm(null,[...new Set(data.groups.concat(...data.items.map(r=>r.groups||[])))].sort()));};
+  $('#rule-seg').querySelectorAll('button').forEach(b=>b.onclick=()=>{ruleFilter=b.dataset.rf;$('#rule-seg').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));renderRules();});
+  $('#rule-group').onchange=()=>{ruleGroup=$('#rule-group').value;renderRules();};
+
   // ---- views --------------------------------------------------------------------------
   let fleetTimer=null;
   function showView(name){
-    view=name;['chat','fleet','admin','agent','team','group'].forEach(k=>{document.body.classList.toggle('view-'+k,k===name);const n=$('#nav-'+k);if(n)n.classList.toggle('on',k===name||(k==='team'&&name==='group'));});
+    view=name;['desk','chat','fleet','admin','agent','team','group','rules'].forEach(k=>{document.body.classList.toggle('view-'+k,k===name);const n=$('#nav-'+k);if(n)n.classList.toggle('on',k===name||(k==='team'&&name==='group'));});
     if(name==='team')renderMates();
     if(name==='group')renderGroupForm();
+    if(deskTimer){clearInterval(deskTimer);deskTimer=null;}
+    if(name==='desk'){renderDesk();deskTimer=setInterval(()=>{if(!document.hidden)renderDesk();},3000);}
+    if(name==='rules'){$('#rule-form').textContent='';renderRules();}
     if(fleetTimer){clearInterval(fleetTimer);fleetTimer=null;}
     if(name==='fleet'){renderFleet();loadUsage();fleetTimer=setInterval(()=>{if(!document.hidden)renderFleet();},2500);}
     if(name==='admin')admShow('mdl');
@@ -4386,11 +5033,13 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     if(name==='agent'){agShow(agTab,true);agTimer=setInterval(()=>{if(!document.hidden&&(agTab==='inbox'||agTab==='tickets'))agRefresh();},5000);}
   }
   $('#nav-chat').onclick=()=>showView('chat');
+  $('#nav-desk').onclick=()=>showView('desk');
+  $('#nav-rules').onclick=()=>showView('rules');
   $('#nav-fleet').onclick=()=>showView('fleet');
   $('#nav-admin').onclick=()=>showView('admin');
   $('#nav-agent').onclick=()=>showView('agent');
   $('#nav-team').onclick=()=>{loadMates();showView('team');};
-  $('#logo').onclick=e=>{e.preventDefault();showView('chat');};
+  $('#logo').onclick=e=>{e.preventDefault();showView(HOME());};
 
   // ---- fleet --------------------------------------------------------------------------
   function fmtState(s){return s==='running'?'執行中':s==='waiting'?'等你回應':'閒置';}
@@ -5343,7 +5992,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
   setInterval(()=>{if(!document.hidden&&!gateOn)refreshTasks();},5000);
 
   (async function init(){
-    showView('chat');
+    showView(HOME());
     setState('idle');renderChanges();autosize();
     // The saved credential must be loaded before any request goes out: the
     // file list used to race ahead without it, so a stored token was never
@@ -5353,7 +6002,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
     try{applyMeta(await api('/api/meta'));}
     catch(e){if(!gateOn)addError(e.message);return;}
     loadFiles();   // also decides whether the attach button is shown
-    refreshTasks(true);loadMates();loadModels();
+    refreshTasks(true);loadMates();loadModels();if(view==='desk')renderDesk();
     try{commands=await api('/api/commands');}catch(e){}
     input.focus();
     // A page left open across an upgrade keeps running the old interface: say so once, with a reload button.

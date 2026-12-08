@@ -324,10 +324,11 @@ def _prompt_approval(summary: str) -> bool:
     return answer.strip().lower().startswith("y")
 
 
-def _prompt_question(question: str, options: list[dict[str, str]]) -> str | None:
+def _prompt_question(question: str, options: list[dict[str, str]], meta: dict[str, str] | None = None) -> str | None:
     """ask_user in a terminal: numbered options, a number or free text back.
     The tool maps a bare number to that option's label."""
-    print(f"\n[question] {question}")
+    who = " ".join(v for v in ((meta or {}).get("who"), (meta or {}).get("about")) if v)
+    print(f"\n[question{' ' + who if who else ''}] {question}")
     for index, option in enumerate(options, 1):
         detail = f" -- {option['description']}" if option.get("description") else ""
         print(f"  {index}. {option['label']}{detail}")

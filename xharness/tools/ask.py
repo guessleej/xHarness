@@ -79,6 +79,10 @@ PARAMETERS = {
                 "required": ["label"],
             },
         },
+        "about": {
+            "type": "string",
+            "description": "Optional: which piece of work this is about, e.g. an item number or a name.",
+        },
     },
     "required": ["question", "options"],
 }
@@ -134,7 +138,9 @@ def _ask(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         return ToolResult(options, is_error=True)
     if ctx.ask is None:
         return ToolResult(NOBODY)
-    answer = resolve_answer(ctx.ask(question, options), options)
+    about = " ".join(str(args.get("about") or "").split())[:MAX_LABEL_CHARS]
+    answer = resolve_answer(ctx.ask(question, options, {"about": about}) if about else ctx.ask(question, options),
+                            options)
     if answer is None:
         return ToolResult(UNANSWERED)
     chosen = next((o for o in options if o["label"] == answer), None)
