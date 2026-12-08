@@ -3184,8 +3184,9 @@ body.work-on .conv-head{max-width:1180px}
   .convseg button{white-space:nowrap;padding:5px 9px}
   .conv-head .pill,#btn-export{display:none}
   .wv-head{padding:16px}
-  .wv-kpi{flex-wrap:nowrap;width:100%}
-  .wv-kpi div{flex:1;min-width:0;padding:6px 8px}
+  .wv-kpi{flex-wrap:nowrap;width:100%;gap:6px}
+  .wv-kpi div{flex:1;min-width:0;padding:6px 4px;text-align:center}
+  .wv-kpi span{white-space:nowrap}
   .wv-kpi b{font-size:20px}
   .thread,.landing{padding-left:14px;padding-right:14px}
   .composer-wrap{padding:0 10px 10px}
