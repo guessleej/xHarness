@@ -3167,6 +3167,7 @@ body.work-on .conv-head{max-width:1180px}
 /* ---- narrow screens -------------------------------------------------------------- */
 @media (max-width:899px){
   .modelchip{display:none}
+  .top>.grow{display:none}
   .tabs{flex:1;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}
   .tabs::-webkit-scrollbar{display:none}
 }
@@ -5081,7 +5082,7 @@ body.work-on .conv-head{max-width:1180px}
       const fc=$('#fleet-cnt');fc.hidden=!k.waiting;fc.textContent=k.waiting||'';
       const lh=$('#local-head'),head='本機：'+f.node+'|v'+f.version+'・'+f.model;
       if(lh.dataset.sig!==head){lh.dataset.sig=head;lh.textContent='';lh.append(h('h2',null,'本機：'+f.node),h('span','m','v'+f.version+'・'+f.model));}
-      syncCards($('#fleet-grid'),f.items,null,'本機還沒有任務。到「工作台」交代第一件事。');
+      syncCards($('#fleet-grid'),f.items,null,'本機還沒有任務。到「調度台」或「交談」交代第一件事。');
       const nb=$('#nodes');
       (f.nodes||[]).forEach(n=>{let sec=nb.querySelector('[data-node="'+CSS.escape(n.name)+'"]');
         if(!sec){sec=h('div');sec.dataset.node=n.name;sec.append(h('div','sect'),h('div','grid'));nb.appendChild(sec);}
