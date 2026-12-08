@@ -276,9 +276,9 @@ def collect(
         "rate_per_1k_tokens": rate,
         "estimate": round(totals["tokens"] / 1000 * float(rate), 2) if rate else None,
         "assumption": (
-            f"以設定值 cost_per_1k_tokens = {rate} 換算，地端自建推論不另計電力與折舊"
+            f"以設定值cost_per_1k_tokens = {rate}換算，地端自建推論不另計電力與折舊"
             if rate
-            else "本期未收集：設定檔未設 [telemetry] cost_per_1k_tokens，故不估算金額"
+            else "本期未收集：設定檔未設[telemetry] cost_per_1k_tokens，故不估算金額"
         ),
     }
 
@@ -353,10 +353,10 @@ def _outbound_posture(config: Any, users: UserStore | None) -> dict[str, Any]:
     except (RuntimeError, ValueError):
         active = None
     sandbox_detail = {
-        "require": f"沒有後端就拒絕啟動，目前生效的是 {active}。",
-        "auto": (f"目前生效的是 {active}。" if active
-                 else "這台機器沒有可用的沙箱後端（常見原因：未裝 bwrap，或 Ubuntu 24.04 停用了未授權的 user namespaces），bash 工具的指令並未被圈住。"),
-        "off": "沙箱關閉，bash 工具可以寫到工作目錄以外的任何地方。",
+        "require": f"沒有後端就拒絕啟動，目前生效的是{active}。",
+        "auto": (f"目前生效的是{active}。" if active
+                 else "這台機器沒有可用的沙箱後端（常見原因：未裝bwrap，或Ubuntu 24.04停用了未授權的user namespaces），bash工具的指令並未被圈住。"),
+        "off": "沙箱關閉，bash工具可以寫到工作目錄以外的任何地方。",
     }.get(mode, "設定值無法辨識。")
     items = [
         {
@@ -365,23 +365,23 @@ def _outbound_posture(config: Any, users: UserStore | None) -> dict[str, Any]:
             "detail": str((getattr(config, "provider", {}) or {}).get("base_url", "")).split("/v1")[0],
             "safe": True,
         },
-        {"name": "webfetch 對外抓取", "state": "on" if getattr(config, "webfetch", False) else "off",
+        {"name": "webfetch對外抓取", "state": "on" if getattr(config, "webfetch", False) else "off",
          "detail": "每次抓取都走審批", "safe": True},
         {"name": "真瀏覽器搜尋", "state": "on" if getattr(config, "browser", None) else "off",
-         "detail": "地端 camofox，不經第三方搜尋 API", "safe": True},
+         "detail": "地端camofox，不經第三方搜尋API", "safe": True},
         {"name": "共享任務板", "state": "on" if (getattr(config, "board", None) or {}).get("enabled") else "off",
          "detail": "只在這台機器上，標明哪些驗證是系統實際跑過的", "safe": True},
         {"name": "操作桌面", "state": "on" if getattr(config, "desktop_control", False) else "off",
          "detail": "每次看畫面與操作都要人核准" if getattr(config, "desktop_approval", True) else "走一般審批策略",
          "safe": bool(getattr(config, "desktop_approval", True))},
-        {"name": "MCP 外部工具", "state": "on" if getattr(config, "mcp_servers", None) else "off",
-         "detail": f"{len(getattr(config, 'mcp_servers', None) or {})} 個 server，未標唯讀者一律走審批", "safe": True},
+        {"name": "MCP外部工具", "state": "on" if getattr(config, "mcp_servers", None) else "off",
+         "detail": f"{len(getattr(config, 'mcp_servers', None) or {})}個server，未標唯讀者一律走審批", "safe": True},
         _channels_row(config),
         {"name": "沙箱", "state": f"{mode}（{active}）" if active else f"{mode}（無後端）",
          "detail": sandbox_detail, "safe": bool(active)},
         {"name": "使用者身分", "state": "on" if (users and users.enabled) else "off",
          "detail": "關閉時用量與稽核歸不到人", "safe": bool(users and users.enabled)},
-        {"name": "遙測外傳", "state": "off", "detail": "xHarness 不對外回傳任何使用資料", "safe": True},
+        {"name": "遙測外傳", "state": "off", "detail": "xHarness不對外回傳任何使用資料", "safe": True},
     ]
     return {"items": items, "unsafe": [item["name"] for item in items if not item["safe"]]}
 
@@ -395,8 +395,8 @@ def _channels_row(config: Any) -> dict[str, Any]:
     kinds = "、".join(sorted({TYPES.get(str(c.get("type")), str(c.get("type"))) for c in saved}))
     outside = [str(c.get("name")) for c in saved if c.get("include_text") and c.get("type") != "telegram"]
     count = len(saved) + (1 if config_bot else 0)
-    detail = (f"{count} 個（{kinds or 'Telegram'}）；Telegram 只服務已授權的對象，金鑰加密保存"
-              + (f"；{'、'.join(outside)} 會把回覆內容送到外部服務" if outside else "") if count else "未設定")
+    detail = (f"{count}個（{kinds or 'Telegram'}）；Telegram只服務已授權的對象，金鑰加密保存"
+              + (f"；{'、'.join(outside)}會把回覆內容送到外部服務" if outside else "") if count else "未設定")
     return {"name": "通知頻道", "state": "on" if count else "off", "detail": detail, "safe": not outside}
 
 
@@ -437,30 +437,30 @@ def _issues(
     if not (users and users.enabled):
         issues.append({
             "item": "用量歸不到人",
-            "detail": "尚未啟用 [auth]，本期所有用量都記在共用帳上，無法回答「誰用掉的」。",
-            "action": "在設定檔加入 [auth] 並建立帳號（xharness users add）。",
+            "detail": "尚未啟用[auth]，本期所有用量都記在共用帳上，無法回答「誰用掉的」。",
+            "action": "在設定檔加入[auth]並建立帳號（xharness users add）。",
         })
     elif unattributed["tokens"]:
         issues.append({
             "item": "仍有未歸戶用量",
-            "detail": f"本期有 {unattributed['tokens']} tokens／{unattributed['tasks']} 個任務落在共用目錄，多半來自直接執行 CLI 的人。",
-            "action": "請這些使用者改由 Web UI 登入後操作，或為排程任務建立專用帳號。",
+            "detail": f"本期有{unattributed['tokens']} tokens／{unattributed['tasks']}個任務落在共用目錄，多半來自直接執行CLI的人。",
+            "action": "請這些使用者改由Web UI登入後操作，或為排程任務建立專用帳號。",
         })
     for item in outbound["items"]:
         if item["safe"]:
             continue
         issues.append({
-            "item": f"{item['name']} 未達建議設定",
+            "item": f"{item['name']}未達建議設定",
             "detail": item["detail"],
-            "action": ("裝上 bwrap 並確認 user namespaces 可用，或依機關政策改寫 AppArmor profile；"
+            "action": ("裝上bwrap並確認user namespaces可用，或依機關政策改寫AppArmor profile；"
                        "見交付指南「沙箱」一節。" if item["name"] == "沙箱"
                        else "見「對外串接」一節的說明欄。"),
         })
     for node in machines["unreachable"]:
         issues.append({
             "item": f"節點無法連線：{node}",
-            "detail": "hub 這次彙整時連不上這個節點，它的用量沒有計入。",
-            "action": "確認該機器的 xharness-node 服務是否在跑。",
+            "detail": "hub這次彙整時連不上這個節點，它的用量沒有計入。",
+            "action": "確認該機器的xharness-node服務是否在跑。",
         })
     for node in machines["idle"]:
         if node != "本機":
@@ -471,15 +471,15 @@ def _issues(
             })
     if errors:
         issues.append({
-            "item": f"本期有 {errors} 次任務失敗",
+            "item": f"本期有{errors}次任務失敗",
             "detail": "任務在執行中丟出例外而中止。",
-            "action": "查對應 session 記錄的 error 事件。",
+            "action": "查對應session記錄的error事件。",
         })
     if failed_signins:
         issues.append({
-            "item": f"本期有 {failed_signins} 次登入失敗",
+            "item": f"本期有{failed_signins}次登入失敗",
             "detail": "少量屬正常打錯密碼；短時間大量失敗要視為嘗試入侵。",
-            "action": "查 access-audit.jsonl，必要時封鎖來源。",
+            "action": "查access-audit.jsonl，必要時封鎖來源。",
         })
     return issues
 
@@ -488,10 +488,10 @@ def _agent_lines(agents: dict[str, Any]) -> list[str]:
     if not agents.get("runs") and not (agents.get("discussions") or {}).get("count"):
         return []
     talk = agents.get("discussions") or {}
-    lines = [f"      其中代理：{agents['runs']:,} 次執行、{agents['tokens']:,} tokens；"
-             f"討論 {talk.get('count', 0)} 場、{talk.get('turns', 0)} 次發言、{talk.get('tokens', 0):,} tokens"]
-    lines += [f"      {row['role']:<16} {row['runs']:>4} 次 {row['tokens']:>10,} tokens"
-              + (f"  失敗 {row['failed']}" if row["failed"] else "") + (f"  被停止 {row['stopped']}" if row["stopped"] else "")
+    lines = [f"      其中代理：{agents['runs']:,}次執行、{agents['tokens']:,} tokens；"
+             f"討論{talk.get('count', 0)}場、{talk.get('turns', 0)}次發言、{talk.get('tokens', 0):,} tokens"]
+    lines += [f"      {row['role']:<16} {row['runs']:>4}次{row['tokens']:>10,} tokens"
+              + (f"  失敗{row['failed']}" if row["failed"] else "") + (f"  被停止{row['stopped']}" if row["stopped"] else "")
               for row in agents.get("by_role", [])[:5]]
     return lines
 
@@ -513,8 +513,8 @@ def _routing_lines(routing: dict[str, Any]) -> list[str]:
     if not routing.get("decisions") and not routing.get("refused"):
         return []
     where = "、".join(f"{WHERE_WORDS.get(k, k)} {v}" for k, v in sorted(routing["by_where"].items(), key=lambda kv: -kv[1]))
-    return [f"      其中自動路由：{routing['decisions']} 次決定（{where or '—'}）；含個資或本機檔案而不送外部模型 "
-            f"{routing['kept_off_external']} 次；備援切換 {routing['fallbacks']} 次；沒有模型能處理而拒絕 {routing['refused']} 次"]
+    return [f"      其中自動路由：{routing['decisions']}次決定（{where or '—'}）；含個資或本機檔案而不送外部模型"
+            f"{routing['kept_off_external']}次；備援切換{routing['fallbacks']}次；沒有模型能處理而拒絕{routing['refused']}次"]
 
 
 def format_report(report: dict[str, Any]) -> str:
@@ -522,35 +522,35 @@ def format_report(report: dict[str, Any]) -> str:
     people, spend, hosting = report["people"], report["spend"], report["hosting"]
     health = report["health"]
     lines = [
-        f"服務使用報告 — 近 {report['since']}（產生於 {report['generated'][:19].replace('T', ' ')} UTC）",
+        f"服務使用報告 — 近{report['since']}（產生於{report['generated'][:19].replace('T', ' ')} UTC）",
         "",
-        f"一、多少人在用：{people['active']} 人有實際用量，開通 {people['accounts']} 個帳號"
-        f"（停用 {people['disabled_accounts']} 個），身分驗證 {people['identity']}",
+        f"一、多少人在用：{people['active']}人有實際用量，開通{people['accounts']}個帳號"
+        f"（停用{people['disabled_accounts']}個），身分驗證{people['identity']}",
     ]
     for row in people["top"][:5]:
-        lines.append(f"      {row['user']:<16} {row['tokens']:>10,} tokens  {row['tasks']:>4} 任務")
+        lines.append(f"      {row['user']:<16} {row['tokens']:>10,} tokens  {row['tasks']:>4}任務")
     lines += [
         "",
-        f"二、花多少：{spend['tokens']:,} tokens、{spend['calls']:,} 次模型呼叫、{spend['tool_calls']:,} 次工具呼叫",
+        f"二、花多少：{spend['tokens']:,} tokens、{spend['calls']:,}次模型呼叫、{spend['tool_calls']:,}次工具呼叫",
         f"      {spend['cost']['assumption']}"
-        + (f"，估算 {spend['cost']['estimate']:,}" if spend["cost"]["estimate"] else ""),
+        + (f"，估算{spend['cost']['estimate']:,}" if spend["cost"]["estimate"] else ""),
         *_agent_lines(report.get("agents") or {}),
         *_decision_lines((report.get("agents") or {}).get("decisions") or {}),
         *_routing_lines(report.get("routing") or {}),
         "",
-        f"三、自建 vs 外購：地端自建 {hosting['self_hosted']['tokens']:,} tokens／"
-        f"外購 API {hosting['external']['tokens']:,} tokens"
-        + (f"／來源未記錄 {hosting['unknown']['tokens']:,} tokens（1.4.0 之前建立的工作階段沒有記端點）"
+        f"三、自建vs外購：地端自建{hosting['self_hosted']['tokens']:,} tokens／"
+        f"外購API {hosting['external']['tokens']:,} tokens"
+        + (f"／來源未記錄{hosting['unknown']['tokens']:,} tokens（1.4.0之前建立的工作階段沒有記端點）"
            if hosting["unknown"]["tokens"] else ""),
         "",
-        f"四、設備用到沒：設定 {report['machines']['configured_nodes']} 個節點"
-        + (f"，連不上 {len(report['machines']['unreachable'])} 個" if report["machines"]["unreachable"] else "，全部可連線"),
+        f"四、設備用到沒：設定{report['machines']['configured_nodes']}個節點"
+        + (f"，連不上{len(report['machines']['unreachable'])}個" if report["machines"]["unreachable"] else "，全部可連線"),
         "",
         "五、對外串接：" + "、".join(f"{item['name']}={item['state']}" for item in report["outbound"]["items"][:6]),
         "",
-        f"六、健康與治理：{health['errors']} 次任務失敗、{health['budget_stops']} 次預算中斷、"
-        f"{health['failed_signins']} 次登入失敗；回覆評價 {health.get('feedback', {}).get('up', 0)} 讚、"
-        f"{health.get('feedback', {}).get('down', 0)} 倒讚",
+        f"六、健康與治理：{health['errors']}次任務失敗、{health['budget_stops']}次預算中斷、"
+        f"{health['failed_signins']}次登入失敗；回覆評價{health.get('feedback', {}).get('up', 0)}讚、"
+        f"{health.get('feedback', {}).get('down', 0)}倒讚",
     ]
     if health["issues"]:
         for issue in health["issues"]:

@@ -152,13 +152,13 @@ def store(user: str | None, filename: str, data: bytes, rules: FileRules) -> dic
         raise UploadRefused(f"不接受這種副檔名：{name}")
     if len(data) > rules.max_file_bytes:
         raise UploadRefused(
-            f"檔案 {len(data) / 1048576:.1f} MB 超過單檔上限 {rules.max_file_bytes // 1048576} MB"
+            f"檔案{len(data) / 1048576:.1f} MB超過單檔上限{rules.max_file_bytes // 1048576} MB"
         )
     if not data:
         raise UploadRefused("檔案是空的")
     if total_bytes(user) + len(data) > rules.max_total_bytes:
         raise UploadRefused(
-            f"超過你的儲存上限 {rules.max_total_bytes // 1048576} MB，請先刪除用不到的檔案"
+            f"超過你的儲存上限{rules.max_total_bytes // 1048576} MB，請先刪除用不到的檔案"
         )
     os.makedirs(directory, exist_ok=True)
     path = unique_path(directory, name)

@@ -237,7 +237,7 @@ def build_docx(report: dict, output: str) -> str:
     document = Document()
     _style(document)
     today = datetime.now(timezone.utc).astimezone()
-    roc_date = f"{today.year - 1911} 年 {today.month} 月 {today.day} 日"
+    roc_date = f"{today.year - 1911}年{today.month}月{today.day}日"
 
     # --- cover: eyebrow, title, subtitle, company and date --------------
     for _ in range(4):
@@ -247,10 +247,10 @@ def build_docx(report: dict, output: str) -> str:
     _run(eyebrow, "服務使用報告", size=13, bold=True, color=BRAND)
     title = document.add_paragraph()
     title.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    _run(title, "xHarness 服務使用與治理報告", size=30, bold=True)
+    _run(title, "xHarness服務使用與治理報告", size=30, bold=True)
     subtitle = document.add_paragraph()
     subtitle.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    _run(subtitle, f"統計期間近 {report['since']}，數字全部由平台自身記錄計算", size=12, color=GREY)
+    _run(subtitle, f"統計期間近{report['since']}，數字全部由平台自身記錄計算", size=12, color=GREY)
     for _ in range(3):
         document.add_paragraph()
     footer = document.add_paragraph()
@@ -272,8 +272,8 @@ def build_docx(report: dict, output: str) -> str:
 
     heading(document, "ch1", CHAPTERS[0][1], 1)
     body(document, (
-        f"本期共有 {people['active']} 位使用者實際送出任務，平台開通 {people['accounts']} 個帳號"
-        f"（其中 {people['disabled_accounts']} 個已停用）。"
+        f"本期共有{people['active']}位使用者實際送出任務，平台開通{people['accounts']}個帳號"
+        f"（其中{people['disabled_accounts']}個已停用）。"
         + ("使用者身分驗證已啟用，每一筆用量都歸得到人。"
            if people["identity"] == "on"
            else "使用者身分驗證尚未啟用，因此本期用量無法回答「是誰用掉的」，這一點列在第六章。")
@@ -288,20 +288,20 @@ def build_docx(report: dict, output: str) -> str:
 
     heading(document, "ch2", CHAPTERS[1][1], 2)
     body(document, (
-        f"本期累計 {spend['tokens']:,} tokens，分佈在 {spend['tasks']:,} 個任務、"
-        f"{spend['calls']:,} 次模型呼叫與 {spend['tool_calls']:,} 次工具呼叫。"
+        f"本期累計{spend['tokens']:,} tokens，分佈在{spend['tasks']:,}個任務、"
+        f"{spend['calls']:,}次模型呼叫與{spend['tool_calls']:,}次工具呼叫。"
     ))
     body(document, spend["cost"]["assumption"]
-         + (f"，以此換算本期約 {spend['cost']['estimate']:,}。" if spend["cost"]["estimate"] else "。"))
+         + (f"，以此換算本期約{spend['cost']['estimate']:,}。" if spend["cost"]["estimate"] else "。"))
     table(document, ["模型", "使用過的工作階段數"],
           [[name, count] for name, count in spend["models"]] or [["本期無資料", "0"]])
     routing = report.get("routing") or {}
     if routing.get("decisions") or routing.get("refused"):
         names = {"local": "本機", "private": "私有雲", "public": "外部"}
         body(document, (
-            f"本期自動路由做了 {routing['decisions']} 次決定。含個資、機密或本機檔案的請求有 "
-            f"{routing['kept_off_external']} 次依規則不送外部模型；有 {routing['fallbacks']} 次因為模型連不上改用備援；"
-            f"{routing['refused']} 次沒有任何模型可以處理而拒絕（不會改送到被規則排除的模型）。"
+            f"本期自動路由做了{routing['decisions']}次決定。含個資、機密或本機檔案的請求有"
+            f"{routing['kept_off_external']}次依規則不送外部模型；有{routing['fallbacks']}次因為模型連不上改用備援；"
+            f"{routing['refused']}次沒有任何模型可以處理而拒絕（不會改送到被規則排除的模型）。"
         ))
         table(document, ["模型", "次數"], [[name, count] for name, count in sorted(
             routing["by_model"].items(), key=lambda kv: -kv[1])] or [["本期無資料", 0]])
@@ -311,8 +311,8 @@ def build_docx(report: dict, output: str) -> str:
     talk = agents.get("discussions") or {}
     if agents.get("runs") or talk.get("count"):
         body(document, (
-            f"其中 {agents.get('tokens', 0):,} tokens 由代理用掉：子代理、工作流程步驟與討論參與者共執行 "
-            f"{agents.get('runs', 0):,} 次；代理之間的討論共 {talk.get('count', 0)} 場、{talk.get('turns', 0)} 次發言、"
+            f"其中{agents.get('tokens', 0):,} tokens由代理用掉：子代理、工作流程步驟與討論參與者共執行"
+            f"{agents.get('runs', 0):,}次；代理之間的討論共{talk.get('count', 0)}場、{talk.get('turns', 0)}次發言、"
             f"{talk.get('tokens', 0):,} tokens（含主持人）。下表依代理角色拆開，失敗與被停止的次數一併列出。"
         ))
         table(document, ["代理角色", "執行次數", "tokens", "模型呼叫", "失敗", "被停止"],
@@ -334,10 +334,10 @@ def build_docx(report: dict, output: str) -> str:
     if spaces:
         held = sum(spaces.get(k, 0) for k in ("check-failed", "conflict", "denied", "kept"))
         body(document, (
-            f"代理在各自獨立的工作區改程式共 {sum(spaces.values())} 次：{spaces.get('integrated', 0)} 次通過檢查、套回工作目錄；"
-            f"{spaces.get('integrated-unchecked', 0)} 次沒有指定檢查就直接套回；"
-            f"{held} 次沒有套回（檢查沒過、與其他代理的修改衝突、使用者不同意，或代理沒做完），改動保留成分支供人檢視；"
-            f"{spaces.get('no-changes', 0)} 次沒有改到檔案。"
+            f"代理在各自獨立的工作區改程式共{sum(spaces.values())}次：{spaces.get('integrated', 0)}次通過檢查、套回工作目錄；"
+            f"{spaces.get('integrated-unchecked', 0)}次沒有指定檢查就直接套回；"
+            f"{held}次沒有套回（檢查沒過、與其他代理的修改衝突、使用者不同意，或代理沒做完），改動保留成分支供人檢視；"
+            f"{spaces.get('no-changes', 0)}次沒有改到檔案。"
         ))
         words = {"integrated": "通過檢查並套回", "integrated-unchecked": "未指定檢查，直接套回",
                  "kept": "代理沒做完，保留成分支",
@@ -350,34 +350,34 @@ def build_docx(report: dict, output: str) -> str:
         outcomes = resident.get("byOutcome") or {}
         median = resident.get("medianMinutes")
         body(document, (
-            f"常駐代理本期收到 {resident['triggers']:,} 則事件（GitHub 與群組訊息、CI 結果），做出 {resident['decisions']:,} 個判斷，"
-            f"接下 {resident['accepted']:,} 件工作；觀察模式下另有 {resident['wouldAccept']:,} 件「本來會接」的紀錄供核對。"
-            f"本期開了 {resident['tickets']:,} 張工單、結束 {resident['ended']:,} 張"
-            + (f"，從接單到結束的中位數 {median} 分鐘" if median is not None else "")
-            + f"；對外留言送出 {resident['repliesSent']:,} 則，被拒絕或無法送達 {resident['repliesDropped']:,} 則，"
-            f"開出 {resident['pullRequests']:,} 個 PR。"
+            f"常駐代理本期收到{resident['triggers']:,}則事件（GitHub與群組訊息、CI結果），做出{resident['decisions']:,}個判斷，"
+            f"接下{resident['accepted']:,}件工作；觀察模式下另有{resident['wouldAccept']:,}件「本來會接」的紀錄供核對。"
+            f"本期開了{resident['tickets']:,}張工單、結束{resident['ended']:,}張"
+            + (f"，從接單到結束的中位數{median}分鐘" if median is not None else "")
+            + f"；對外留言送出{resident['repliesSent']:,}則，被拒絕或無法送達{resident['repliesDropped']:,}則，"
+            f"開出{resident['pullRequests']:,}個PR。"
         ))
-        names = {"completed": "完成", "merged": "PR 已合併", "closed": "PR 被關閉", "dropped": "不需處理", "stopped": "被人停止"}
+        names = {"completed": "完成", "merged": "PR已合併", "closed": "PR被關閉", "dropped": "不需處理", "stopped": "被人停止"}
         table(document, ["工單結果", "張數"], [[names[k], outcomes.get(k, 0)] for k in names])
 
     heading(document, "ch3", CHAPTERS[2][1], 3)
     total = hosting["self_hosted"]["tokens"] + hosting["external"]["tokens"]
     share = f"{hosting['self_hosted']['tokens'] / total * 100:.1f}%" if total else "本期未收集"
     body(document, (
-        f"地端自建推論處理了 {hosting['self_hosted']['tokens']:,} tokens，外購 API 處理了 "
-        f"{hosting['external']['tokens']:,} tokens，自建佔比 {share}。"
-        + (f"另有 {hosting['unknown']['tokens']:,} tokens 的來源未記錄，屬於升級前建立的工作階段。"
+        f"地端自建推論處理了{hosting['self_hosted']['tokens']:,} tokens，外購API處理了"
+        f"{hosting['external']['tokens']:,} tokens，自建佔比{share}。"
+        + (f"另有{hosting['unknown']['tokens']:,} tokens的來源未記錄，屬於升級前建立的工作階段。"
            if hosting["unknown"]["tokens"] else "")
     ))
     table(document, ["來源", "tokens", "工作階段"],
           [["地端自建", f"{hosting['self_hosted']['tokens']:,}", hosting["self_hosted"]["sessions"]],
-           ["外購 API", f"{hosting['external']['tokens']:,}", hosting["external"]["sessions"]],
+           ["外購API", f"{hosting['external']['tokens']:,}", hosting["external"]["sessions"]],
            ["來源未記錄", f"{hosting['unknown']['tokens']:,}", hosting["unknown"]["sessions"]]])
 
     heading(document, "ch4", CHAPTERS[3][1], 4)
     body(document, (
-        f"平台設定了 {machines['configured_nodes']} 個運算節點。"
-        + (f"本期有 {len(machines['unreachable'])} 個節點無法連線："
+        f"平台設定了{machines['configured_nodes']}個運算節點。"
+        + (f"本期有{len(machines['unreachable'])}個節點無法連線："
            + "、".join(machines["unreachable"]) + "。" if machines["unreachable"] else "本期全部節點皆可連線。")
     ))
     table(document, ["節點", "可連線", "tokens", "對話數"],
@@ -406,15 +406,15 @@ def build_docx(report: dict, output: str) -> str:
         return moment.astimezone(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
 
     body(document, (
-        f"本期記錄到 {health['errors']} 次任務失敗、{health['budget_stops']} 次因預算或配額中斷、"
-        f"{health['failed_signins']} 次登入失敗（其中 {health['lockouts']} 次觸發帳號暫時鎖定）。"
+        f"本期記錄到{health['errors']}次任務失敗、{health['budget_stops']}次因預算或配額中斷、"
+        f"{health['failed_signins']}次登入失敗（其中{health['lockouts']}次觸發帳號暫時鎖定）。"
     ))
     feedback = health.get("feedback") or {}
     rated = int(feedback.get("up", 0)) + int(feedback.get("down", 0))
     if rated:
         body(document, (
-            f"使用者對回覆的評價：{feedback['up']} 則有幫助、{feedback['down']} 則沒幫助"
-            f"（有評價的回覆中 {round(feedback['up'] / rated * 100)}% 有幫助）。"
+            f"使用者對回覆的評價：{feedback['up']}則有幫助、{feedback['down']}則沒幫助"
+            f"（有評價的回覆中{round(feedback['up'] / rated * 100)}% 有幫助）。"
             "評價只是給人看的紀錄，不會回到模型；以下是最近幾則「沒幫助」的備註，可用來決定調整哪類任務的說明或技能。"
         ))
         if feedback.get("notes"):

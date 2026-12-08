@@ -38,16 +38,16 @@ SETUP_HTML = """<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
 .card{max-width:720px;margin:0 auto;background:#fff;border-radius:16px;padding:32px 36px;box-shadow:0 12px 32px rgba(22,32,42,.11)}
 h1{color:#bf181f;font-size:26px;margin:0 0 8px}p{margin:8px 0}code,pre{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:14px}
 pre{background:#f4f7f9;border-radius:10px;padding:14px 16px;overflow:auto}</style></head><body><div class="card">
-<h1>xHarness 還沒有設定</h1>
+<h1>xHarness還沒有設定</h1>
 <p>{error}</p>
-<p>請建立設定檔 <code>{path}</code>，內容至少要有一個模型端點，例如：</p>
+<p>請建立設定檔<code>{path}</code>，內容至少要有一個模型端點，例如：</p>
 <pre>default_provider = "local"
 approval = "prompt"
 
 [providers.local]
 base_url = "http://127.0.0.1:8080/v1"
 model = "your-model-id"</pre>
-<p>存檔後重新開啟 xHarness 即可。完整範例見 repo 內的 <code>xharness.example.zh.toml</code>。</p>
+<p>存檔後重新開啟xHarness即可。完整範例見repo內的<code>xharness.example.zh.toml</code>。</p>
 </div></body></html>"""
 
 

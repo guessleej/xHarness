@@ -477,7 +477,7 @@ class Router:
         parts.append(f"難度{LEVEL_NAMES[plan.level]}（{'小模型判斷' if plan.source == 'decider' else '規則判斷'}）")
         if cand.strength < plan.level:
             parts.append("沒有夠強的模型，用最強的")
-        parts.append(f"選 {cand.name}（{WHERE_NAMES[cand.where]}）")
+        parts.append(f"選{cand.name}（{WHERE_NAMES[cand.where]}）")
         return "；".join(parts)
 
     def explain(self, text: str, *, tools: bool = True, decide: bool = False) -> dict[str, Any]:
@@ -540,7 +540,7 @@ class Router:
         if self.ctx is None or plan.source == "plain" or not (plan.fresh or tried or self._notified != cand.name):
             return
         self._notified = cand.name
-        reason = (f"{'、'.join(tried)} 連不上，改用 {cand.name}" if tried else self._explain(plan, cand))
+        reason = (f"{'、'.join(tried)}連不上，改用{cand.name}" if tried else self._explain(plan, cand))
         self.ctx.emit("router/decision", {
             "provider": cand.name, "model": cand.adapter.model, "where": cand.where, "level": plan.level,
             "reason": reason, "excluded": [{"provider": n, "why": w} for n, w in plan.excluded], "fallback": bool(tried)})
@@ -555,7 +555,7 @@ class Router:
                  "level": plan.level, "source": plan.source, "fresh": plan.fresh,
                  "excluded": [{"provider": n, "why": w} for n, w in plan.excluded],
                  "sensitive": plan.sensitive, "tainted": plan.tainted, "tried": tried,
-                 "reason": self._explain(plan, cand) + (f"（{'、'.join(tried)} 連不上，改用備援）" if tried else "")}
+                 "reason": self._explain(plan, cand) + (f"（{'、'.join(tried)}連不上，改用備援）" if tried else "")}
         self.last = event
         self._log(event)
 
@@ -565,7 +565,7 @@ class Router:
             names = "、".join(n for n, w in plan.excluded if w == code)
             why.append(f"{names}：{REASON_TEXT[code]}")
         extra = f"（內容含：{'、'.join(plan.sensitive)}）" if plan.sensitive else ""
-        hint = f" 你指定了 {self.pinned.name}；用 /model auto 回到自動路由。" if self.pinned else ""
+        hint = f" 你指定了{self.pinned.name}；用「/model auto」回到自動路由。" if self.pinned else ""
         return "沒有模型可以處理這個請求，沒有改送到被排除的模型。" + extra + " ".join(why) + hint
 
     def status(self) -> dict[str, Any]:

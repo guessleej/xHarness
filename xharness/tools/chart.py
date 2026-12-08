@@ -218,7 +218,7 @@ def _validate(args: dict[str, Any]) -> tuple[str, str, list[str], list[dict[str,
             return f"series {s.get('name')!r}: values must be numbers"
         if len(values) != len(labels) or not all(math.isfinite(v) for v in values):
             return f"series {s.get('name')!r}: needs {len(labels)} finite numbers, one per label"
-        series.append({"name": str(s.get("name") or f"系列 {len(series) + 1}"), "values": values})
+        series.append({"name": str(s.get("name") or f"系列{len(series) + 1}"), "values": values})
     title = str(args.get("title") or "").strip()
     if not title:
         return "title is required: say what the chart shows"

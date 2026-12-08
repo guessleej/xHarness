@@ -92,7 +92,7 @@ def deterministic_plan(topic: str, memories: list[Memory]) -> Plan:
             # Similar text is not the same fact: keep the older wording, but
             # labelled with its source and date so a contradiction stays visible.
             stamp = drop.updated[:10] or "unknown date"
-            body += f"\n\n---\n併入自 {drop.name}（{stamp}，較舊）：\n{drop.body.strip()}"
+            body += f"\n\n---\n併入自{drop.name}（{stamp}，較舊）：\n{drop.body.strip()}"
         plan.merges.append(
             Merge(
                 into=keep.name,
@@ -117,10 +117,10 @@ def _topic_dump(memories: list[Memory]) -> str:
 
 LLM_INSTRUCTIONS = (
     "你是記憶管理員。下面是同一主題的所有記憶。找出重複、互相矛盾、或已過時的項目，提出整併計畫。"
-    "只回覆一個 JSON 物件，格式：\n"
+    "只回覆一個JSON物件，格式：\n"
     '{"merges":[{"into":"目標名稱","from":["被併入的名稱"],"description":"一句描述","content":"合併後內容","reason":"為什麼"}],'
     '"deletes":[{"name":"要刪的名稱","reason":"為什麼"}],"notes":["其他觀察"]}\n'
-    "規則：只能使用下面出現過的名稱；矛盾時保留較新的（updated 較晚）並在 reason 說明；沒有需要整併就回空陣列。"
+    "規則：只能使用下面出現過的名稱；矛盾時保留較新的（updated較晚）並在reason說明；沒有需要整併就回空陣列。"
 )
 
 
@@ -216,8 +216,8 @@ def apply_plan(store: MemoryStore, plan: Plan, actor: dict[str, Any] | None = No
 
 VERIFY_INSTRUCTIONS = (
     "你是記憶稽核員。下面第一段是一則久未確認的記憶，第二段是同主題較新的記憶（證據）。"
-    "只根據證據判斷這則記憶是否仍然成立：若證據沒有與它矛盾，回 verify；若證據明確與它矛盾，回 contradicted；"
-    "若證據不足以判斷，回 unknown。只回覆一個 JSON 物件：{\"verdict\":\"verify|contradicted|unknown\",\"reason\":\"一句話\"}"
+    "只根據證據判斷這則記憶是否仍然成立：若證據沒有與它矛盾，回verify；若證據明確與它矛盾，回contradicted；"
+    "若證據不足以判斷，回unknown。只回覆一個JSON物件：{\"verdict\":\"verify|contradicted|unknown\",\"reason\":\"一句話\"}"
 )
 
 

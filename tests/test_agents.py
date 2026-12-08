@@ -255,7 +255,7 @@ def test_roundtable_ends_when_a_round_has_nothing_new(tmp_path):
     assert [t["speaker"] for t in turns] == ["甲", "乙", "丙", "甲", "乙", "丙"]
     end = log.of("discussion-end")[0]
     assert end["reason"] == "converged" and end["turns"] == 6 and "丙認為數據不夠" in end["summary"]
-    assert "整輪都沒有新意見" in out.output and "[第 1 輪] 丙：丙：不同意" in out.output
+    assert "整輪都沒有新意見" in out.output and "[第1輪] 丙：丙：不同意" in out.output
     # Each participant is told only what was said since its last turn.
     second = llm.asked("You are 甲,")[1]["messages"][-1]["content"]
     assert "Since you last spoke" in second and "乙：同意" in second and "甲：先看" not in second
@@ -401,7 +401,7 @@ def test_export_and_report_include_discussions_and_agents(tmp_path):
     h = build(llm, tmp_path, ("discussion", discussion_plugin()), log=log)
     run_room(h, tmp_path, topic="要不要開夜間班", participants=["甲", "乙"], rounds=1)
     text = export_markdown("d1", None)
-    assert "## 圓桌討論：要不要開夜間班" in text and "**第 1 輪・乙**" in text and "乙的看法" in text
+    assert "## 圓桌討論：要不要開夜間班" in text and "**第1輪・乙**" in text and "乙的看法" in text
     assert "兩人看法不同" in text and "## 代理執行紀錄" in text
     from datetime import datetime, timezone
     report = collect(ResolvedConfig(provider={"base_url": "http://x/v1", "model": "fake"}, provider_name="fake"),
@@ -409,7 +409,7 @@ def test_export_and_report_include_discussions_and_agents(tmp_path):
     agents = report["agents"]
     assert agents["runs"] == 2 and agents["discussions"]["count"] == 1 and agents["discussions"]["turns"] == 2
     assert agents["by_role"][0]["role"].startswith("（未指定角色的討論參與者")
-    assert "討論 1 場" in format_report(report)
+    assert "討論1場" in format_report(report)
 
 
 def test_agents_command_lists_roles_and_stops(tmp_path):
@@ -422,7 +422,7 @@ def test_agents_command_lists_roles_and_stops(tmp_path):
     child = Agent(h.ctx, AgentOptions())
     h.ctx.get("agents").start(child, "c")
     assert "c（子代理）" in dispatch(host, "/agents").text
-    assert "1 個代理" in dispatch(host, "/agents stop").text and child.stop_requested
+    assert "1個代理" in dispatch(host, "/agents stop").text and child.stop_requested
 
 
 def test_web_lists_agents_stops_them_with_the_conversation(tmp_path, monkeypatch):
@@ -501,8 +501,8 @@ def test_a_speaker_quoting_figures_unchecked_is_sent_to_look_them_up(tmp_path):
     assert any("84" in n["text"] for n in log.of("discussion-note"))
     # 95% became a source once the analyst read the file, so the sceptic's quote stands.
     assert second["unverified"] == [] and not second["rechecked"]
-    assert "主持人註記：結論中的 42" in log.of("discussion-end")[0]["summary"]
-    assert "主持人註記：結論中的 42" in out.output
+    assert "主持人註記：結論中的42" in log.of("discussion-end")[0]["summary"]
+    assert "主持人註記：結論中的42" in out.output
 
 
 def test_a_speaker_without_tools_is_marked_not_retried(tmp_path):
@@ -512,7 +512,7 @@ def test_a_speaker_without_tools_is_marked_not_retried(tmp_path):
     out = run_room(h, tmp_path, topic="t", participants=["甲", "乙"], rounds=1)
     first = log.of("discussion-turn")[0]
     assert first["unverified"] == ["42", "48"] and not first["rechecked"]
-    assert "主持人註記：42、48 在查到的資料裡找不到原文" in out.output
+    assert "主持人註記：42、48在查到的資料裡找不到原文" in out.output
     assert "主持人註記" in llm.asked("You are 乙,")[0]["messages"][-1]["content"]   # the next speaker is warned
     assert "不可寫成共識" in llm.asked("closing summary")[0]["messages"][-1]["content"]
 
@@ -787,7 +787,7 @@ def test_consensus_that_only_one_participant_said_is_marked():
     one = tag_one_sided("共識：\n- 每年 120 人報到\n分歧：\n- 甲說 120 人", [{"speaker": "甲", "text": "每年 120 人"},
                                                                      {"speaker": "乙", "text": "同意"}])
     lines = one.split("\n")
-    assert "只出現在 甲 的發言" in lines[1] and "只出現在" not in lines[3]          # only consensus lines are checked
+    assert "只出現在甲的發言" in lines[1] and "只出現在" not in lines[3]          # only consensus lines are checked
 
 
 def test_review_stops_when_the_draft_no_longer_changes_and_returns_the_real_draft(tmp_path):

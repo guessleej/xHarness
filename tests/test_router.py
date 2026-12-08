@@ -404,7 +404,7 @@ def test_an_agent_task_is_routed_logged_and_charged_to_the_model_that_answered()
     assert agent.run("你好") == "小模型答" and agent.run("請重構這個模組") == "大模型答"
     routes = log.of("route")
     assert [(e["provider"], e["fresh"]) for e in routes] == [("local", True), ("cloud", True)]
-    assert routes[1]["excluded"] == [] and "選 cloud（外部）" in routes[1]["reason"]
+    assert routes[1]["excluded"] == [] and "選cloud（外部）" in routes[1]["reason"]
     tags = [e["model"] for e in log.of("telemetry")]
     assert tags == ["tiny-x", "huge-y"]
 
@@ -490,7 +490,7 @@ cost = 5
 ''', encoding="utf-8")
     assert main(["--config", str(path), "route", "請重構這個模組，學生 A123456789"]) == 0
     out = capsys.readouterr().out
-    assert "選擇：local" in out and "身分證字號" in out and "排除 cloud：" in out and "個資" in out
+    assert "選擇：local" in out and "身分證字號" in out and "排除cloud：" in out and "個資" in out
     assert main(["--config", str(path), "route", "請重構這個模組"]) == 0
     assert "選擇：cloud" in capsys.readouterr().out
     off = tmp_path / "off.toml"
@@ -520,7 +520,7 @@ def test_routing_shows_up_in_the_usage_report(tmp_path, monkeypatch):
     routing = report["routing"]
     assert routing["decisions"] == 2 and routing["by_model"] == {"local": 1, "private": 1} and routing["fallbacks"] == 1
     assert routing["refused"] == 1 and routing["kept_off_external"] == 2 and routing["by_where"] == {"local": 1, "private": 1}
-    assert "自動路由：2 次決定" in format_report(report)
+    assert "自動路由：2次決定" in format_report(report)
 
 
 def test_the_security_check_reads_the_routing_setup():

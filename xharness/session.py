@@ -293,22 +293,22 @@ def export_markdown(session_id: str, user: str | None) -> str | None:
                                       else f"（{p.get('stance') or p.get('role')}）" if p.get("stance") or p.get("role") else "")
                 for p in event.get("participants") or [])
             lines += [f"## {mode}：{event.get('topic')}", "", f"- 討論編號：{event.get('room')}", f"- 參與者：{people}",
-                      f"- 上限：{event.get('rounds')} 輪、{int(event.get('max_tokens') or 0):,} token", ""]
+                      f"- 上限：{event.get('rounds')}輪、{int(event.get('max_tokens') or 0):,} token", ""]
         elif kind == "discussion-turn":
-            used = f"（查了 {'、'.join(event['tools'])}）" if event.get("tools") else ""
+            used = f"（查了{'、'.join(event['tools'])}）" if event.get("tools") else ""
             where = (f"・{event.get('team')}{'組內' if event.get('scope') == 'caucus' else '代表發言'}" if event.get("team") else "")
-            where += f"（來自 {event['remote']}，數字由對方查核）" if event.get("remote") else ""
-            lines += [f"**第 {event.get('round')} 輪{where}・{event.get('speaker')}**{used}　{_taipei(str(event.get('ts', '')))}",
+            where += f"（來自{event['remote']}，數字由對方查核）" if event.get("remote") else ""
+            lines += [f"**第{event.get('round')}輪{where}・{event.get('speaker')}**{used}　{_taipei(str(event.get('ts', '')))}",
                       "", str(event.get("text") or ""), ""]
             if event.get("unverified"):
-                lines += [f"> 未查證：{'、'.join(event['unverified'])} 在查到的資料裡找不到原文"
+                lines += [f"> 未查證：{'、'.join(event['unverified'])}在查到的資料裡找不到原文"
                           + ("（已要求先查證）" if event.get("rechecked") else ""), ""]
             if event.get("uncited"):
                 lines += [f"> 未查證出處：{'、'.join(event['uncited'])}", ""]
         elif kind == "discussion-note":
             lines += [f"> {event.get('text')}", ""]
         elif kind == "discussion-end":
-            lines += [f"### 討論結論（{event.get('turns')} 次發言、{int(event.get('tokens') or 0):,} token、"
+            lines += [f"### 討論結論（{event.get('turns')}次發言、{int(event.get('tokens') or 0):,} token、"
                       f"結束原因：{event.get('reason')}）", "", str(event.get("summary") or ""), ""]
     runs = [e for e in events if e.get("type") == "agent-run"]
     if runs:

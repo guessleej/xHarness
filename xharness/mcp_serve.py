@@ -84,7 +84,7 @@ class McpServer:
         self.next_id += 1
         ask_id = f"xh-{self.next_id}"
         self._send({"id": ask_id, "method": "elicitation/create", "params": {
-            "message": "xHarness 要先問你：\n" + summary,
+            "message": "xHarness要先問你：\n" + summary,
             "requestedSchema": {"type": "object", "properties": {
                 "allow": {"type": "boolean", "title": "允許這個動作", "description": "勾選才會執行"}},
                 "required": ["allow"]},

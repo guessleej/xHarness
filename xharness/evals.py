@@ -96,7 +96,7 @@ def _judge(harness: Harness, prompt: str, answer: str, rubric: str) -> tuple[boo
     llm = harness.ctx.get("llm")
     question = (
         f"任務：{prompt}\n\n回答：{answer}\n\n評分標準：{rubric}\n\n"
-        "若回答符合評分標準，只回覆 PASS；否則只回覆 FAIL。"
+        "若回答符合評分標準，只回覆PASS；否則只回覆FAIL。"
     )
     turn = llm.stream([{"role": "user", "content": question}], [])
     verdict = turn.content.strip().upper()
