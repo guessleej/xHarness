@@ -3086,7 +3086,8 @@ body:not(.work-on) .workview,body.landing .workview{display:none}
   background:radial-gradient(rgba(191,24,31,.26),transparent 65%);animation:drift 26s ease-in-out infinite}
 .wv-head .row{position:relative;display:flex;gap:18px;align-items:flex-end;flex-wrap:wrap}
 .wv-head .eyebrow{color:#ffb3b6;font-size:14px;font-weight:700}
-.wv-head h2{margin:2px 0 0;font-size:22px;line-height:1.35}
+.wv-head h2{margin:2px 0 0;font-size:22px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+body.work-on .conv-head{max-width:1180px}
 .wv-head .lead{font-size:15px;color:#c3ccd5;margin-top:2px}
 .wv-kpi{display:flex;gap:8px;flex-wrap:wrap}
 .wv-kpi div{background:rgba(255,255,255,.08);border-radius:12px;padding:6px 14px;min-width:88px}
@@ -4935,8 +4936,8 @@ body:not(.work-on) .workview,body.landing .workview{display:none}
     if(!ans.hidden&&ans.dataset.sig!==lastAnswer){ans.dataset.sig=lastAnswer;const a=ans.lastChild;a.textContent='';a.appendChild(md(lastAnswer));}
     const people=peopleOf(chat).map(n=>{
       const mine=workItems.filter(w=>w.who===n),cur=[...mine].reverse().find(w=>w.state==='running'||w.state==='waiting');
-      const lead=n===chat.lead,state=cur?cur.state:(lead&&running&&!(c.running+c.waiting)?'running':'idle');
-      return {n,lead,state,task:cur?cur.task:(lead?(running?'調度與整合':'等你交代'):(mine.length?'交回'+mine.filter(w=>w.state==='done').length+'件':'還沒派到工作')),
+      const lead=n===chat.lead,state=cur?cur.state:(lead&&running?'running':'idle');
+      return {n,lead,state,task:cur?cur.task:(lead?(running?(c.running+c.waiting?'等組員交回成果':'調度與整合'):'等你交代'):(mine.length?'交回'+mine.filter(w=>w.state==='done').length+'件':'還沒派到工作')),
         done:mine.filter(w=>w.state==='done').length,all:mine.length};});
     syncSig(box.querySelector('.wv-mates'),people,p=>p.n,p=>JSON.stringify(p),p=>{
       const m=mateOf(p.n),d=h('div','wv-mate'),hd=h('div','hd'),nm=h('div');nm.style.minWidth='0';nm.style.flex='1';

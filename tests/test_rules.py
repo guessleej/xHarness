@@ -96,9 +96,9 @@ class Team(Fake):
         return AssistantTurn(content="依規則R1處理：照付。", usage=Usage(5, 5))
 
 
-def team_app(tmp_path):
+def team_app(tmp_path, llm=None):
     app, _ = make_app(tmp_path)
-    llm = Team()
+    llm = llm or Team()
     factory = app.harness_factory
 
     def build(resume, user=None):
@@ -150,6 +150,44 @@ def test_a_member_asks_and_the_answer_becomes_a_rule(tmp_path):
     again, _ = make_app(tmp_path)
     resumed = again.create(resume=conv.session_id, user=ALICE)
     assert [w["state"] for w in resumed.work] == ["done"] and resumed.rules_applied == {"R1": 1}
+
+
+class Quiet(Team):
+    """Member b never calls ask_user; it only writes that the person should confirm."""
+
+    def stream(self, messages, tools, on_delta=None):
+        system = messages[0]["content"] if messages[0]["role"] == "system" else ""
+        if "的組長" in system:
+            return super().stream(messages, tools, on_delta)
+        last = messages[-1]["content"] if messages[-1]["role"] == "user" else ""
+        if "只回一個JSON" in last:
+            return AssistantTurn(content='好的：{"needs":[{"about":"第37張・大同文具","question":"多收5%運費，要照付嗎？",'
+                                         '"options":["照付","退回"]},{"question":""}]}', usage=Usage(5, 5))
+        if last.startswith("使用者的判斷"):
+            self.told = last
+            return AssistantTurn(content="第37張退回。", usage=Usage(5, 5))
+        return AssistantTurn(content="第37張多收5%，請使用者確認。", usage=Usage(5, 5))
+
+
+def test_the_program_puts_what_a_quiet_member_left_undecided_to_the_person(tmp_path):
+    app, llm = team_app(tmp_path, Quiet())
+    conv = app.open_chat(ALICE, {"kind": "group", "name": "請款組", "lead": "a", "members": ["b"]})
+    app.send(conv, "核對11月請款單")
+    question = wait_for(lambda: (conv.summary()["pending_questions"] or [None])[0])
+    assert (question["who"], question["about"]) == ("b", "第37張・大同文具")
+    assert [o["label"] for o in question["options"]] == ["照付", "退回"]
+    assert app.answer(conv, question["id"], "退回") is True
+    wait_idle(conv)
+    assert "第37張・大同文具：退回" in llm.told
+    assert conv.work[0]["state"] == "done" and conv.summary()["pending_questions"] == []
+
+
+def test_needs_are_read_tolerantly():
+    from xharness.subagent import MAX_NEEDS, parse_needs
+    assert parse_needs("沒有") == [] and parse_needs("{壞掉的") == [] and parse_needs('{"needs":"x"}') == []
+    many = '{"needs":[' + ",".join('{"question":"q%d","options":["甲","乙"]}' % i for i in range(5)) + "]}"
+    assert len(parse_needs(many)) == MAX_NEEDS
+    assert parse_needs('{"needs":[{"question":"q","options":"甲"}]}') == []
 
 
 def test_a_child_outside_a_group_still_cannot_ask():

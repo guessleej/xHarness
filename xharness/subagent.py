@@ -19,6 +19,8 @@ the change still applies cleanly (isolation.py).
 
 from __future__ import annotations
 
+import json
+import re
 import subprocess  # nosec B404 - only for its exception types; isolation.py runs git
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -29,6 +31,7 @@ from .agent import Agent, AgentOptions
 from .context import Context, Plugin
 from .roles import exclusions
 from .tools import Tool, ToolContext, ToolResult, register_tools
+from .tools.ask import clean_options, resolve_answer
 
 DEFAULT_MAX_WORKERS = 4
 DEFAULT_CHILD_MAX_TURNS = 20
@@ -43,6 +46,15 @@ MAX_BACKGROUND = 4
 ISOLATE_HELP = ("Work in a separate git worktree (a copy of the working directory as it is now). The change is "
                 "applied to the working directory only if check passes and it still applies cleanly; otherwise it "
                 "is kept as a branch. Use for children that edit code, above all several at once.")
+#: Asked of a group member once it has handed its work back. Local models seldom call ask_user on their
+#: own and write "please confirm with the user" into the result instead, so the question is put to them
+#: in a form the program can read, and the program raises the cards.
+ASK_BACK = ("回頭看你剛才交回的成果：有沒有說明與規則都沒寫到、需要使用者決定怎麼處理的狀況"
+            "（金額或資料對不上、要不要例外處理、資料互相矛盾、你寫了「請使用者確認」的地方）？"
+            "只回一個JSON，不要其他文字："
+            '{"needs":[{"about":"哪一件，例如第3張・宏碁資訊","question":"什麼狀況、要決定什麼",'
+            '"options":["做法一","做法二"]}]}；沒有就回 {"needs":[]}。')
+MAX_NEEDS = 3
 CHECK_HELP = ("With isolate: a shell command the system runs in the child's worktree when it finishes, e.g. "
               "\"python -m pytest -q\"; exit code 0 means the change may be applied.")
 
@@ -66,6 +78,40 @@ def child_system_prompt(cwd: str, name: str, context: str, model: str | None = N
     if context:
         lines += ["", "Context from the parent:", context]
     return "\n".join(lines)
+
+
+def parse_needs(text: str) -> list[dict[str, Any]]:
+    """The decisions a member's ASK_BACK reply lists, each with a question and valid options; [] when unreadable."""
+    match = re.search(r"\{.*\}", text or "", re.S)
+    try:
+        data = json.loads(match.group(0)) if match else {}
+    except ValueError:
+        return []
+    needs = data.get("needs") if isinstance(data, dict) else None
+    found = []
+    for need in needs if isinstance(needs, list) else []:
+        if not isinstance(need, dict) or not str(need.get("question") or "").strip():
+            continue
+        options = clean_options(need.get("options"))
+        if isinstance(options, str):
+            continue
+        found.append({"about": " ".join(str(need.get("about") or "").split())[:80],
+                      "question": str(need["question"]).strip()[:500], "options": options})
+    return found[:MAX_NEEDS]
+
+
+def settle_needs(agent: Any, answer: str, ask: Any) -> str:
+    """Put what a member left undecided to the person, then have it finish with their answers."""
+    needs = parse_needs(agent.run(ASK_BACK))
+    if not needs:
+        return answer
+    lines = []
+    for need in needs:
+        reply = resolve_answer(ask(need["question"], need["options"], {"about": need["about"]}), need["options"])
+        where = need["about"] or need["question"][:40]
+        lines.append(f"- {where}：{reply}" if reply else f"- {where}：使用者沒有回答，在成果裡註明這件仍待決定")
+    return agent.run("使用者的判斷：\n" + "\n".join(lines) +
+                     "\n依這些判斷更新你的成果，完整重新交回（照規則辦的仍寫「依規則R編號」）。") or answer
 
 
 def find_role(ctx: Context, name: str | None, cwd: str) -> tuple[Any, str]:
@@ -129,7 +175,10 @@ def run_child(
     if member and rules is not None:
         context = "\n\n".join(part for part in (context, rules()) if part)
 
+    asked = {"n": 0}
+
     def ask(question: str, options: list[dict[str, str]], meta: dict[str, str] | None = None) -> str | None:
+        asked["n"] += 1
         return tool_ctx.ask(question, options, {**(meta or {}), "who": found.name, "agent": name})
 
     agent = Agent(
@@ -157,6 +206,8 @@ def run_child(
     ctx.emit("subagent/start", {"name": name, "task": task, "parent": tool_ctx.agent, "role": found.name if found else ""})
     try:
         answer = agent.run(task)
+        if member and not asked["n"] and not answer.startswith("[stopped"):
+            answer = settle_needs(agent, answer, ask)
     except Exception as error:  # noqa: BLE001 - a failed child is a result, not a crash
         if live is not None:
             live.end(holder["id"], ok=False)
