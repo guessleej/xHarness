@@ -3167,6 +3167,8 @@ body.work-on .conv-head{max-width:1180px}
 /* ---- narrow screens -------------------------------------------------------------- */
 @media (max-width:899px){
   .modelchip{display:none}
+  .tabs{flex:1;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}
+  .tabs::-webkit-scrollbar{display:none}
 }
 @media (max-width:640px){
   .top{padding:0 8px;gap:2px}
@@ -5041,6 +5043,7 @@ body.work-on .conv-head{max-width:1180px}
   let fleetTimer=null;
   function showView(name){
     view=name;['desk','chat','fleet','admin','agent','team','group','rules'].forEach(k=>{document.body.classList.toggle('view-'+k,k===name);const n=$('#nav-'+k);if(n)n.classList.toggle('on',k===name||(k==='team'&&name==='group'));});
+    const onTab=document.querySelector('.tabs .tab.on');if(onTab)onTab.scrollIntoView({block:'nearest',inline:'nearest'});
     if(name==='team')renderMates();
     if(name==='group')renderGroupForm();
     if(deskTimer){clearInterval(deskTimer);deskTimer=null;}
