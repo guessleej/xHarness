@@ -320,9 +320,14 @@ WORK_TASK_CHARS = 300
 def restore_work(conv: Conversation, logged: list[dict[str, Any]]) -> None:
     """A group's pieces of work and rule uses from its log; work cut off by a restart did not finish."""
     items: dict[int, dict[str, Any]] = {}
+    requests = 0    # work logged before 2.2.0 carries no request number: count the person's messages instead
     for event in logged:
-        if event.get("type") == "work" and isinstance(event.get("id"), int):
-            items[event["id"]] = {k: v for k, v in event.items() if k not in ("type", "ts", "user")}
+        if (event.get("type") == "message" and event.get("role") == "user" and not event.get("agent")
+                and not event.get("internal") and not event.get("blocked")):
+            requests += 1
+        elif event.get("type") == "work" and isinstance(event.get("id"), int):
+            turn = items.get(event["id"], {}).get("turn", requests)
+            items[event["id"]] = {"turn": turn, **{k: v for k, v in event.items() if k not in ("type", "ts", "user")}}
         elif event.get("type") == "rules-applied":
             for rule_id in event.get("ids") or []:
                 conv.rules_applied[str(rule_id)] = conv.rules_applied.get(str(rule_id), 0) + 1
@@ -465,7 +470,7 @@ class WebApp:
         if chats is not None:
             return bridge.notify(text, chats) if bridge else 0
         reached = bridge.notify(text) if bridge and self.channels.telegram() is None else 0
-        return reached + self.channels.dispatch("external", "xHarness 通知", text, wait=True)
+        return reached + self.channels.dispatch("external", "xHarness通知", text, wait=True)
 
     def channel_overview(self) -> dict[str, Any]:
         """The notification page: saved channels (never their secrets) and who asked to pair."""
@@ -2186,7 +2191,7 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 if action == "import":
                     settings = telegram_settings(app.config)
                     if not settings or hub.telegram() is not None:
-                        raise ChannelError("沒有可搬入的設定檔 Telegram，或網頁上已經有一個。")
+                        raise ChannelError("沒有可搬入的設定檔Telegram，或網頁上已經有一個。")
                     saved = hub.import_config(settings, load_token(settings), who)
                     app.users.audit("channel-import", who, True, "telegram from config file")
                     self._json(200, saved)
@@ -3279,7 +3284,7 @@ body.work-on .conv-head{max-width:1180px}
         <span class="pill" id="conv-state" hidden></span>
         <span class="use" id="conv-use"></span>
         <span class="grow"></span>
-        <button class="ghostbtn" id="btn-export" title="把這段對話匯出成 Markdown" hidden>
+        <button class="ghostbtn" id="btn-export" title="把這段對話匯出成Markdown" hidden>
           <svg class="i" viewBox="0 0 24 24"><path d="M12 4v12M7 11l5 5 5-5M4 20h16"/></svg>匯出</button>
         <button class="ghostbtn" id="btn-review" aria-controls="review" aria-expanded="false" title="檢視變更、檔案、工具與記憶">
           <svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M14 4v16"/></svg>檢視<span class="cnt" id="review-cnt" hidden></span></button>
@@ -3312,7 +3317,7 @@ body.work-on .conv-head{max-width:1180px}
         <div class="composer" id="composer">
           <div class="cmdpop" id="cmdpop" role="listbox" aria-label="指令" hidden></div>
           <div class="queued" id="queued"></div>
-          <textarea id="input" rows="1" placeholder="直接交代助理一件事（Enter送出）" aria-label="交代一件事，或輸入 / 看指令"></textarea>
+          <textarea id="input" rows="1" placeholder="直接交代助理一件事（Enter送出）" aria-label="交代一件事，或輸入/看指令"></textarea>
           <div class="cbar">
             <button class="iconbtn" id="btn-attach" title="附加圖片或檔案（也可以直接貼上圖片）" aria-label="附加圖片或檔案">
               <svg class="i" viewBox="0 0 24 24"><path d="M21 11.5 12.5 20a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg></button>
@@ -3405,13 +3410,13 @@ body.work-on .conv-head{max-width:1180px}
         <div class="sect" id="local-head"></div>
         <div class="grid" id="fleet-grid"></div>
         <div id="nodes"></div>
-        <div class="sect"><h2>用量趨勢</h2><span class="m">每個節點的 token 用量；資料來自各節點磁碟上的 session 記錄</span></div>
+        <div class="sect"><h2>用量趨勢</h2><span class="m">每個節點的token用量；資料來自各節點磁碟上的session記錄</span></div>
         <div class="viz-root" id="usage">
           <div class="viz-filters">
             <div class="seg admseg">
-              <button data-since="24h">24 小時</button>
-              <button class="on" data-since="7d">7 天</button>
-              <button data-since="30d">30 天</button>
+              <button data-since="24h">24小時</button>
+              <button class="on" data-since="7d">7天</button>
+              <button data-since="30d">30天</button>
             </div>
             <span class="grow"></span>
             <button class="btn sm quiet" id="usage-table-toggle">表格</button>
@@ -3425,7 +3430,7 @@ body.work-on .conv-head{max-width:1180px}
 
     <section class="page" id="agent">
       <div class="page-in">
-        <div class="page-head"><div><h1>常駐代理</h1><p>代理自己聽 GitHub 與群組的事件，接下的工作交給各自隔離的工作代理去做；只有要你決定、要你驗收時才叫你。</p></div>
+        <div class="page-head"><div><h1>常駐代理</h1><p>代理自己聽GitHub與群組的事件，接下的工作交給各自隔離的工作代理去做；只有要你決定、要你驗收時才叫你。</p></div>
           <span class="grow"></span>
           <span class="pill" id="ag-mode"></span>
           <button class="btn sm" id="ag-pause">暫停</button></div>
@@ -3479,13 +3484,13 @@ body.work-on .conv-head{max-width:1180px}
         </div>
 
         <div id="adm-rep" hidden>
-          <div class="sect"><h2>服務使用報告</h2><span class="m" id="rep-range">近 30 天</span><span class="grow"></span>
+          <div class="sect"><h2>服務使用報告</h2><span class="m" id="rep-range">近30天</span><span class="grow"></span>
             <div class="seg admseg">
-              <button data-since="7d">7 天</button>
-              <button class="on" data-since="30d">30 天</button>
-              <button data-since="90d">90 天</button>
+              <button data-since="7d">7天</button>
+              <button class="on" data-since="30d">30天</button>
+              <button data-since="90d">90天</button>
             </div>
-            <button class="btn sm" id="rep-json">下載 JSON</button></div>
+            <button class="btn sm" id="rep-json">下載JSON</button></div>
           <div class="rep" id="rep-cards"></div>
           <div id="rep-detail"></div>
         </div>
@@ -3495,7 +3500,7 @@ body.work-on .conv-head{max-width:1180px}
           <form class="uform" id="usr-form" method="post">
             <input class="field" id="usr-name" placeholder="帳號" autocapitalize="off" spellcheck="false" required>
             <input class="field" id="usr-display" placeholder="顯示名稱">
-            <input class="field" id="usr-pass" type="password" placeholder="密碼（至少 8 字）" autocomplete="new-password" required>
+            <input class="field" id="usr-pass" type="password" placeholder="密碼（至少8字）" autocomplete="new-password" required>
             <select class="field" id="usr-role"><option value="user">一般使用者</option><option value="admin">管理者</option></select>
             <button class="btn primary" type="submit">新增帳號</button>
           </form>
@@ -3653,7 +3658,7 @@ body.work-on .conv-head{max-width:1180px}
 
   // ---- what a tool call is, in words ------------------------------------------
   const KIND={read:['eye','讀取'],write:['pen','寫入'],edit:['pen','修改'],glob:['folder','找檔案'],grep:['search','搜尋'],
-    bash:['term','執行'],python_run:['term','執行 Python'],chart:['file','畫圖表'],webfetch:['globe','開啟網頁'],browser_open:['globe','開啟網頁'],browser_view:['globe','看網頁'],browser_click:['globe','點網頁'],browser_type:['globe','填網頁'],browser_press:['globe','按鍵'],browser_scroll:['globe','捲動網頁'],browser_tabs:['globe','分頁'],web_search:['globe','搜尋網路'],desktop_look:['eye','看畫面'],desktop_act:['term','操作電腦'],
+    bash:['term','執行'],python_run:['term','執行Python'],chart:['file','畫圖表'],webfetch:['globe','開啟網頁'],browser_open:['globe','開啟網頁'],browser_view:['globe','看網頁'],browser_click:['globe','點網頁'],browser_type:['globe','填網頁'],browser_press:['globe','按鍵'],browser_scroll:['globe','捲動網頁'],browser_tabs:['globe','分頁'],web_search:['globe','搜尋網路'],desktop_look:['eye','看畫面'],desktop_act:['term','操作電腦'],
     todo_write:['list','更新待辦清單'],security_scan:['shield','資安掃描'],ask_user:['help','問你一個問題'],
     subagent:['users','交給子代理'],subagent_batch:['users','交給多個子代理'],discussion:['users','開討論'],discussion_join:['users','加入討論廳'],
     terminal:['term','終端機'],job_start:['term','背景執行'],job_status:['list','查看背景工作'],job_wait:['list','等背景工作'],
@@ -3723,7 +3728,7 @@ body.work-on .conv-head{max-width:1180px}
     dn.onclick=()=>{send(rating==='down'?null:'down');if(rating!=='down')openNote();};
     function openNote(){
       if(bar.querySelector('.rnote'))return;
-      const box=h('div','rnote'),f=h('input');f.placeholder='哪裡不好？（選填，Enter 送出）';f.setAttribute('aria-label','評價備註');
+      const box=h('div','rnote'),f=h('input');f.placeholder='哪裡不好？（選填，Enter送出）';f.setAttribute('aria-label','評價備註');
       imeSafeEnter(f,()=>{send(rating||'down',f.value.trim());box.remove();});box.appendChild(f);bar.insertBefore(box,msg);f.focus();
     }
     nt.onclick=openNote;
@@ -3771,7 +3776,7 @@ body.work-on .conv-head{max-width:1180px}
         c.append(hd,h('div','m',r.id+(r.every_minutes?'・每'+r.every_minutes+'分鐘，還剩'+r.remaining+'次':'')));box.appendChild(c);});
       if(list.length)box.appendChild(h('div','sub','背景工作'));}
     if(!list.length&&reminders.length)return;
-    if(!list.length){const e=h('div','empty');e.append(h('b',null,'沒有背景工作'),document.createTextNode('模型遇到建置、測試、下載這類長指令時，會用 job_start 丟到背景執行，這裡可以看進度和停止。'));box.appendChild(e);return;}
+    if(!list.length){const e=h('div','empty');e.append(h('b',null,'沒有背景工作'),document.createTextNode('模型遇到建置、測試、下載這類長指令時，會用job_start丟到背景執行，這裡可以看進度和停止。'));box.appendChild(e);return;}
     list.slice().reverse().forEach(j=>{const c=h('div','job'),hd=h('div','job-h');hd.append(h('span','pill '+j.state,JOB_WORDS[j.state]||j.state),h('span','c',j.command));
       if(j.state==='running'){const st=h('button','linkbtn','停止');st.onclick=async()=>{try{await api('/api/conversations/'+conv+'/jobs',{method:'POST',body:{stop:j.id}});}catch(e){toast(e.message,true);}};hd.appendChild(st);}
       c.append(hd,h('div','m',j.id+'・'+j.runtime+'秒'+(j.exit_code!=null?'・結束碼'+j.exit_code:'')+'・記錄'+j.log));box.appendChild(c);});
@@ -3791,7 +3796,7 @@ body.work-on .conv-head{max-width:1180px}
     if(!board.enabled)return;
     const tasks=board.tasks||[],notes=board.notes||[];
     box.appendChild(h('div','sub','任務板（'+tasks.length+'項）'));
-    if(!tasks.length)box.appendChild(h('div','m','還沒有任務。代理用 board_add 貼上任務、board_claim 認領。'));
+    if(!tasks.length)box.appendChild(h('div','m','還沒有任務。代理用board_add貼上任務、board_claim認領。'));
     tasks.slice(0,40).forEach(t=>{const c=h('div','job'),hd=h('div','job-h');
       hd.append(h('span','pill '+(BOARD_PILL[t.state]||''),BOARD_WORDS[t.state]||t.state),h('span','c','#'+t.id+' '+t.title));
       const m=[];if(t.state==='claimed')m.push(t.claimed_by+'・剩'+t.minutes_left+'分');if(t.attempts>1)m.push('第'+t.attempts+'次嘗試');
@@ -3821,7 +3826,7 @@ body.work-on .conv-head{max-width:1180px}
     box.appendChild(h('div','sub','代理角色'));
     if(roles===null){box.appendChild(h('div','m','讀取中…'));loadRoles();return;}
     if(!roles.length){const e=h('div','empty');e.append(h('b',null,'還沒有代理角色'),document.createTextNode(
-      '在工作目錄的 .xharness/agents/ 放一個「名稱.md」：開頭寫 name、description，可加 tools（限用的工具）、model（設定檔裡的模型名稱）、max_turns、max_tokens，下面寫這個代理的工作說明。Claude Code 的 .claude/agents/ 也讀得到。'));
+      '在工作目錄的 .xharness/agents/ 放一個「名稱.md」：開頭寫name、description，可加tools（限用的工具）、model（設定檔裡的模型名稱）、max_turns、max_tokens，下面寫這個代理的工作說明。Claude Code的 .claude/agents/ 也讀得到。'));
       box.appendChild(e);return;}
     roles.forEach(r=>{const c=h('div','job'),hd=h('div','job-h');hd.append(h('span','pill',r.source),h('span','c',r.name));
       const lim=[r.tools?'工具：'+r.tools.join('、'):'工具：同呼叫者',r.model?'模型：'+r.model:'模型：同呼叫者'];
@@ -3829,7 +3834,7 @@ body.work-on .conv-head{max-width:1180px}
       c.append(hd,h('div','m',r.description||'（沒有說明）'),h('div','m',lim.join('・')));box.appendChild(c);});
   }
   const DISC_MODE={roundtable:'圓桌討論',debate:'辯論',review:'審查',free:'自由討論',teams:'組對組'};
-  const DISC_END={rounds:'輪數用完',converged:'整輪都沒有新意見',approved:'審查者全數通過',moderator:'主持人判斷已有結論',budget:'token 額度用完',stopped:'被停止',
+  const DISC_END={rounds:'輪數用完',converged:'整輪都沒有新意見',approved:'審查者全數通過',moderator:'主持人判斷已有結論',budget:'token額度用完',stopped:'被停止',
     host:'討論廳結束','host-lost':'連不上討論廳','no-hall':'這裡不能開討論廳','not-enough':'加入的組別不足兩組'};
   function discussionEvent(ev){
     if(ev.state==='start'){
@@ -3845,7 +3850,7 @@ body.work-on .conv-head{max-width:1180px}
       // The invite is a credential: shown here to copy, never written to the record.
       const card=h('div','disc-invite'),row=h('div','row'),code=h('code',null,ev.invite),cp=h('button','linkbtn','複製邀請碼');
       cp.onclick=async()=>{await copyText(ev.invite);toast('已複製邀請碼');};row.append(code,cp);
-      card.append(h('div','cl','等其他對話加入'),h('div','m','把邀請碼貼到另一個對話（這台或別台機器的 xHarness 都可以），說「加入討論廳，我們是 '
+      card.append(h('div','cl','等其他對話加入'),h('div','m','把邀請碼貼到另一個對話（這台或別台機器的xHarness都可以），說「加入討論廳，我們是 '
         +(ev.open||[])[0]+'：成員…」。加入的組用它自己的成員、資料與模型；只有代表的公開發言會傳過來。'),row,h('div','m wait','還在等：'+(ev.open||[]).join('、')));
       d.box.insertBefore(card,d.body);d.invite=card;toBottom();return;}
     if(ev.state==='joined'){if(!d.invite)return;
@@ -4079,7 +4084,7 @@ body.work-on .conv-head{max-width:1180px}
     if(choice&&choice!==models.default)body.provider=choice;
     const c=await api('/api/conversations',{method:'POST',body});
     conv=c.id;resetThread();convSession=c.session||'';convTitle=c.title||'';setTitle('');showLanding(false);setState('idle');setModelShown(c.provider,c.model);seedWork(c);setChatHead(c.chat);
-    hint.textContent=resume?'接續 session '+resume:'';showView('chat');
+    hint.textContent=resume?'接續session '+resume:'';showView('chat');
     await connect(conv,0);refreshTasks();closeDrawer();input.focus();return c;
   }
   function commandOf(text){
@@ -4114,7 +4119,7 @@ body.work-on .conv-head{max-width:1180px}
     if(commandOf(typed0)){await runCommand(typed0);return;}
     // A bare /word that is not a command never reaches the model, which would
     // treat it as a request and may invent work it never did.
-    if(/^\/[A-Za-z][\w-]*$/.test(typed0)){toast('沒有'+typed0+'這個指令，輸入 / 看全部',true);return;}
+    if(/^\/[A-Za-z][\w-]*$/.test(typed0)){toast('沒有'+typed0+'這個指令，輸入/看全部',true);return;}
     if(running){toast('這個任務還在進行；要換方向先按停止。');return;}
     const typed=input.value.trim();
     // Attached files are named in the message itself, so the agent knows they
@@ -4409,7 +4414,7 @@ body.work-on .conv-head{max-width:1180px}
       input.placeholder='交代「'+chat.name+'」一件事，組長'+(chat.lead?'「'+chat.lead+'」':'')+'會分給組員去做（Enter送出）';}
     else if(chat.kind==='colleague'){const m=mate(chat.colleague);who.appendChild(avatar(m&&m.avatar,30));
       input.placeholder='跟'+chat.name+'說…（Enter送出，Shift+Enter換行）';}
-    else{who.appendChild(avatar(null,30));input.placeholder=document.body.classList.contains('landing')?'直接交代助理一件事（Enter送出）':'交代一件事，或輸入 / 看指令（Enter送出，Shift+Enter換行）';}
+    else{who.appendChild(avatar(null,30));input.placeholder=document.body.classList.contains('landing')?'直接交代助理一件事（Enter送出）':'交代一件事，或輸入/看指令（Enter送出，Shift+Enter換行）';}
     if(chat.kind==='group')input.placeholder='補充交代給組長「'+(chat.lead||'')+'」，或交代「'+chat.name+'」下一件事（Enter送出）';
     groupMode();
   }
@@ -4612,7 +4617,7 @@ body.work-on .conv-head{max-width:1180px}
     const n=changes.length,pend=changes.filter(c=>c.status==='pending').length;
     const cnt=$('#review-cnt');cnt.hidden=!n;cnt.textContent=n;cnt.classList.toggle('hot',!!pend);
     $('#rv-changes-cnt').textContent=n?String(n):'';
-    if(!n){const e=h('div','empty');e.append(h('b',null,'這個任務還沒有改任何檔案'),document.createTextNode('agent 寫入或修改檔案時，差異會出現在這裡；需要許可的會先停下來等你。'));box.appendChild(e);return;}
+    if(!n){const e=h('div','empty');e.append(h('b',null,'這個任務還沒有改任何檔案'),document.createTextNode('agent寫入或修改檔案時，差異會出現在這裡；需要許可的會先停下來等你。'));box.appendChild(e);return;}
     changes.slice().reverse().forEach((c,i)=>{
       const card=h('div','chg'+(i>2?' closed':'')),hd=h('div','chg-h');
       hd.append(h('span','pill '+c.status,STATUS[c.status]||c.status),h('span','p',c.path));
@@ -4629,7 +4634,7 @@ body.work-on .conv-head{max-width:1180px}
       box.appendChild(h('div','muted',tl.tools.length+'個工具・沙箱'+(tl.sandbox||'未啟用')+(tl.mcp_servers.length?'・MCP：'+tl.mcp_servers.map(sv=>sv.name+'（'+sv.tools+(sv.ok?'':'，未啟動')+'）').join('、'):'')));
       try{const sk=await api('/api/skills');
         box.appendChild(h('div','sub','技能（'+sk.length+'）'));
-        if(!sk.length)box.appendChild(h('div','muted','還沒有技能。把含 SKILL.md 的資料夾放進 .xharness/skills/，模型就會在任務符合時自己載入。'));
+        if(!sk.length)box.appendChild(h('div','muted','還沒有技能。把含SKILL.md的資料夾放進 .xharness/skills/，模型就會在任務符合時自己載入。'));
         sk.forEach(k=>{const d=h('div','tool'),n=h('div','tn',k.name);n.appendChild(h('span','tag ro',k.source));d.append(n,h('div','td',k.description));box.appendChild(d);});
       }catch(e){}
       if((tl.hooks||[]).length||tl.notify){box.appendChild(h('div','sub','Hooks（'+tl.hooks.length+'）'));
@@ -4648,7 +4653,7 @@ body.work-on .conv-head{max-width:1180px}
     const box=$('#rv-memory');box.textContent='';
     try{
       const mem=await api('/api/memory');
-      if(!mem.length){const e=h('div','empty');e.append(h('b',null,'還沒有記憶'),document.createTextNode('agent 用記憶工具記下的事會出現在這裡，標示多久沒確認過。'));box.appendChild(e);return;}
+      if(!mem.length){const e=h('div','empty');e.append(h('b',null,'還沒有記憶'),document.createTextNode('agent用記憶工具記下的事會出現在這裡，標示多久沒確認過。'));box.appendChild(e);return;}
       let last=null;
       mem.forEach(m=>{if(m.topic!==last){last=m.topic;box.appendChild(h('div','sub','主題：'+m.topic));}
         const d=h('div','tool');d.appendChild(h('div','tn',m.name));
@@ -4663,7 +4668,7 @@ body.work-on .conv-head{max-width:1180px}
   async function uploadFiles(fileList){
     const list=[...fileList];
     if(!list.length)return;
-    if(!uploadsOn){toast('這台伺服器沒有啟用帳號，只能附加圖片；文件請放進工作目錄後用 @ 檔名引用。',true);return;}
+    if(!uploadsOn){toast('這台伺服器沒有啟用帳號，只能附加圖片；文件請放進工作目錄後用@檔名引用。',true);return;}
     const form=new FormData();
     list.forEach(f=>form.append('file',f,f.name));
     hint.textContent='上傳中：'+list.map(f=>f.name).join('、');
@@ -4676,7 +4681,7 @@ body.work-on .conv-head{max-width:1180px}
       (d.refused||[]).forEach(item=>toast('沒有上傳'+item.name+'：'+item.reason,true));
       const stored=d.stored||[];
       if(stored.length){stored.forEach(f=>queued.push(f));renderQueued();if(rvTab==='files')loadFiles();
-        hint.textContent='已上傳'+stored.length+'個檔案，送出時會一併告訴 agent。';}
+        hint.textContent='已上傳'+stored.length+'個檔案，送出時會一併告訴agent。';}
       else{hint.textContent='';if(!d.refused||!d.refused.length)toast('上傳失敗：'+(d.error||('HTTP '+r.status)),true);}
     }catch(err){hint.textContent='';toast('上傳失敗：'+err.message,true);}
   }
@@ -4695,14 +4700,14 @@ body.work-on .conv-head{max-width:1180px}
     if(!queued.length)return '';
     const lines=queued.map(f=>'- '+f.path).join('\n');
     queued.length=0;renderQueued();
-    return '\n\n我已上傳以下檔案，請用 read 工具讀取：\n'+lines;
+    return '\n\n我已上傳以下檔案，請用read工具讀取：\n'+lines;
   }
   const IMAGE_TYPES=['image/png','image/jpeg','image/webp','image/gif'];
   function canSee(){const p=models.providers.find(x=>x.name===(shownProvider||models.default));return (p&&p.vision)||!!models.describer;}
   async function addImages(files){
     for(const f of files){
-      if(pendingImages.length>=4){toast('一則訊息最多 4 張圖片',true);break;}
-      if(f.size>5*1024*1024){toast(f.name+'超過 5 MB',true);continue;}
+      if(pendingImages.length>=4){toast('一則訊息最多4張圖片',true);break;}
+      if(f.size>5*1024*1024){toast(f.name+'超過5 MB',true);continue;}
       const data=await new Promise((ok,bad)=>{const r=new FileReader();r.onload=()=>ok(String(r.result).split(',')[1]);r.onerror=bad;r.readAsDataURL(f);});
       pendingImages.push({name:f.name||'image.png',type:f.type,data,url:URL.createObjectURL(f)});
     }
@@ -4729,7 +4734,7 @@ body.work-on .conv-head{max-width:1180px}
       const d=await api('/api/files');
       uploadsOn=!!d.workspace;
       // images are always accepted (they travel with the message); documents need a workspace
-      if(!uploadsOn){const e=h('div','empty');e.append(h('b',null,'沒有個人檔案區'),document.createTextNode('這台伺服器沒有啟用帳號，agent 直接使用伺服器的工作目錄。'));box.appendChild(e);return;}
+      if(!uploadsOn){const e=h('div','empty');e.append(h('b',null,'沒有個人檔案區'),document.createTextNode('這台伺服器沒有啟用帳號，agent直接使用伺服器的工作目錄。'));box.appendChild(e);return;}
       const up=h('button','btn sm');up.append(icon('upload'),document.createTextNode('上傳檔案'));up.onclick=()=>$('#file-input').click();
       const head=h('div','row');head.append(h('span','rn','已用'+humanSize(d.used_bytes)+' / '+humanSize(d.max_total_bytes)),up);box.appendChild(head);
       if(!d.files.length){box.appendChild(h('div','muted','還沒有上傳任何檔案。單檔上限'+humanSize(d.max_file_bytes)+'；也可以直接把檔案拖到輸入框。'));return;}
@@ -4739,7 +4744,7 @@ body.work-on .conv-head{max-width:1180px}
         const attach=h('button','linkbtn','附加');attach.onclick=()=>{queued.push(f);renderQueued();toast('送出下一則訊息時會附上'+f.name);};
         const drop=h('button','linkbtn','刪除');
         drop.onclick=async()=>{
-          if(!await askConfirm('刪除'+f.name+'？','檔案會從你的工作區移除，agent 之後讀不到。','刪除'))return;
+          if(!await askConfirm('刪除'+f.name+'？','檔案會從你的工作區移除，agent之後讀不到。','刪除'))return;
           try{await api('/api/files',{method:'POST',body:{action:'delete',name:f.name}});loadFiles();toast('已刪除'+f.name);}
           catch(e){toast('刪除失敗：'+e.message,true);}
         };
@@ -5066,7 +5071,7 @@ body.work-on .conv-head{max-width:1180px}
       // Redrawn every 2.5 s: only what changed is touched, and the entrance animation
       // plays once per element -- rebuilding everything made the whole page jump.
       const kp=$('#kpis');
-      const tiles=[['任務',k.conversations],['執行中',k.running],['等你回應',k.waiting,k.waiting>0],['代理',k.children],['總 tokens',fmtNum(k.total_tokens)]].concat(nodesAll?[['節點在線',nodesUp+'/'+nodesAll]]:[]);
+      const tiles=[['任務',k.conversations],['執行中',k.running],['等你回應',k.waiting,k.waiting>0],['代理',k.children],['總tokens',fmtNum(k.total_tokens)]].concat(nodesAll?[['節點在線',nodesUp+'/'+nodesAll]]:[]);
       if(kp.children.length!==tiles.length){kp.textContent='';tiles.forEach(()=>{const d=enter(h('div','kpi'));d.append(h('div','n'),h('div','l'));kp.appendChild(d);});}
       tiles.forEach(([l,n,hot],i)=>{const d=kp.children[i];d.classList.toggle('hot',!!hot);
         const v=String(n==null?0:n);if(d.firstChild.textContent!==v)d.firstChild.textContent=v;if(d.lastChild.textContent!==l)d.lastChild.textContent=l;});
@@ -5299,7 +5304,7 @@ body.work-on .conv-head{max-width:1180px}
   let agTimer=null,agTab='inbox',agTk='open',agData=null,agSettings=null,agSig={};
   const AG_STAGE={answer:'等你回答',review:'待驗收',blocked:'卡住了',failed:'失敗',delivery:'送不進去',queued:'排隊中'};
   const AG_WHERE={filtered:'篩掉',ignore:'忽略',accept:'接成工單',stop:'停止',unavailable:'未完成評估',ticket:'送到工單',evaluating:'評估中',queued:'排隊中'};
-  const AG_OUT={completed:'完成',merged:'PR 已合併',closed:'PR 已關閉',dropped:'不需處理',stopped:'被停止'};
+  const AG_OUT={completed:'完成',merged:'PR已合併',closed:'PR已關閉',dropped:'不需處理',stopped:'被停止'};
   const tpe=t=>t?new Date(t).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'';
   function agBadge(d){const n=(d.person||[]).length+(d.problems||[]).length;const c=$('#agent-cnt');c.hidden=!n;c.textContent=n;}
   function agShow(which,fresh){
@@ -5334,7 +5339,7 @@ body.work-on .conv-head{max-width:1180px}
     const allowed=srcs.reduce((n,[k])=>n+((s.policy.sources[k]||{}).allowed||[]).length,0);
     const rules=s.policy.rules.filter(r=>r.enabled).length,mode=s.eval.mode;
     return [
-      {t:'接上來源',w:'GitHub 存放庫或 Telegram 群組；代理才收得到事件',done:ok.length>0,bad:bad?bad.detail:''},
+      {t:'接上來源',w:'GitHub存放庫或Telegram群組；代理才收得到事件',done:ok.length>0,bad:bad?bad.detail:''},
       {t:'設定誰能叫它',w:'名單上的人點名代理，就是明確的要求',done:allowed>0,need:1},
       {t:'寫主動規則',w:'哪些事不用點名也能做；不寫也能用',done:rules>0,opt:true},
       {t:'先觀察',w:'只記錄「本來會接」，核對對不對',done:mode!=='off'},
@@ -5361,9 +5366,9 @@ body.work-on .conv-head{max-width:1180px}
     const d=agData,k=$('#ag-kpis');k.textContent='';
     const kpi=(n,l,hot)=>{const b=h('div','kpi'+(hot?' hot':''));b.append(h('div','n',String(n)),h('div','l',l));k.appendChild(b);};
     kpi(d.person.length,'等你處理',d.person.length>0);kpi(d.working.length,'進行中');
-    kpi(d.counts['trigger.received']||0,'24 小時收到的事件');kpi(d.workers+' / '+d.maxWorkers,'工作代理');
+    kpi(d.counts['trigger.received']||0,'24小時收到的事件');kpi(d.workers+' / '+d.maxWorkers,'工作代理');
     const p=$('#ag-person');p.textContent='';
-    if(d.pendingWrites)p.appendChild(h('div','sect')).append(h('h2',null,d.pendingWrites+'則對外留言等你核准'),h('span','m','在「常駐代理：對外寫入待核准」對話或 Telegram 按核准。'));
+    if(d.pendingWrites)p.appendChild(h('div','sect')).append(h('h2',null,d.pendingWrites+'則對外留言等你核准'),h('span','m','在「常駐代理：對外寫入待核准」對話或Telegram按核准。'));
     if(!d.person.length&&!d.pendingWrites){p.appendChild(h('div','empty')).append(h('b',null,'沒有等你處理的事'),document.createTextNode('有結果要驗收、有問題要你決定時，會出現在這裡並通知你。'));}
     else if(d.person.length){
       p.appendChild(h('div','sect')).appendChild(h('h2',null,'等你處理'));
@@ -5399,7 +5404,7 @@ body.work-on .conv-head{max-width:1180px}
   }
   function agEvents(threads){
     const box=$('#ag-ev-list');box.textContent='';
-    if(!threads.length){box.appendChild(h('div','empty',agData&&agData.sources&&Object.keys(agData.sources).length?'還沒有收到事件。':'還沒接上任何來源：先到「設定」接上 GitHub。'));return;}
+    if(!threads.length){box.appendChild(h('div','empty',agData&&agData.sources&&Object.keys(agData.sources).length?'還沒有收到事件。':'還沒接上任何來源：先到「設定」接上GitHub。'));return;}
     threads.forEach(th=>{
       const w=h('div','agthread');w.appendChild(h('h4',null,th.key+(th.subscriptions.length?'・'+th.subscriptions.length+'張工單訂閱':'')+(th.evaluating?'・評估中':'')));
       th.triggers.forEach(t=>{
@@ -5422,21 +5427,21 @@ body.work-on .conv-head{max-width:1180px}
     const sec=t=>form.appendChild(h('h3',null,t));
     function row(label,input,hint){const r=h('div','chrow'),l=h('label',null,label),w=h('div');if(input.id)l.htmlFor=input.id;w.appendChild(input);if(hint)w.appendChild(h('div','chhint',hint));r.append(l,w);form.appendChild(r);return input;}
     const field=(tag,props)=>Object.assign(h(tag,'field'),props);
-    sec('1. 接上 GitHub');
+    sec('1. 接上GitHub');
     const repo=row('存放庫',field('input',{id:'agf-repo',value:cfg.repository||'',placeholder:'owner/name',spellcheck:false}),'代理只看這個存放庫。');
-    const login=row('代理帳號',field('input',{id:'agf-login',value:cfg.login||'',placeholder:'留空會用權杖查出來',spellcheck:false}),'建議用專用帳號；有人在留言裡 @ 這個帳號，就是點名代理。');
-    const tok=row('權杖',field('input',{id:'agf-token',type:'password',autocomplete:'new-password',placeholder:src.tokenSet?'已加密保存；留空表示不變':'貼上只限這個存放庫的權杖'}),'權限只給 Issues、Pull requests、Contents。加密保存，本頁不再顯示；工作代理拿不到它。');
-    const recv=h('div','chevents');[['issues','新 Issue'],['pulls','新 PR'],['comments','所有留言'],['ci','預設分支 CI']].forEach(([k,l])=>{const lb=h('label'),cb=document.createElement('input');cb.type='checkbox';cb.dataset.k=k;cb.checked=!!cfg.receive[k];lb.append(cb,document.createTextNode(l));recv.appendChild(lb);});
+    const login=row('代理帳號',field('input',{id:'agf-login',value:cfg.login||'',placeholder:'留空會用權杖查出來',spellcheck:false}),'建議用專用帳號；有人在留言裡@這個帳號，就是點名代理。');
+    const tok=row('權杖',field('input',{id:'agf-token',type:'password',autocomplete:'new-password',placeholder:src.tokenSet?'已加密保存；留空表示不變':'貼上只限這個存放庫的權杖'}),'權限只給Issues、Pull requests、Contents。加密保存，本頁不再顯示；工作代理拿不到它。');
+    const recv=h('div','chevents');[['issues','新Issue'],['pulls','新PR'],['comments','所有留言'],['ci','預設分支CI']].forEach(([k,l])=>{const lb=h('label'),cb=document.createElement('input');cb.type='checkbox';cb.dataset.k=k;cb.checked=!!cfg.receive[k];lb.append(cb,document.createTextNode(l));recv.appendChild(lb);});
     row('全部都收',recv,'不勾也收得到點名代理的訊息與已訂閱的討論；勾了才會評估沒點名的訊息（要配合主動規則）。');
     const tgEntry=Object.entries(s.sources).find(([k,v])=>v.kind==='telegram')||['telegram',{kind:'telegram',enabled:true,config:{chats:[]}}];
     const tgid=tgEntry[0],tgcfg=tgEntry[1].config||{chats:[]},tgpart=s.policy.sources[tgid]||{allowed:[],bots:[],admission:{}};
-    const chats=row('Telegram 群組',field('textarea',{id:'agf-chats',value:(tgcfg.chats||[]).map(c=>c.id+(c.all?' *':'')+(c.name?' '+c.name:'')).join('\n'),placeholder:'-1001234567890 * 研發群'}),
-      '一行一個群組 chat id（負數），後面加 * 表示全收、再加名稱。用節點已掛的 Telegram 機器人；要收沒點名的訊息，機器人要關掉隱私模式或設成管理員。');
+    const chats=row('Telegram群組',field('textarea',{id:'agf-chats',value:(tgcfg.chats||[]).map(c=>c.id+(c.all?' *':'')+(c.name?' '+c.name:'')).join('\n'),placeholder:'-1001234567890 * 研發群'}),
+      '一行一個群組chat id（負數），後面加 * 表示全收、再加名稱。用節點已掛的Telegram機器人；要收沒點名的訊息，機器人要關掉隱私模式或設成管理員。');
     sec('2. 誰能叫它');
-    const allowed=row('名單',field('textarea',{id:'agf-allowed',value:(part.allowed||[]).map(x=>x.id).join('\n'),placeholder:'GitHub 帳號，一行一個'}),'名單上的人點名代理，就是明確的要求；其他人點名預設不理。');
-    const bots=row('可信的機器人',field('textarea',{id:'agf-bots',value:(part.bots||[]).map(x=>x.id).join('\n'),placeholder:'例如 dependabot[bot]'}),'它們的訊息最多只能是「推斷」，要符合主動規則才會接。');
-    const tgAllowed=row('Telegram 名單',field('textarea',{id:'agf-tgallowed',value:(tgpart.allowed||[]).map(x=>x.id+(x.name?' '+x.name:'')).join('\n'),placeholder:'Telegram 使用者 id（數字），一行一個，可加名字'}),
-      '用數字 id，不用顯示名稱（名稱可以改，冒名就擋不住）。不知道 id：先在群組裡講一句話，到「事件」看。');
+    const allowed=row('名單',field('textarea',{id:'agf-allowed',value:(part.allowed||[]).map(x=>x.id).join('\n'),placeholder:'GitHub帳號，一行一個'}),'名單上的人點名代理，就是明確的要求；其他人點名預設不理。');
+    const bots=row('可信的機器人',field('textarea',{id:'agf-bots',value:(part.bots||[]).map(x=>x.id).join('\n'),placeholder:'例如dependabot[bot]'}),'它們的訊息最多只能是「推斷」，要符合主動規則才會接。');
+    const tgAllowed=row('Telegram名單',field('textarea',{id:'agf-tgallowed',value:(tgpart.allowed||[]).map(x=>x.id+(x.name?' '+x.name:'')).join('\n'),placeholder:'Telegram使用者id（數字），一行一個，可加名字'}),
+      '用數字id，不用顯示名稱（名稱可以改，冒名就擋不住）。不知道id：先在群組裡講一句話，到「事件」看。');
     sec('3. 主動規則');
     const rules=h('div','rules');
     function ruleBox(r){const b=h('div','rulebox'),hd=h('div','chevents'),lb=h('label'),cb=document.createElement('input');cb.type='checkbox';cb.checked=r.enabled;lb.append(cb,document.createTextNode('啟用'));
@@ -5449,10 +5454,10 @@ body.work-on .conv-head{max-width:1180px}
     const mode=field('select',{id:'agf-mode'});[['off','不主動：只做被點名的事'],['observe','觀察：只記錄本來會接的'],['auto','自動接單：符合規則就接']].forEach(([v,l])=>{const o=new Option(l,v);o.selected=s.eval.mode===v;mode.appendChild(o);});
     row('接單模式',mode,'建議先觀察一週，在「事件」核對紀錄再開自動。');
     const writes=field('select',{id:'agf-writes'});[['approve','每一則都要核准（建議）'],['auto','接下的工作直接留言']].forEach(([v,l])=>{const o=new Option(l,v);o.selected=s.writes===v;writes.appendChild(o);});
-    row('對外寫入',writes,'留言、開 PR 都算；核准在網頁或 Telegram 按。');
+    row('對外寫入',writes,'留言、開PR都算；核准在網頁或Telegram按。');
     sec('5. 工作代理');
     const workers=row('同時幾個',field('input',{id:'agf-workers',type:'number',min:1,max:16,value:s.executor.maxWorkers}),'另外永遠保留一個給人的跟進，新工作擋不住你。');
-    const check=row('開 PR 前檢查',field('input',{id:'agf-check',value:s.executor.check||'',placeholder:'例如 python -m pytest -q',spellcheck:false}),'由系統執行（沙箱內），失敗就不開 PR。');
+    const check=row('開PR前檢查',field('input',{id:'agf-check',value:s.executor.check||'',placeholder:'例如python -m pytest -q',spellcheck:false}),'由系統執行（沙箱內），失敗就不開PR。');
     const acts=h('div','acts'),save=h('button','btn primary','儲存');save.type='submit';acts.appendChild(save);form.appendChild(acts);
     form.onsubmit=async e=>{e.preventDefault();
       const lines=t=>t.value.split(/\n|,/).map(x=>x.trim()).filter(Boolean).map(id=>({id}));
@@ -5507,7 +5512,7 @@ body.work-on .conv-head{max-width:1180px}
       cards.append(
         repCard('多少人在用',String(d.people.active),d.people.accounts+'個帳號・身分驗證'+(d.people.identity==='on'?'已啟用':'未啟用')),
         repCard('花多少',fmtNum(d.spend.tokens)+' tokens',d.spend.cost.estimate!=null?('估算'+fmtNum(d.spend.cost.estimate)):d.spend.cost.assumption),
-        repCard('自建 vs 外購',fmtNum(d.hosting.self_hosted.tokens)+' / '+fmtNum(d.hosting.external.tokens),'地端自建 / 外購 API（tokens）'),
+        repCard('自建vs外購',fmtNum(d.hosting.self_hosted.tokens)+' / '+fmtNum(d.hosting.external.tokens),'地端自建／外購API（tokens）'),
         repCard('設備',String(d.machines.configured_nodes)+'個節點',d.machines.unreachable.length?('連不上'+d.machines.unreachable.join('、')):'全部可連線'),
         repCard('對外串接',d.outbound.unsafe.length?'有缺口':'無缺口',d.outbound.unsafe.length?d.outbound.unsafe.join('、'):'沙箱、身分、對外連線皆符合建議'),
         repCard('健康與治理',String(d.health.issues.length)+'項待處理',d.health.errors+'次失敗・'+d.health.failed_signins+'次登入失敗'));
@@ -5581,18 +5586,18 @@ body.work-on .conv-head{max-width:1180px}
   // Loaded when the tab opens and after each action; nothing polls, so nothing redraws under the reader.
   let chData=null,chEditing=null;
   const CH_HOW={
-    telegram:['在 Telegram 搜尋 @BotFather，傳 /newbot，照指示取名字，最後會拿到一串權杖（像 123456789:AAH…）。',
+    telegram:['在Telegram搜尋@BotFather，傳/newbot，照指示取名字，最後會拿到一串權杖（像123456789:AAH…）。',
       '把權杖貼到下面，按「新增並驗證」。',
-      '在 Telegram 搜尋你的機器人，傳任何一句話給它；回到本頁按「重新整理」，在卡片上按「授權」。'],
-    line:['到 LINE Developers（developers.line.biz）建立 Provider，再建立一個 Messaging API channel，會一併建立 LINE 官方帳號。',
-      '在 channel 的「Messaging API」分頁最下方按 Issue，複製 Channel access token（長效）。',
-      '在「Basic settings」分頁最下方複製 Your user ID（U 開頭），再用手機掃 Messaging API 分頁的 QR code，把官方帳號加為好友。'],
-    teams:['在 Teams 要收通知的頻道，按頻道名稱旁的「…」，選「工作流程」。',
-      '選「收到 webhook 要求時張貼在頻道」，確認團隊與頻道後建立。',
+      '在Telegram搜尋你的機器人，傳任何一句話給它；回到本頁按「重新整理」，在卡片上按「授權」。'],
+    line:['到LINE Developers（developers.line.biz）建立Provider，再建立一個Messaging API channel，會一併建立LINE官方帳號。',
+      '在channel的「Messaging API」分頁最下方按Issue，複製Channel access token（長效）。',
+      '在「Basic settings」分頁最下方複製Your user ID（U開頭），再用手機掃Messaging API分頁的QR code，把官方帳號加為好友。'],
+    teams:['在Teams要收通知的頻道，按頻道名稱旁的「…」，選「工作流程」。',
+      '選「收到webhook要求時張貼在頻道」，確認團隊與頻道後建立。',
       '複製它給的網址貼到下面。這個網址等同密碼，拿到的人就能往頻道發訊息，請勿外流。']
   };
-  const CH_SECRET={telegram:'機器人權杖',line:'Channel access token',teams:'Webhook 網址'};
-  const CH_DESC={telegram:'雙向：手機上直接下指令、按按鈕核准。',line:'只通知：用 LINE 官方帳號推播給你。',teams:'只通知：發到 Teams 頻道，團隊一起看。'};
+  const CH_SECRET={telegram:'機器人權杖',line:'Channel access token',teams:'Webhook網址'};
+  const CH_DESC={telegram:'雙向：手機上直接下指令、按按鈕核准。',line:'只通知：用LINE官方帳號推播給你。',teams:'只通知：發到Teams頻道，團隊一起看。'};
   const CH_ACCOUNT={telegram:'機器人 ',line:'官方帳號 ',teams:'Teams '};
   function fmtTaipei(t){return new Date(t*1000).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})+'（台北時間）';}
   async function loadChannels(){
@@ -5607,9 +5612,9 @@ body.work-on .conv-head{max-width:1180px}
     const d=chData,alerts=$('#ch-alerts'),list=$('#ch-list');alerts.textContent='';list.textContent='';
     $('#ch-add').disabled=!d.available;
     if(!d.available)alerts.appendChild(checkRow('fail','必修','這台伺服器缺少加密套件','沒有它就無法安全保存金鑰，所以先不開放新增頻道。',
-      '修法：在執行 xharness 的環境執行 pip install cryptography，然後重新啟動 xharness。'));
+      '修法：在執行xharness的環境執行pip install cryptography，然後重新啟動xharness。'));
     if(d.config_telegram){
-      const row=checkRow('warn','建議','Telegram 機器人目前寫在設定檔裡',
+      const row=checkRow('warn','建議','Telegram機器人目前寫在設定檔裡',
         '它照常運作（'+d.config_telegram.chats+'個對象），但在網頁上看不到也改不了。搬進來之後由本頁管理，權杖改為加密保存。','');
       row.classList.add('chcheck');
       const b=h('button','btn sm primary','搬到網頁管理');b.onclick=()=>chAct({action:'import'},'已搬入，之後在本頁管理');
@@ -5617,7 +5622,7 @@ body.work-on .conv-head{max-width:1180px}
     }
     if(!d.channels.length){
       const e=h('div','empty');
-      e.append(h('b',null,'還沒有通知頻道'),document.createTextNode('按「新增頻道」選 Telegram、LINE 或 Teams；存好後按「測試發送」確認收得到。'));
+      e.append(h('b',null,'還沒有通知頻道'),document.createTextNode('按「新增頻道」選Telegram、LINE或Teams；存好後按「測試發送」確認收得到。'));
       list.appendChild(e);
     }
     d.channels.forEach(c=>list.appendChild(channelCard(c)));
@@ -5659,8 +5664,8 @@ body.work-on .conv-head{max-width:1180px}
     const box=h('div','chpair'),strangers=chData.strangers||[],bot=c.account||'你的機器人';
     if(!chData.telegram_running){box.appendChild(h('div',null,'機器人目前沒有在運作；按「測試發送」看原因。'));return box;}
     if(!strangers.length){
-      box.appendChild(h('div',null,(c.targets||[]).length?'要加人：請對方在 Telegram 傳一句話給'+bot+'，再按重新整理。'
-        :'下一步：在 Telegram 搜尋'+bot+'，傳任何一句話，再按重新整理。'));
+      box.appendChild(h('div',null,(c.targets||[]).length?'要加人：請對方在Telegram傳一句話給'+bot+'，再按重新整理。'
+        :'下一步：在Telegram搜尋'+bot+'，傳任何一句話，再按重新整理。'));
     }else{
       box.appendChild(h('div',null,'這些人傳了訊息給機器人，還沒授權：'));
       strangers.forEach(s=>{
@@ -5668,7 +5673,7 @@ body.work-on .conv-head{max-width:1180px}
         row.appendChild(h('span','grow',who+'，chat id '+s.chat));
         const b=h('button','btn sm primary','授權');
         b.onclick=async()=>{
-          if(!await askConfirm('授權'+who+'？','授權後他可以用 Telegram 指揮這台節點做事，需要核准的動作照樣會問。','授權'))return;
+          if(!await askConfirm('授權'+who+'？','授權後他可以用Telegram指揮這台節點做事，需要核准的動作照樣會問。','授權'))return;
           chAct({action:'authorize',id:c.id,chat:String(s.chat)},'已授權'+who);
         };
         row.appendChild(b);box.appendChild(row);
@@ -5714,9 +5719,9 @@ body.work-on .conv-head{max-width:1180px}
       placeholder:c?'已加密保存；留空表示不變':'貼上'+(/^[A-Za-z]/.test(CH_SECRET[type])?' ':'')+CH_SECRET[type]}),'存好之後本頁不會再顯示，只用來發通知。');
     let targets=null;
     if(type!=='teams'){
-      targets=row(type==='line'?'接收對象 User ID':'已授權的 chat id',field('textarea',{id:'chf-targets',value:(c?c.targets:[]).join('\n'),
-        placeholder:type==='line'?'U 開頭 33 碼，一行一個':'可以先留空，存好後在卡片上授權'}),
-        type==='line'?'一行一個。LINE 群組 ID 要有對外網址才拿得到，目前只支援傳給個人。':'一行一個數字，群組是負數。授權的人可以用 Telegram 指揮這台節點。');
+      targets=row(type==='line'?'接收對象User ID':'已授權的chat id',field('textarea',{id:'chf-targets',value:(c?c.targets:[]).join('\n'),
+        placeholder:type==='line'?'U開頭33碼，一行一個':'可以先留空，存好後在卡片上授權'}),
+        type==='line'?'一行一個。LINE群組ID要有對外網址才拿得到，目前只支援傳給個人。':'一行一個數字，群組是負數。授權的人可以用Telegram指揮這台節點。');
     }
     const ev=h('div','chevents'),chosen=new Set(c?c.events:['done','error','approval','external']);
     Object.entries(chData.events).forEach(([k,label])=>{
@@ -5727,7 +5732,7 @@ body.work-on .conv-head{max-width:1180px}
     const mins=row('多久以上才通知',field('input',{id:'chf-min',type:'number',min:0,max:86400,value:c?c.min_seconds:30}),
       '秒，只影響「任務完成」：很快做完的時候你人還在電腦前，不必叫手機。失敗與核准一律通知。');
     const incl=document.createElement('input');incl.type='checkbox';incl.checked=c?!!c.include_text:type==='telegram';
-    const il=h('label','chinc');il.append(incl,document.createTextNode('附上回覆內容（最多 800 字）'));
+    const il=h('label','chinc');il.append(incl,document.createTextNode('附上回覆內容（最多800字）'));
     row('內容',il,type==='telegram'?'這是你自己的機器人，預設附上。':'勾選後，回覆內容會經過'+chData.types[type]+'的伺服器；公務或含個資的內容建議不勾，到網頁看。');
     const err=h('div','err');form.appendChild(err);
     const acts=h('div','acts'),cancel=h('button','btn quiet','取消'),save=h('button','btn primary',c?'儲存並驗證':'新增並驗證');
@@ -6024,7 +6029,7 @@ body.work-on .conv-head{max-width:1180px}
     const loaded=meta.version;let told=false;
     setInterval(async()=>{if(told||document.hidden||gateOn)return;
       try{const m=await api('/api/meta');if(m.version&&m.version!==loaded){told=true;
-        const t=h('div','toast update');t.append(document.createTextNode('xHarness 已更新到'+m.version+'，重新整理才會用到新版。'));
+        const t=h('div','toast update');t.append(document.createTextNode('xHarness已更新到'+m.version+'，重新整理才會用到新版。'));
         const b=h('button',null,'重新整理');b.onclick=()=>location.reload();t.appendChild(b);document.body.appendChild(t);}}catch(e){}   // top, clear of the composer
     },60000);
   })();

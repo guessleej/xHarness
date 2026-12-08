@@ -209,10 +209,12 @@ def test_work_cut_off_by_a_restart_reads_as_not_finished(tmp_path):
     app, _ = team_app(tmp_path)
     conv = app.open_chat(ALICE, {"kind": "group", "name": "請款組", "lead": "a", "members": ["b"]})
     session = conv.harness.ctx.get("session")
+    session.append({"type": "message", "role": "user", "content": "核對"})
     session.append({"type": "work", "id": 1, "agent": "b", "who": "b", "task": "核對", "state": "running"})
     again, _ = make_app(tmp_path)
     resumed = again.create(resume=conv.session_id, user=ALICE)
     assert resumed.work[0]["state"] == "failed" and resumed.work[0]["interrupted"] is True
+    assert resumed.work[0]["turn"] == 1 and resumed.summary()["work_counts"]["failed"] == 1
 
 
 def test_rule_routes_check_who_may_change_what(tmp_path):
