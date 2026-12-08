@@ -102,7 +102,10 @@ def parse_needs(text: str) -> list[dict[str, Any]]:
 
 def settle_needs(agent: Any, answer: str, ask: Any) -> str:
     """Put what a member left undecided to the person, then have it finish with their answers."""
-    needs = parse_needs(agent.run(ASK_BACK))
+    llm = agent.llm
+    reply = agent.ctx.invoke("llm/stream", {"messages": [*agent.messages, {"role": "user", "content": ASK_BACK}], "tools": []},
+                             lambda current: llm.stream(current["messages"], current["tools"]))
+    needs = parse_needs(reply.content or "")
     if not needs:
         return answer
     lines = []
@@ -110,7 +113,7 @@ def settle_needs(agent: Any, answer: str, ask: Any) -> str:
         reply = resolve_answer(ask(need["question"], need["options"], {"about": need["about"]}), need["options"])
         where = need["about"] or need["question"][:40]
         lines.append(f"- {where}：{reply}" if reply else f"- {where}：使用者沒有回答，在成果裡註明這件仍待決定")
-    return agent.run("使用者的判斷：\n" + "\n".join(lines) +
+    return agent.run("你交回的成果裡有幾件要使用者決定，使用者的判斷：\n" + "\n".join(lines) +
                      "\n依這些判斷更新你的成果，完整重新交回（照規則辦的仍寫「依規則R編號」）。") or answer
 
 

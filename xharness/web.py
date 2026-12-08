@@ -3029,6 +3029,7 @@ body:not(.view-rules) #rules{display:none}
 .dcard .from{font-size:14px;color:var(--ink-3);display:flex;gap:6px;flex-wrap:wrap}
 .dcard .from b{color:var(--ink-2)}
 .dcard .q{margin:3px 0 8px;white-space:pre-wrap;word-break:break-word;color:var(--ink)}
+.dcard .q.code{font:14px/1.5 var(--mono);max-height:220px;overflow:auto;background:var(--surface-2);border-radius:10px;padding:10px 12px}
 .dcard .opts{display:flex;gap:8px;flex-wrap:wrap}
 .dcard .opt{font:inherit;font-size:15px;font-weight:600;padding:7px 14px;border-radius:10px;border:0;cursor:pointer;background:var(--surface-2);color:var(--ink)}
 .dcard .opt:hover:not(:disabled){background:var(--tint);color:var(--brand)}
@@ -3036,10 +3037,10 @@ body:not(.view-rules) #rules{display:none}
 .dcard .opt:disabled{cursor:default;opacity:.6}
 .dcard .own{display:flex;gap:8px;margin-top:8px}
 .dcard .own input{flex:1;min-width:0}
-.dcard .keep{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:14px;color:var(--ink-2);cursor:pointer}
+.dcard .keep{display:flex;align-items:center;gap:8px;margin:0 0 8px;font-size:14px;color:var(--ink-2);cursor:pointer}
 .dcard .keep input{width:17px;height:17px;accent-color:var(--brand);margin:0}
 .dcard .rulebox{margin-top:8px;background:var(--surface-2);border-radius:12px;padding:10px 12px}
-.dcard .rulebox .field{width:100%;background:var(--surface)}
+.dcard .rulebox .field{width:100%;background:var(--surface);resize:vertical;font:inherit;line-height:1.5}
 .dcard .rulebox .scope{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;align-items:center;font-size:14px;color:var(--ink-2)}
 .dcard .rulebox .hintline{font-size:14px;color:var(--ink-3);margin-top:6px}
 .dcard .err{color:var(--brand);font-size:14px;margin-top:6px}
@@ -4779,11 +4780,14 @@ body.work-on .conv-head{max-width:1180px}
   // unless "keep it as a rule" is ticked: then the pick fills the rule and the person sends it.
   function decideCard(d,convId,onSent){
     const card=h('div','dcard'),from=h('div','from'),err=h('div','err');
-    let who=d.who?'組員「'+d.who+'」':'',body=d.question||'';
-    if(d.kind==='approval'){const m=/^\[([^\]\n]+)\]\s*/.exec(d.summary||'');who=m?'組員「'+m[1]+'」':'';body=m?d.summary.slice(m[0].length):(d.summary||'');}
+    let who=d.who?'組員「'+d.who+'」':'',body=d.question||'',tool='';
+    if(d.kind==='approval'){
+      const m=/^\[([^\]\n]+)\]\s*/.exec(d.summary||'');who=m?'組員「'+m[1]+'」':'';body=m?d.summary.slice(m[0].length):(d.summary||'');
+      const t=/^([A-Za-z_][\w.-]*):\s*/.exec(body);if(t){tool=t[1];body=body.slice(t[0].length);}
+    }
     if(view==='desk'&&d.title)from.appendChild(h('b',null,d.title));
-    [who,d.about,d.kind==='approval'?'需要你許可':''].filter(Boolean).forEach(x=>from.appendChild(h('span',null,x)));
-    card.append(from,h('div','q',body));
+    [who,d.about,d.kind==='approval'?(tool?'要用 '+tool+'，需要你許可':'需要你許可'):''].filter(Boolean).forEach(x=>from.appendChild(h('span',null,x)));
+    card.append(from,h(d.kind==='approval'?'pre':'div',d.kind==='approval'?'q code':'q',body));
     if(d.kind==='approval'){
       const o=h('div','opts'),y=h('button','opt pick','允許'),n=h('button','opt','拒絕');
       const go=async allow=>{y.disabled=n.disabled=true;err.textContent='';
@@ -4793,9 +4797,9 @@ body.work-on .conv-head{max-width:1180px}
     }
     const opts=h('div','opts'),own=h('div','own'),field=h('input','field'),go=h('button','btn sm','送出');
     field.placeholder='或用自己的話回答';field.setAttribute('aria-label','自己輸入回答');field.maxLength=4000;own.append(field,go);
-    const keepL=h('label','keep'),keep=h('input');keep.type='checkbox';keepL.append(keep,document.createTextNode('以後同樣情況照這樣辦，記成規則'));
-    const box=h('div','rulebox'),rt=h('input','field'),scope=h('div','scope'),save=h('button','btn sm primary','送出並記成規則');
-    box.hidden=true;rt.maxLength=300;rt.setAttribute('aria-label','規則內容');
+    const keepL=h('label','keep'),keep=h('input');keep.type='checkbox';keepL.append(keep,document.createTextNode('這次的決定要記成規則（先勾，再選做法）'));
+    const box=h('div','rulebox'),rt=h('textarea','field'),scope=h('div','scope'),save=h('button','btn sm primary','送出並記成規則');
+    box.hidden=true;rt.maxLength=300;rt.rows=2;rt.setAttribute('aria-label','規則內容');
     let sc='group',picked='';
     if(d.chat&&d.chat.kind==='group'){
       const sel=h('span','chipsel'),a=h('button','on','只用在「'+d.chat.name+'」'),b=h('button',null,'所有群組');
@@ -4804,7 +4808,7 @@ body.work-on .conv-head{max-width:1180px}
       sel.append(a,b);scope.append(document.createTextNode('適用：'),sel);
     }
     scope.append(h('span','grow'),save);
-    box.append(rt,scope,h('div','hintline','先選上面的做法，規則會接上你的選擇；送出前可以改寫。'));
+    box.append(rt,scope,h('div','hintline','規則會接上你選的做法；送出前可以改寫。'));
     const stem='遇到「'+String(body).replace(/[？?]\s*$/,'').slice(0,200)+'」時：';
     keep.onchange=()=>{box.hidden=!keep.checked;if(keep.checked){if(!rt.value)rt.value=stem+picked;rt.focus();}};
     const controls=()=>[...card.querySelectorAll('button,input')];
@@ -4824,7 +4828,7 @@ body.work-on .conv-head{max-width:1180px}
       opts.appendChild(b);});
     go.onclick=()=>send(field.value);imeSafeEnter(field,()=>send(field.value));
     save.onclick=()=>send(picked||field.value);imeSafeEnter(rt,()=>save.click());
-    card.append(opts,own,keepL,box,err);return card;
+    card.append(keepL,opts,own,box,err);return card;
   }
 
   // ---- the desk page

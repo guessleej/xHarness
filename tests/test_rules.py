@@ -161,9 +161,10 @@ class Quiet(Team):
             return super().stream(messages, tools, on_delta)
         last = messages[-1]["content"] if messages[-1]["role"] == "user" else ""
         if "只回一個JSON" in last:
+            assert tools == []
             return AssistantTurn(content='好的：{"needs":[{"about":"第37張・大同文具","question":"多收5%運費，要照付嗎？",'
                                          '"options":["照付","退回"]},{"question":""}]}', usage=Usage(5, 5))
-        if last.startswith("使用者的判斷"):
+        if "使用者的判斷" in last:
             self.told = last
             return AssistantTurn(content="第37張退回。", usage=Usage(5, 5))
         return AssistantTurn(content="第37張多收5%，請使用者確認。", usage=Usage(5, 5))
