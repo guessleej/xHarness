@@ -3064,7 +3064,8 @@ body:not(.view-rules) #rules{display:none}
 .wlist{display:grid;gap:12px}
 .wcard{background:var(--surface);border-radius:16px;box-shadow:var(--shadow-sm);padding:16px 18px;cursor:pointer;transition:transform .2s var(--ease),box-shadow .2s var(--ease)}
 .wcard:hover{transform:translateY(-2px);box-shadow:var(--shadow)}
-.wcard .wt{display:flex;align-items:center;gap:12px}
+.wcard .wt{display:flex;align-items:center;gap:12px;min-width:0}
+.wcard .wtx{flex:1;min-width:0}
 .wcard .wt h3{margin:0;font-size:18px;line-height:1.35;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .wcard .wt .sub{font-size:14px;color:var(--ink-3)}
 .wnums{display:flex;gap:16px;flex-wrap:wrap;font-size:14px;color:var(--ink-2);margin-top:10px}
@@ -3157,7 +3158,7 @@ body.work-on .conv-head{max-width:1180px}
 .rform .acts{display:flex;gap:8px;margin-top:12px;justify-content:flex-end}
 .rform .err{color:var(--brand);font-size:14px;margin-top:6px}
 @media (max-width:1100px){
-  .deskgrid,.wv-grid{grid-template-columns:1fr}
+  .deskgrid,.wv-grid{grid-template-columns:minmax(0,1fr)}
   .deskside{position:static;order:-1}
   .rrow{grid-template-columns:56px minmax(0,1fr)}
   .rrow>:nth-child(n+3){grid-column:2}
@@ -4859,12 +4860,11 @@ body.work-on .conv-head{max-width:1180px}
   // ---- the desk page
   function deskState(w){return w.counts.waiting||w.state==='waiting'?'waiting':w.running?'running':'done';}
   function workCard(w){
-    const c=h('div','wcard'),t=h('div','wt'),tx=h('div'),st=deskState(w);
+    const c=h('div','wcard'),t=h('div','wt'),tx=h('div','wtx'),st=deskState(w);
     const ppl=peopleOf(w.chat);
     t.appendChild(ppl.length?groupAvatar(ppl.map(mateOf)):avatar(null,44));
-    tx.style.minWidth='0';
     tx.append(h('h3',null,w.request||w.title),h('div','sub',w.chat&&w.chat.kind==='group'?'「'+w.chat.name+'」・組長'+(w.chat.lead||''):w.title));
-    t.append(tx,h('span','grow'),h('span','sp '+st,DSTATE[st]));
+    t.append(tx,h('span','sp '+st,DSTATE[st]));
     c.append(t,countsLine(w.counts),countsBar(w.counts,w.total));
     if(w.now.length){const n=h('div','wnow');
       w.now.slice(0,4).forEach(x=>{const d=h('div');d.append(h('b',null,x.who+'：'),document.createTextNode((x.state==='waiting'?'等你判斷・':'')+x.task));n.appendChild(d);});
