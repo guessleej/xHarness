@@ -436,3 +436,10 @@ def test_web_search_endpoint_reports_a_browser_failure(server_factory, monkeypat
     app.config = ResolvedConfig(provider=CONFIG.provider, provider_name="fake", browser="http://127.0.0.1:9377")
     status, payload = client.request("POST", "/api/tools/web_search", body={"query": "台藝大"})
     assert status == 502 and "connection refused" in payload["error"]
+
+
+def test_saved_token_is_loaded_before_the_first_view_polls():
+    from xharness.web import INDEX_HTML
+
+    init = INDEX_HTML.split("(async function init(){", 1)[1]
+    assert init.index("loadToken();") < init.index("showView(HOME());")
