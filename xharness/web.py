@@ -6437,12 +6437,12 @@ body.work-on .conv-head{max-width:1180px}
   setInterval(()=>{if(!document.hidden&&!gateOn)refreshTasks();},5000);
 
   (async function init(){
+    // The saved credential must be loaded before any request goes out: the desk
+    // view polls as soon as it is shown, and a request without the token gets a
+    // 401 that clears the stored token and brings the gate straight back.
+    loadToken();
     showView(HOME());
     setState('idle');renderChanges();autosize();
-    // The saved credential must be loaded before any request goes out: the
-    // file list used to race ahead without it, so a stored token was never
-    // used and every reload asked again.
-    loadToken();
     // With no saved token the HttpOnly sign-in cookie carries this request, so the session resumes without the gate.
     try{applyMeta(await api('/api/meta'));}
     catch(e){if(!gateOn)addError(e.message);return;}
