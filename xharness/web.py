@@ -3053,7 +3053,7 @@ body.landing .conv-head{display:none}
 .track .steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
 .track .step{border-radius:13px;padding:10px 12px;background:var(--surface-2);display:flex;flex-direction:column;gap:4px;cursor:pointer;border:0;text-align:left;font:inherit;color:inherit}
 .track .step .sn{font-size:14px;font-weight:700;color:var(--ink-3)}
-.track .step .st{font-size:14px;font-weight:700}
+.track .step .st{font-size:14px;font-weight:700;padding:0;border-radius:0;white-space:normal}
 .track .step .sw{font-size:14px;color:var(--ink-3);line-height:1.5}
 .track .step .ss{font-size:14px;font-weight:700}
 .track .step.done .ss{color:var(--ok,#2e7d32)}.track .step.now{background:var(--tint)}.track .step.now .ss{color:var(--brand)}
@@ -3143,7 +3143,7 @@ body.landing .conv-head{display:none}
 .uform .field{flex:1 1 150px}
 .uform select.field{flex:0 0 140px}
 .err{font-size:14px;color:var(--brand);min-height:20px;margin:4px 0}
-.admseg{display:inline-flex;margin:0}
+.admseg{display:inline-flex;margin:0;max-width:100%;overflow-x:auto;scrollbar-width:none}
 .chgrid{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
 .chgrid .empty{grid-column:1/-1}
 .chcard{background:var(--surface);border-radius:16px;padding:16px 18px;box-shadow:var(--shadow-sm);display:flex;flex-direction:column;gap:7px}
@@ -3177,7 +3177,7 @@ body.landing .conv-head{display:none}
 .tlscard{background:var(--surface);border-radius:18px;padding:16px 20px;box-shadow:var(--shadow-sm);margin-bottom:14px;display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px 20px}
 .tlscard.warn{background:linear-gradient(var(--warn-tint),var(--warn-tint)),var(--surface)}
 .tlscard.bad{background:linear-gradient(var(--tint),var(--tint)),var(--surface)}
-.tlscard .k{font-size:14px;color:var(--ink-3)}.tlscard .v{font-size:16px;font-weight:700;word-break:break-all}
+.tlscard .k{font-size:14px;color:var(--ink-3)}.tlscard .v{font-size:16px;font-weight:700;overflow-wrap:anywhere;white-space:pre-line}
 .tlscard .v.mono{font-family:var(--mono);font-size:14px;font-weight:600}
 .tlsdrop{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:130px;border-radius:16px;background:var(--surface-2);text-align:center;padding:16px;cursor:pointer;font-size:15px;color:var(--ink-2)}
 .tlsdrop.over{background:var(--tint)}
@@ -5774,7 +5774,7 @@ body.work-on .conv-head{max-width:1180px}
     kv('來源',c.source==='imported'?(c.selfSigned?'已匯入（自簽）':'已匯入'):'暫用自簽（瀏覽器會警告）');
     kv('網址涵蓋',[...c.dns,...c.ips].join('、')||'無');
     kv('發行者',c.issuer);
-    kv('到期',c.daysLeft<0?'已過期：'+c.validToTaipei+'（台北時間）':'剩'+c.daysLeft+'天，'+c.validToTaipei+'（台北時間）');
+    kv('到期',c.daysLeft<0?'已過期：'+c.validToTaipei+'（台北時間）':'剩'+c.daysLeft+'天\n'+c.validToTaipei+'（台北時間）');
     kv('指紋（SHA-256前16碼）',c.fingerprint256.replace(/:/g,'').slice(0,16),true);
     kv('HSTS',c.hsts?'已開啟':'未開啟');
   }
