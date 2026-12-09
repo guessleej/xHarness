@@ -16,7 +16,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
-from .llm import make_adapter, resolve_key
+from .llm import make_adapter, peer_context, resolve_key
 from .llm_anthropic import ANTHROPIC_VERSION
 
 PLACEHOLDER = "YOUR-"
@@ -50,7 +50,7 @@ PRESETS: dict[str, dict[str, Any]] = {
 #: Every adapter keyword a provider table may set; anything else is dropped.
 #: Keep in step with OpenAIAdapter.__init__ (tests/test_providers.py checks).
 PROVIDER_KEYS = {"base_url", "model", "api_key", "api_key_env", "temperature", "max_tokens", "extra_headers", "extra_body",
-                 "timeout_seconds", "context_tokens", "vision", "api"}
+                 "timeout_seconds", "context_tokens", "vision", "api", "ca_file", "ca_pem"}
 
 #: Model families from Chinese vendors, matched in the model name. Government customers may not
 #: run them; a miss lets one through, so the list leans wide.
@@ -118,7 +118,9 @@ def probe_provider(name: str, provider: dict[str, Any], timeout: float = 5.0) ->
         headers["Authorization"] = f"Bearer {key}"
     request = urllib.request.Request(f"{base_url}/models", headers=headers)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310 - http(s) only, validated below
+        context = peer_context(provider.get("ca_file"), provider.get("ca_pem"))
+        trust = {"context": context} if context else {}
+        with urllib.request.urlopen(request, timeout=timeout, **trust) as response:  # nosec B310 - http(s) only, validated below
             data = json.loads(response.read().decode("utf-8", errors="replace") or "{}")
     except urllib.error.HTTPError as error:
         return ProbeResult(name, base_url, False, [], f"HTTP {error.code}")

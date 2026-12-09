@@ -1,5 +1,6 @@
-# xHarness: `docker compose up -d` starts the fleet node (:3080);
-# with COMPOSE_PROFILES=demo it also starts the school demo site (:3081).
+# xHarness: `docker compose up -d` starts the fleet node (https on :3080);
+# with COMPOSE_PROFILES=demo it also starts the school demo site (https on :3081).
+# A temporary certificate is made on first start; replace it under 管理 → HTTPS與憑證.
 # Create ./data, ./work and ./secrets first (docs/deployment-compose.md).
 # Paths and ports come from .env (see compose.env.example); secrets are files under ./secrets.
 name: xharness
@@ -21,6 +22,10 @@ x-node: &node
   security_opt: ["no-new-privileges:true"]
   # Models and the browser service on the same machine are reached as host.docker.internal.
   extra_hosts: ["host.docker.internal:host-gateway"]
+  environment:
+    # The addresses users type; the container cannot see the host's own.
+    XHARNESS_TLS_HOSTS: ${XHARNESS_TLS_HOSTS:-}
+  # Plain http to 127.0.0.1/healthz is answered in place; every other http request is redirected to https.
   healthcheck:
     test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3080/healthz', timeout=4)"]
     interval: 30s

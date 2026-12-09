@@ -17,7 +17,7 @@ S假冒（Spoofing）／T竄改（Tampering）／R否認（Repudiation）／I資
 | 登入cookie被別的網站拿來送寫入請求（CSRF） | S／T | 為了讓弱點掃描器維持登入，登入另發cookie；惡意網頁讓瀏覽器帶著這個cookie對`/api/*`送POST | cookie設`HttpOnly; SameSite=Strict`（https加`Secure`），不設效期、關瀏覽器即失效；`X-XHarness-Client`檢查照舊；只靠cookie證明身分的POST必須帶本站`Origin`（與`Host`相同），沒帶或他站一律403；有`Authorization`標頭就只認標頭，標頭錯了不改用cookie；節點權杖不接受cookie；登出撤銷權杖並刪cookie | V3.3、V3.5 | `tests/security/test_access_control.py::test_sign_in_sets_a_session_cookie_a_scanner_can_keep`、`test_the_cookie_alone_signs_in_but_writes_need_this_sites_origin`、`test_the_header_wins_over_the_cookie`、`test_sign_out_clears_the_cookie_and_ends_the_session` |
 | DNS rebinding打到沒設權杖的本機實例 | S | 攻擊者網域解析到127.0.0.1 | 沒權杖、沒帳號時拒絕非回環的`Host` | V3.5 | `tests/test_web.py::test_csrf_and_host_guards` |
 | 頁面被嵌入別人的框架做點擊劫持 | T | 惡意網頁用iframe疊在核准按鈕上 | CSP `frame-ancestors 'none'`＋`X-Frame-Options: DENY`，所有回應都帶 | V3.4 | `tests/security/test_access_control.py::test_every_response_carries_the_browser_hardening` |
-| 對外以http裸奔被竊聽 | I | 綁到`0.0.0.0`直接給全校連 | 綁非回環位址沒有權杖或帳號就拒絕啟動；部署文件要求前面放TLS前端 | V12.1 | `tests/test_web.py`（綁定檢查） |
+| 對外以http裸奔被竊聽 | I | 綁到`0.0.0.0`直接給全校連 | 綁非回環位址沒有權杖或帳號就拒絕啟動；對外綁定一律https（無憑證時自產暫用自簽），同埠http以308轉https，只開TLS 1.2／1.3；機密防護檢查與服務使用報告列出暫用自簽與到期 | V12.1、V12.2 | `tests/test_web.py`（綁定檢查）、`tests/test_tls.py` |
 | 權杖出現在網址被記錄 | I | SSE串流帶權杖 | SSE改用60秒一次性票證，權杖永不進網址 | V7.2 | `tests/test_web.py`（票證） |
 | 版本號給掃描器對漏洞 | I | `Server: xharness/2.0.0 Python/3.12` | `Server`標頭只回`xharness` | V13.4 | `tests/security/test_access_control.py::test_every_response_carries_the_browser_hardening` |
 | 大量請求或超大內容拖垮服務 | D | 灌大body | 一般請求1 MB、訊息30 MB且只在驗證身分後才放寬；匿名請求讀內容前就拒絕 | V2.4 | `tests/test_web.py` |
@@ -65,6 +65,7 @@ xHarness不使用OAuth／OIDC，沒有授權碼回跳、redirect_uri或state可�
 | 個資與機密送出機關 | I | 對話含學生資料，被送到雲端模型 | 雲端模型預設關閉，管理者打開才出現在選單；自動路由遇到個資樣式、金鑰樣式、自訂關鍵字或本機內容（工具結果、附件、圖片）就排除外部模型，標記整段對話有效；手動指定也走同一套規則；設定檔可鎖住開關 | AI-2、V14.5 | `tests/test_router.py`、`tests/test_model_admin.py::test_cloud_models_reach_people_only_after_the_switch` |
 | 模型來源不合規 | — | 選了中國來源模型交付政府案 | 依模型名稱與廠商判定來源國，中國來源一律標`cn`並預設拒絕；設定檔可鎖住拒絕清單 | AI-3 | `tests/test_modelstore.py` |
 | 模型被收回後對話仍送往原端點 | I／E | 管理者關掉雲端開關，進行中的對話仍在用 | 模型被收回的對話改用預設模型並在對話裡說明 | V8.1 | `tests/test_model_admin.py::test_a_conversation_leaves_a_model_that_was_taken_away` |
+| 換憑證時換成錯的或被換成攻擊者的 | S／T | 上傳不成對的私鑰、過期或沒涵蓋網址的憑證；非管理者呼叫換憑證 | 憑證API只限管理者並寫稽核（只記主旨與指紋）；先檢查後套用，檢查通過才發10分鐘一次性代號；套用後實際握手核對指紋，不符自動換回；私鑰、PFX密碼不進任何回應與紀錄；CSR私鑰以AES-256-GCM加密保存 | V6.4、V12.1 | `tests/test_tls.py` |
 | 模型網址指向內部服務（SSRF） | T | 管理者填`file:`或其他scheme | 模型網址只收http與https；新增模型限管理者 | V1.3 | `tests/test_llm.py`、`tests/test_modelstore.py` |
 | 雲端模型冒稱在地端 | R | 回答「我跑在貴校機房」 | 雲端模型的系統提示說明真實名稱與所在 | AI-4 | `tests/test_providers.py` |
 | 費用失控 | D | 迴圈呼叫雲端模型 | token預算與呼叫次數上限硬停；每人每日每月配額 | AI-5 | `tests/test_telemetry.py`、`tests/test_quota.py` |

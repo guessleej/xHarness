@@ -2,6 +2,26 @@
 
 中文 | English below
 
+## 2.3.0 — 2026-12-09
+
+網頁對外一律走https，憑證由管理者在網頁上換。
+
+- **第一次啟動就是https**：對外綁定（容器版、`--host 0.0.0.0`）時，還沒有憑證就自動產一張暫用自簽，涵蓋`XHARNESS_TLS_HOSTS`列的網址；同一個埠收到http以308轉到https，只開TLS 1.2與1.3。容器的健康檢查仍可用`http://127.0.0.1/healthz`。只綁本機的桌面版維持http，也可用`--tls on|off`指定。
+- **管理 → HTTPS與憑證**：照設定順序軸五步走：確認使用者會打的網址、取得憑證、上傳並檢查、套用、開啟HSTS。可上傳PFX／P12（含Windows匯出的RC2／3DES舊式加密）、PEM／CER／CRT加私鑰與中繼憑證（順序不拘）、P7B；套用前逐項用白話說明私鑰成不成對、效期、網址涵蓋、憑證鏈、金鑰強度。沒有憑證的單位可以在這裡產生CSR，私鑰在伺服器上產生並加密保存，廠商簽回後只上傳憑證即可。
+- **換憑證不必重新啟動**：套用後新連線立即使用；實際送出的不是新憑證就自動換回。保留最近10張，可一鍵還原上一張。HSTS只有正式憑證才能開。
+- **到期提醒**：剩30、14、7、1天（過期後每天）發給有勾「系統提醒」的通知頻道；剩7天內管理者在頁面頂端看到提醒條；機密防護檢查、服務使用報告與`/healthz`都看得到憑證狀態，暫用自簽列為待改善。
+- **連自建CA的模型伺服器照樣驗證**：網頁加入模型時可貼上對方的CA憑證，設定檔的provider可設`ca_file`；不提供關掉驗證的選項。
+
+**English**
+
+The web UI is served over https on every network-facing bind, and administrators replace the certificate on the page.
+
+- **https from the first start**: with no certificate yet, a temporary self-signed one covering `XHARNESS_TLS_HOSTS` is made; plain http on the same port is redirected with 308; TLS 1.2 and 1.3 only. The container healthcheck keeps using `http://127.0.0.1/healthz`. Loopback-only (the desktop window) stays http; `--tls on|off` overrides.
+- **Admin → HTTPS與憑證**: a five-step setup track. Upload PFX/P12 (legacy RC2/3DES Windows exports included), PEM/CER/CRT with key and intermediates in any order, or P7B; key pair, validity, names, chain and key strength are checked in plain words before anything changes. Generate a CSR on the server (the key is sealed with AES-256-GCM) and upload just the signed certificate.
+- **No restart to apply**: new connections use it at once; if the served certificate is not the new one it is swapped back. The last 10 are kept for one-click rollback. HSTS can only be turned on with an imported, valid certificate.
+- **Expiry**: reminders at 30, 14, 7 and 1 days (daily once expired) to channels with 系統提醒 on, a bar for administrators within 7 days, and the certificate in the security check, the usage report and `/healthz`.
+- **Model servers on a private CA stay verified**: paste the server's CA on the model form, or set `ca_file` on a provider; verification is never switched off.
+
 ## 2.2.0 — 2026-12-08
 
 一位同仁調度很多個AI代理：電腦版首頁改成「調度台」，同仁只處理組員拿不定主意的判斷與例外；每次判斷都可以記成規則，之後組員照規則辦，不必再問。

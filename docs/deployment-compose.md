@@ -6,8 +6,8 @@ One `compose.yaml` starts the whole set:
 
 | Service | Port | Purpose | Started by default |
 |---|---|---|---|
-| `node` | 3080 | Fleet node: web UI, API, phone channels | yes |
-| `demo` | 3081 | School demo site: its own data directory and accounts | only with `COMPOSE_PROFILES=demo` |
+| `node` | 3080 (https) | Fleet node: web UI, API, phone channels | yes |
+| `demo` | 3081 (https) | School demo site: its own data directory and accounts | only with `COMPOSE_PROFILES=demo` |
 
 Both run the same image. Each has a data directory (`/data` in the container, i.e. `XHARNESS_HOME`) and a working directory (`/work`, where the agent reads and writes files and where `xharness.toml` and `AGENTS.md` are found).
 
@@ -21,6 +21,24 @@ Requires Docker Engine 24 or later and Compose v2 (`docker compose version`).
 - **Desktop tools are off**: `[tools] desktop_control` works on macOS and Windows only; in the (Linux) container it is skipped with one line in the log.
 - **The agent sees the container only**: the bash tool runs inside it, so host commands (`nvidia-smi`, `rocm-smi`, `systemctl`) and unmounted directories are not there. For an agent that manages the host itself, use a host install.
 - **A restart signs everyone out of the web UI**: sign-in tokens live in memory, so after `docker compose up -d` replaces a container users sign in again.
+
+## HTTPS and certificates
+
+Both services answer on **https://** from the first start: with no certificate yet, a temporary self-signed one is made in `<data>/tls/` covering `XHARNESS_TLS_HOSTS` (set it in `.env` to the names and IPs users type) plus `localhost`. Browsers warn about it until it is replaced. Plain `http://` on the same port is redirected (308) to https; only `http://127.0.0.1:<port>/healthz` from inside the container is answered, for the healthcheck.
+
+Replacing the certificate is done on the web page, **管理 → HTTPS與憑證**, by an administrator:
+
+1. Confirm the addresses users type.
+2. Upload an existing certificate, or generate a CSR there for the certificate vendor (the private key is made and kept, encrypted, on the server).
+3. Upload: PFX/P12 (Windows exports with RC2/3DES included), PEM/CER/CRT with the key and intermediates in any order, P7B. The checks (key pair, validity, names covered, chain, key strength) are shown in plain words before anything changes.
+4. Apply: new connections use it at once, no restart; if the served certificate is not the new one it is swapped back. "還原上一張" restores the previous one (10 are kept).
+5. Turn on HSTS, allowed only with an imported, valid, non-self-signed certificate.
+
+Expiry is checked hourly; at 30, 14, 7 and 1 days left (and daily once expired) a message goes to the notification channels that have 系統提醒 on, administrators see a bar at the top of the page, and the security check and the usage report list it. `/healthz` reports `tls.daysLeft`.
+
+Back up `<data>/tls/` with the other data: `key.pem` is the private key (0600). To serve on 443, set `XHARNESS_NODE_PORT=443` (or the demo's port) in `.env`.
+
+A model server on a private CA is connected to with verification on: paste that server's CA certificate into the model's 「對方的CA憑證」 field, or set `ca_file` on the provider in `xharness.toml`.
 
 ## Fresh install
 
@@ -120,9 +138,9 @@ The example is an install with the program and venv in `~/xharness`, data in `~/
 7. **Verify**:
    ```bash
    docker compose ps                                      # healthy
-   curl -s http://127.0.0.1:3080/healthz                  # {"status": "ok"}
+   curl -s http://127.0.0.1:3080/healthz                  # {"status": "ok", "tls": {...}}
    curl -s -H "Authorization: Bearer $(cat secrets/node-web-token)" -H "X-Requested-With: xharness" \
-        http://127.0.0.1:3080/api/meta                    # right version and model
+        --cacert data/node/tls/cert.pem https://127.0.0.1:3080/api/meta                    # right version and model
    docker compose exec node xharness providers probe      # every model ok
    docker compose logs --tail 50 node
    ```

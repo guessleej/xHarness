@@ -6,8 +6,8 @@
 
 | 服務 | 埠 | 用途 | 預設啟動 |
 |---|---|---|---|
-| `node` | 3080 | 機群節點：網頁介面、API、手機通道 | 是 |
-| `demo` | 3081 | 學校展示站：另一份資料目錄、另一組帳號 | 設`COMPOSE_PROFILES=demo`才啟動 |
+| `node` | 3080 (https) | 機群節點：網頁介面、API、手機通道 | 是 |
+| `demo` | 3081 (https) | 學校展示站：另一份資料目錄、另一組帳號 | 設`COMPOSE_PROFILES=demo`才啟動 |
 
 兩個服務用同一個映像，各自有資料目錄（容器內的`/data`，即`XHARNESS_HOME`）與工作目錄（`/work`，代理在這裡讀寫檔案、找`xharness.toml`與`AGENTS.md`）。
 
@@ -21,6 +21,24 @@
 - **桌面操作工具停用**：`[tools] desktop_control`只在macOS與Windows有效，容器（Linux）裡會略過並在記錄印出一行說明。
 - **代理只看得到容器**：bash工具在容器裡執行，主機上的指令（`nvidia-smi`、`rocm-smi`、`systemctl`）與沒有掛進來的目錄都不在。要代理直接管這台主機，請用主機安裝。
 - **重啟會讓網頁登入失效**：登入權杖放在記憶體，`docker compose up -d`換新容器後，使用者要重新登入。
+
+## HTTPS與憑證
+
+兩個服務第一次啟動就是**https://**：還沒有憑證時，會在`<資料目錄>/tls/`產一張暫用自簽，涵蓋`XHARNESS_TLS_HOSTS`（在`.env`填使用者會打的主機名稱與IP）和`localhost`；換成正式憑證之前，瀏覽器會出現警告。同一個埠收到`http://`會以308轉到https；只有容器內的`http://127.0.0.1:<埠>/healthz`直接回應，給健康檢查用。
+
+換憑證由管理者在網頁上做，**管理 → HTTPS與憑證**：
+
+1. 確認使用者會打的網址。
+2. 已有憑證就直接上傳；沒有就在這裡產生CSR交給憑證廠商（私鑰在伺服器上產生，加密保存）。
+3. 上傳：PFX／P12（含Windows匯出的RC2／3DES舊式加密）、PEM／CER／CRT加私鑰與中繼憑證（順序不拘）、P7B。套用前先逐項檢查並用白話說明：私鑰成不成對、效期、網址涵蓋、憑證鏈、金鑰強度。
+4. 套用：新連線立即使用，不必重新啟動；實際送出的不是新憑證就自動換回。「還原上一張」可換回前一張（保留10張）。
+5. 開啟HSTS：只有已匯入、效期內、非自簽的憑證才能開。
+
+每小時檢查一次到期日：剩30、14、7、1天（過期後每天）發給有勾「系統提醒」的通知頻道，管理者在頁面頂端看得到提醒條，機密防護檢查與服務使用報告也會列出；`/healthz`回傳`tls.daysLeft`。
+
+`<資料目錄>/tls/`要跟其他資料一起備份，`key.pem`是私鑰（0600）。要用443，在`.env`把`XHARNESS_NODE_PORT`（或展示站的埠）設成443。
+
+模型伺服器用自建CA時，照樣驗證對方：把對方的CA憑證貼到模型的「對方的CA憑證」欄位，或在`xharness.toml`的provider設`ca_file`。
 
 ## 全新安裝
 
@@ -120,9 +138,9 @@ docker compose ps
 7. **驗證**：
    ```bash
    docker compose ps                                      # healthy
-   curl -s http://127.0.0.1:3080/healthz                  # {"status": "ok"}
+   curl -s http://127.0.0.1:3080/healthz                  # {"status": "ok", "tls": {...}}
    curl -s -H "Authorization: Bearer $(cat secrets/node-web-token)" -H "X-Requested-With: xharness" \
-        http://127.0.0.1:3080/api/meta                    # 版本、模型正確
+        --cacert data/node/tls/cert.pem https://127.0.0.1:3080/api/meta                    # 版本、模型正確
    docker compose exec node xharness providers probe      # 每個模型都是ok
    docker compose logs --tail 50 node
    ```
