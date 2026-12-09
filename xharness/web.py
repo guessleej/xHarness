@@ -18,9 +18,11 @@ from __future__ import annotations
 
 import difflib
 import inspect
+import ipaddress
 import json
 import os
 import secrets
+import ssl
 import sys
 import threading
 import time
@@ -378,6 +380,9 @@ class WebApp:
         #: Recorded for the security self-check, which has to know how we are exposed.
         self.bound_host: str | None = None
         self.has_token = False
+        #: The served certificate (tls.CertManager) when this app listens on https.
+        self.certs: Any = None
+        self._closing = False
         #: The resident agent, when [superagent] enabled = true (see superagent/webhost.py).
         self.superagent: Any = None
 
@@ -411,7 +416,7 @@ class WebApp:
 
     def start_reminders(self, interval: float = 15.0) -> None:
         def loop() -> None:
-            while not getattr(self, "_closing", False):
+            while not self._closing:
                 try:
                     self.tick_reminders()
                 except Exception as error:  # noqa: BLE001 - the ticker must outlive a bad reminder
@@ -1404,6 +1409,10 @@ class WebApp:
             from datetime import datetime, timezone
             start = datetime.fromisoformat(report["from"]).astimezone(timezone.utc)
             report["superagent"] = self.superagent.usage(start.strftime("%Y-%m-%dT%H:%M:%S.000Z"))
+        tls_info = report["tls"] = self.tls_overview()
+        issue = _tls_issue(tls_info, self.bound_host)
+        if issue:
+            report["health"]["issues"].append(issue)
         return report
 
     def security_check(self) -> dict[str, Any]:
@@ -1413,7 +1422,31 @@ class WebApp:
             has_token=self.has_token,
             users=self.users,
             superagent=self.superagent,
+            certs=self.certs,
         )
+
+    def tls_overview(self) -> dict[str, Any] | None:
+        """What a page, the report and /healthz may show about the certificate: never key material."""
+        cur = self.certs.current() if self.certs is not None else None
+        if cur is None:
+            return None
+        return {key: cur[key] for key in ("daysLeft", "validToTaipei", "source", "selfSigned", "level", "issuer", "subject")}
+
+    def start_tls_watch(self, interval: float = 3600.0) -> None:
+        def loop() -> None:
+            from .tls import expiry_text
+
+            while not self._closing:
+                try:
+                    if self.certs is not None and self.certs.due_notices():
+                        cur = self.certs.current()
+                        if cur:
+                            self.channels.dispatch("system", "HTTPS憑證到期提醒", expiry_text(cur))
+                except Exception as error:  # noqa: BLE001 - the watcher must outlive one bad read
+                    print(f"[xharness] tls watch: {scrub(error)}", file=sys.stderr)
+                time.sleep(interval)
+
+        threading.Thread(target=loop, name="xharness-tls-watch", daemon=True).start()
 
     def dispose(self) -> None:
         self._closing = True
@@ -1429,6 +1462,9 @@ class WebApp:
         if self.telegram is not None:
             self.telegram.stop()
 
+
+#: Up to four certificate files of 1 MB each, plus the multipart framing.
+TLS_UPLOAD_BYTES = 4 * 1024 * 1024 + 64 * 1024
 
 SECURITY_HEADERS = (
     ("X-Content-Type-Options", "nosniff"),
@@ -1462,7 +1498,13 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 self.send_header(name, value)
             # Popped so a kept-alive connection's next response falls back to the strict policy.
             self.send_header("Content-Security-Policy", self.__dict__.pop("_csp", API_CSP))
+            if self._tls and app.certs.hsts_on():
+                self.send_header("Strict-Transport-Security", "max-age=31536000")
             super().end_headers()
+
+        @property
+        def _tls(self) -> bool:
+            return app.certs is not None and isinstance(self.connection, ssl.SSLSocket)
 
         def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
             # Polling GETs from the UI would flood the terminal; log writes and problems only.
@@ -1522,7 +1564,7 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
         def _session_cookie(self, value: str) -> str:
             """No Max-Age: closing the browser ends it, as a tab-held token did; the server-side expiry still applies."""
             flags = "; Path=/; HttpOnly; SameSite=Strict"
-            if (self.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https":
+            if self._tls or (self.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https":
                 flags += "; Secure"
             return f"{SESSION_COOKIE}={value}{flags}" + ("" if value else "; Max-Age=0")
 
@@ -1625,7 +1667,9 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 return
             if parts == ["healthz"]:
                 # Liveness for a container healthcheck: answers only when the request loop is serving.
-                self._json(200, {"status": "ok"})
+                overview = app.tls_overview()
+                self._json(200, {"status": "ok", **({"tls": {"daysLeft": overview["daysLeft"],
+                                                            "selfSigned": overview["selfSigned"]}} if overview else {})})
                 return
             if parts[:1] != ["api"]:
                 self._json(404, {"error": "not found"})
@@ -1654,6 +1698,7 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                     "user": principal.public() if isinstance(principal, User) else None,
                     "admin": is_admin(principal),
                     "node": app.node_name,
+                    "tls": app.tls_overview() if is_admin(principal) else None,
                 })
                 return
             if parts[1:] == ["conversations"]:
@@ -1742,6 +1787,14 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 if not self._admin_only():
                     return
                 self._json(200, app.security_check())
+                return
+            if parts[1:] == ["tls"]:
+                if not self._admin_only():
+                    return
+                if app.certs is None:
+                    self._json(200, {"enabled": False})
+                    return
+                self._json(200, {"enabled": True, **app.certs.status()})
                 return
             if parts[1:] == ["users"]:
                 if not self._admin_only():
@@ -1860,6 +1913,10 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                     return
                 self._upload()
                 return
+            if parts[1:] == ["tls", "inspect"]:
+                if self._guard() and self._admin_only():
+                    self._tls_inspect()
+                return
             is_message = len(parts) == 4 and parts[1] == "conversations" and parts[3] == "messages"
             if is_message and not self._guard():
                 return
@@ -1877,6 +1934,10 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
             if parts[1:] == ["logout"]:
                 app.users.revoke(self._presented())
                 self._json(200, {"ok": True}, cookie=self._session_cookie(""))
+                return
+            if len(parts) == 3 and parts[1] == "tls":
+                if self._admin_only():
+                    self._tls_action(parts[2], body)
                 return
             if parts[1:] == ["tickets"]:
                 ticket = app.issue_ticket(principal_name(self.principal))
@@ -2115,6 +2176,80 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                     refused.append({"name": part.filename, "reason": f"寫入失敗：{error}"})
             self._json(200 if stored else 400, {"stored": stored, "refused": refused})
 
+        # --- certificate routes ---------------------------------------
+        def _tls_inspect(self) -> None:
+            if app.certs is None:
+                self._json(409, {"error": "這台伺服器沒有用https啟動，沒有憑證可以更換。"})
+                return
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0 or length > TLS_UPLOAD_BYTES:
+                self._json(413, {"error": "上傳內容過大：憑證檔每個不超過1 MB，一次最多4個。"})
+                return
+            try:
+                parsed = multipart.parse(self.rfile.read(length), self.headers.get("Content-Type") or "")
+            except multipart.MultipartError as error:
+                self._json(400, {"error": f"上傳格式無法解析：{error}"})
+                return
+            fields = {p.field: p.data.decode("utf-8", "replace") for p in parsed if not p.is_file}
+            uploads = [(p.filename or "upload", p.data) for p in multipart.files(parsed)][:4]
+            if not uploads:
+                self._json(400, {"error": "沒有收到檔案"})
+                return
+            result = app.certs.inspect(uploads, fields.get("password") or None, fields.get("key_password") or None)
+            who = getattr(self.principal, "name", "admin")
+            info = result.get("summary") or {}
+            app.users.audit("tls-inspect", who, bool(result["ok"]),
+                            f"{info.get('subject', '')} {info.get('fingerprint256', '')[:23]}".strip())
+            self._json(200, result)
+
+        def _tls_action(self, action: str, body: dict[str, Any]) -> None:
+            from .tls import TLSError
+
+            certs = app.certs
+            if certs is None:
+                self._json(409, {"error": "這台伺服器沒有用https啟動，沒有憑證可以更換。"})
+                return
+            who = getattr(self.principal, "name", "admin")
+            try:
+                if action == "apply":
+                    ok, message, info = certs.apply(str(body.get("token") or ""))
+                    detail = f"{(info or {}).get('subject', '')} {(info or {}).get('fingerprint256', '')[:23]}".strip()
+                elif action == "rollback":
+                    ok, message = certs.rollback()
+                    detail = ""
+                elif action == "bootstrap":
+                    if not body.get("confirm") and (certs.current() or {}).get("source") == "imported":
+                        self._json(409, {"error": "目前用的是正式憑證，換成暫用自簽會讓使用者看到安全警告；確定要換請再按一次。",
+                                         "confirm": True})
+                        return
+                    ok, message = certs.bootstrap()
+                    detail = ""
+                elif action == "hosts":
+                    regenerated = certs.set_hosts(body.get("hosts") or [])
+                    ok, detail = True, "、".join(certs.hosts())
+                    message = "已儲存。" + ("暫用自簽已重產，涵蓋新的網址。" if regenerated else "")
+                elif action == "hsts":
+                    certs.set_hsts(bool(body.get("on")))
+                    ok, detail = True, "on" if body.get("on") else "off"
+                    message = "HSTS已開啟" if body.get("on") else "HSTS已關閉"
+                elif action == "csr":
+                    certs.generate_csr(str(body.get("common_name") or ""), body.get("hosts") or [],
+                                       str(body.get("org") or ""), "ec256" if body.get("key_type") == "ec256" else "rsa2048")
+                    ok, message, detail = True, "已產生CSR，私鑰加密保存在這台伺服器。", ""
+                elif action == "csr-clear":
+                    certs.clear_csr()
+                    ok, message, detail = True, "已刪除待配對的CSR與私鑰。", ""
+                else:
+                    self._json(404, {"error": "not found"})
+                    return
+            except (TLSError, ChannelError) as error:
+                app.users.audit(f"tls-{action}", who, False, str(error)[:200])
+                self._json(400, {"error": str(error)})
+                return
+            app.users.audit(f"tls-{action}", who, ok, detail[:200])
+            self._json(200 if ok else 400, {"ok": ok, "message": message, **({} if ok else {"error": message}),
+                                            **certs.status()})
+
         # --- identity routes ------------------------------------------
         def _login(self, body: dict[str, Any]) -> None:
             if not app.users.enabled:
@@ -2297,6 +2432,7 @@ def start_server(
     approval_mode: str = "prompt",
     harness_factory: Callable[..., Harness] | None = None,
     app: WebApp | None = None,
+    tls: str = "auto",
 ) -> tuple[ThreadingHTTPServer, WebApp, str]:
     """Bind the server and mount channels without serving yet; `serve` and the desktop
     window share this. Pass `app` to put a second listener on an existing instance."""
@@ -2324,10 +2460,60 @@ def start_server(
         # loopback one the window uses.
         app.bound_host = bare
         app.has_token = bool(token)
-    server = ThreadingHTTPServer((host, port), make_handler(app, token))
-    server.daemon_threads = True
-    url = f"http://{host}:{server.server_address[1]}/"
+    if _wants_tls(tls, bare):
+        from .tls import CertManager, TLSServer
+
+        if app.certs is None:
+            app.certs = CertManager()
+            app.certs.ensure()
+            app.start_tls_watch()
+        server: ThreadingHTTPServer = TLSServer((host, port), make_handler(app, token), app.certs)
+        probe = "127.0.0.1" if _unspecified(bare) else bare.strip("[]")
+        app.certs.probe = (probe, server.server_address[1])
+        scheme = "https"
+    else:
+        server = ThreadingHTTPServer((host, port), make_handler(app, token))
+        server.daemon_threads = True
+        scheme = "http"
+    url = f"{scheme}://{host}:{server.server_address[1]}/"
     return server, app, url
+
+
+def _tls_issue(info: dict[str, Any] | None, bound_host: str | None) -> dict[str, str] | None:
+    """The report's governance chapter names a temporary or expiring certificate as work still to do."""
+    if info is None:
+        if bound_host and bound_host not in LOOPBACK_HOSTS:
+            return {"item": "網頁只有http，登入密碼以明文傳送", "action": "安裝xharness[secure]後以https啟動"}
+        return None
+    if info["daysLeft"] < 0:
+        return {"item": f"HTTPS憑證已在{info['validToTaipei']}（台北時間）過期", "action": "續約後到「管理 → HTTPS與憑證」上傳"}
+    if info["selfSigned"]:
+        return {"item": "HTTPS仍使用暫用自簽憑證，使用者會看到安全警告", "action": "上傳正式憑證，或在「管理 → HTTPS與憑證」產生CSR申請"}
+    if info["daysLeft"] <= 30:
+        return {"item": f"HTTPS憑證剩{info['daysLeft']}天到期", "action": "向憑證廠商續約後上傳"}
+    return None
+
+
+def _unspecified(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_unspecified
+    except ValueError:
+        return host == ""
+
+
+def _wants_tls(mode: str, bare: str) -> bool:
+    """auto: https on every network-facing bind, plain http only for loopback (the desktop window)."""
+    if mode == "off":
+        return False
+    if mode == "on" or bare not in LOOPBACK_HOSTS:
+        if not crypto_available():
+            if mode == "on":
+                raise RuntimeError("https needs the cryptography package: pip install 'xharness[secure]'")
+            print("xharness: WARNING serving plain http on a network address; install 'xharness[secure]' for https",
+                  file=sys.stderr)
+            return False
+        return True
+    return False
 
 
 def serve(
@@ -2338,9 +2524,10 @@ def serve(
     approval_mode: str = "prompt",
     open_browser: bool = True,
     harness_factory: Callable[..., Harness] | None = None,
+    tls: str = "auto",
 ) -> int:
     try:
-        server, app, url = start_server(config, host, port, token, approval_mode, harness_factory)
+        server, app, url = start_server(config, host, port, token, approval_mode, harness_factory, tls=tls)
     except Exception as error:  # noqa: BLE001 - bind refusals and channel misconfiguration are startup errors, shown plainly
         print(f"xharness: {error}", file=sys.stderr)
         return 2
@@ -2983,6 +3170,24 @@ body.landing .conv-head{display:none}
 .chrow>label{font-size:14px;font-weight:700;color:var(--ink-2);padding-top:9px}
 .chrow .field{width:100%;box-sizing:border-box}
 .chrow .chhint{font-size:14px;color:var(--ink-2);margin-top:4px;line-height:1.6}
+.admseg button.todo::after{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--brand);margin-left:6px;vertical-align:middle}
+.tlsbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 12px;padding:10px 16px;border-radius:14px;background:var(--warn-tint);color:var(--ink);font-size:15px}
+.tlsbar.bad{background:var(--tint)}
+.tlsbar b{color:var(--warn)}.tlsbar.bad b{color:var(--brand)}
+.tlscard{background:var(--surface);border-radius:18px;padding:16px 20px;box-shadow:var(--shadow-sm);margin-bottom:14px;display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px 20px}
+.tlscard.warn{background:linear-gradient(var(--warn-tint),var(--warn-tint)),var(--surface)}
+.tlscard.bad{background:linear-gradient(var(--tint),var(--tint)),var(--surface)}
+.tlscard .k{font-size:14px;color:var(--ink-3)}.tlscard .v{font-size:16px;font-weight:700;word-break:break-all}
+.tlscard .v.mono{font-family:var(--mono);font-size:14px;font-weight:600}
+.tlsdrop{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:130px;border-radius:16px;background:var(--surface-2);text-align:center;padding:16px;cursor:pointer;font-size:15px;color:var(--ink-2)}
+.tlsdrop.over{background:var(--tint)}
+.tlsdrop b{color:var(--ink);font-size:16px}
+.tlsfiles{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
+.tlsres{display:grid;gap:10px;margin-top:12px}
+.tlsres h4{margin:4px 0 2px;font-size:15px}
+.tlsres ul{margin:0;padding-left:20px;font-size:15px;line-height:1.7;color:var(--ink-2)}
+.tlscsr{width:100%;box-sizing:border-box;min-height:140px;font-family:var(--mono);font-size:14px;padding:10px 12px;border-radius:10px;border:1px solid var(--surface-3);background:var(--surface-2);color:var(--ink);resize:vertical}
+.tlshist{font-size:15px;color:var(--ink-2);line-height:1.8}
 .mdpol{background:var(--surface);border-radius:16px;padding:14px 18px;box-shadow:var(--shadow-sm);margin-bottom:14px;display:flex;flex-direction:column;gap:10px}
 .chform>.prow{display:flex;align-items:center;gap:10px;margin:8px 0 14px}
 .mdpol .prow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:15px}
@@ -3285,6 +3490,7 @@ body.work-on .conv-head{max-width:1180px}
   </aside>
 
   <main class="work">
+    <div class="tlsbar" id="tlsbar" hidden></div>
     <section class="conv" id="conv">
       <div class="conv-head">
         <button class="iconbtn" id="btn-back" title="回到交談清單" aria-label="回到交談清單"><svg class="i" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
@@ -3473,6 +3679,7 @@ body.work-on .conv-head{max-width:1180px}
           <div class="seg admseg" id="adm-seg">
             <button class="on" data-adm="mdl">模型</button>
             <button data-adm="sec">機密防護檢查</button>
+            <button data-adm="tls">HTTPS與憑證</button>
             <button data-adm="rep">服務使用報告</button>
             <button data-adm="usr">帳號</button>
             <button data-adm="ch">通知頻道</button>
@@ -3492,6 +3699,22 @@ body.work-on .conv-head{max-width:1180px}
           <div class="sect"><h2 id="sec-verdict">檢查中…</h2><span class="m">檢查機密放在哪裡、誰讀得到。本頁永遠不顯示機密內容。</span>
             <span class="grow"></span><button class="btn sm" id="sec-rerun">重新檢查</button></div>
           <div id="sec-list"></div>
+        </div>
+
+        <div id="adm-tls" hidden>
+          <div class="sect"><h2>HTTPS與憑證</h2><span class="m">換憑證不必重新啟動：先檢查、再套用，失敗自動換回原本那張。私鑰與密碼不會顯示在任何地方。</span></div>
+          <div class="track" id="tls-track"></div>
+          <div class="tlscard" id="tls-card"></div>
+          <div class="seg admseg" id="tls-seg">
+            <button class="on" data-tls="hosts">1 網址</button>
+            <button data-tls="get">2 取得憑證</button>
+            <button data-tls="up">3 上傳並套用</button>
+            <button data-tls="more">4 HSTS與還原</button>
+          </div>
+          <div class="chform" id="tls-hosts"></div>
+          <div class="chform" id="tls-get" hidden></div>
+          <div class="chform" id="tls-up" hidden></div>
+          <div class="chform" id="tls-more" hidden></div>
         </div>
 
         <div id="adm-rep" hidden>
@@ -5283,6 +5506,7 @@ body.work-on .conv-head{max-width:1180px}
     $('#hero-eyebrow').textContent='xHarness・'+(m.node||'本機');
     $('#hero-sub').textContent=m.approval==='auto'?'目前設定為自動核准：代理改東西之前不會先問你。':'';$('#hero-sub').hidden=m.approval!=='auto';
     me=m.user;admin=!!m.admin;
+    tlsBar(m.tls);
     if(m.identity&&me){
       $('#who-name').textContent=me.display;
       $('#who-initial').textContent=(me.display||me.name).trim().charAt(0);
@@ -5490,10 +5714,11 @@ body.work-on .conv-head{max-width:1180px}
     f.appendChild(form);
   }
   function admShow(which){
-    ['mdl','sec','rep','usr','ch'].forEach(k=>{$('#adm-'+k).hidden=(k!==which);});
+    ['mdl','sec','tls','rep','usr','ch'].forEach(k=>{$('#adm-'+k).hidden=(k!==which);});
     document.querySelectorAll('[data-adm]').forEach(b=>b.classList.toggle('on',b.dataset.adm===which));
     if(which==='mdl')loadModelAdmin();
     if(which==='sec')loadSecurity();
+    if(which==='tls')loadTls();
     if(which==='rep')loadReport();
     if(which==='usr')loadUsers();
     if(which==='ch')loadChannels();
@@ -5503,6 +5728,191 @@ body.work-on .conv-head{max-width:1180px}
   function checkRow(state,label,title,detail,fix){
     const row=h('div','chk');row.append(h('span','st '+state,label));
     const bd=h('div','bd');bd.append(h('div','ti',title),h('div','de',detail));if(fix)bd.appendChild(h('div','fx',fix));row.appendChild(bd);return row;
+  }
+  // ---- HTTPS and certificates (admin) ----------------------------------------
+  let tlsData=null,tlsPane='hosts',tlsFiles=[],tlsNeed={pw:false,kpw:false};
+  function tlsBar(t){
+    const bar=$('#tlsbar');
+    if(!t||!(t.level==='urgent'||t.level==='expired')){bar.hidden=true;return;}
+    bar.textContent='';bar.className='tlsbar'+(t.level==='expired'?' bad':'');
+    bar.append(h('b',null,t.level==='expired'?'HTTPS憑證已過期':'HTTPS憑證剩'+t.daysLeft+'天'),
+      h('span',null,t.level==='expired'?t.validToTaipei+'（台北時間）過期，使用者連線會看到憑證錯誤。':t.validToTaipei+'（台北時間）到期，請向憑證廠商續約後上傳。'));
+    const go=h('button','btn sm primary','去換憑證');go.onclick=()=>{showView('admin');admShow('tls');};
+    bar.appendChild(go);bar.hidden=false;
+  }
+  function tlsSteps(d){
+    const c=d.current||{},imported=c.source==='imported';
+    return [
+      {t:'確認使用者會打的網址',w:'憑證必須涵蓋這些主機名稱與IP',done:(d.hosts||[]).length>0,pane:'hosts'},
+      {t:'取得憑證',w:'已有憑證就直接上傳；沒有就在這裡產生CSR交給憑證廠商',done:imported||!!d.csr,pane:'get'},
+      {t:'上傳並檢查',w:'先看懂哪裡有問題再決定套不套',done:imported,pane:'up'},
+      {t:'套用',w:'不用重新啟動，失敗會自動換回舊的',done:imported&&!c.selfSigned,pane:'up'},
+      {t:'開啟HSTS',w:'讓瀏覽器以後一律走HTTPS',done:!!c.hsts,need:4,pane:'more'},
+    ];
+  }
+  function tlsTrack(d){
+    const steps=tlsSteps(d),box=$('#tls-track');box.textContent='';
+    const done=steps.filter(x=>x.done).length,next=steps.findIndex(x=>!x.done);
+    const th=h('div','th');th.append(h('b',null,done+'/'+steps.length+'步完成'),h('span',null,next>=0?'下一步：'+(next+1)+'. '+steps[next].t:'憑證都設定好了'));box.appendChild(th);
+    const g=h('div','steps');
+    steps.forEach((x,i)=>{
+      const blocked=x.need&&!steps[x.need-1].done;
+      const b=h('button','step '+(x.done?'done':blocked?'blocked':i===next?'now':''));b.type='button';
+      b.append(h('span','sn','第'+(i+1)+'步'),h('span','st',x.t),h('span','sw',x.w),
+        h('span','ss',x.done?'已完成':blocked?'要先完成第'+x.need+'步':i===next?'現在做這步':'未完成'));
+      b.onclick=()=>tlsShow(x.pane);g.appendChild(b);
+    });
+    box.appendChild(g);
+    const dot={hosts:!steps[0].done,get:!steps[1].done,up:!steps[3].done,more:steps[3].done&&!steps[4].done};
+    document.querySelectorAll('[data-tls]').forEach(b=>b.classList.toggle('todo',!!dot[b.dataset.tls]));
+  }
+  function tlsCard(d){
+    const box=$('#tls-card'),c=d.current;box.textContent='';box.className='tlscard';
+    if(!c){box.append(h('div','v','讀不到目前的憑證；到「4 HSTS與還原」重產暫用自簽。'));return;}
+    if(c.level==='expired'||c.level==='urgent')box.classList.add('bad');else if(c.level==='warn'||c.selfSigned)box.classList.add('warn');
+    const kv=(k,v,mono)=>{const d2=h('div');d2.append(h('div','k',k),h('div','v'+(mono?' mono':''),v));box.appendChild(d2);};
+    kv('來源',c.source==='imported'?(c.selfSigned?'已匯入（自簽）':'已匯入'):'暫用自簽（瀏覽器會警告）');
+    kv('網址涵蓋',[...c.dns,...c.ips].join('、')||'無');
+    kv('發行者',c.issuer);
+    kv('到期',c.daysLeft<0?'已過期：'+c.validToTaipei+'（台北時間）':'剩'+c.daysLeft+'天，'+c.validToTaipei+'（台北時間）');
+    kv('指紋（SHA-256前16碼）',c.fingerprint256.replace(/:/g,'').slice(0,16),true);
+    kv('HSTS',c.hsts?'已開啟':'未開啟');
+  }
+  function tlsShow(which){
+    tlsPane=which;
+    ['hosts','get','up','more'].forEach(k=>{$('#tls-'+k).hidden=(k!==which);});
+    document.querySelectorAll('[data-tls]').forEach(b=>b.classList.toggle('on',b.dataset.tls===which));
+  }
+  document.querySelectorAll('[data-tls]').forEach(b=>{b.onclick=()=>tlsShow(b.dataset.tls);});
+  function tlsRow(label,input,hint){
+    const r=h('div','chrow');const l=h('label',null,label);r.appendChild(l);const w=h('div');w.appendChild(input);if(hint)w.appendChild(h('div','chhint',hint));r.appendChild(w);return r;
+  }
+  function tlsInput(type,ph,val){const i=h('input','field');i.type=type;i.placeholder=ph||'';if(val!=null)i.value=val;i.autocomplete='off';i.spellcheck=false;return i;}
+  async function tlsAct(action,body,btn){
+    if(btn)btn.disabled=true;
+    try{const r=await api('/api/tls/'+action,{method:'POST',body:body||{}});toast(r.message||'完成');tlsRender(r);return r;}
+    catch(e){toast(e.message,true);return null;}
+    finally{if(btn)btn.disabled=false;}
+  }
+  function tlsRender(d){
+    tlsData=Object.assign({enabled:true},tlsData||{},d);
+    tlsTrack(tlsData);tlsCard(tlsData);tlsHosts();tlsGet();tlsUp();tlsMore();
+  }
+  function tlsHosts(){
+    const f=$('#tls-hosts');f.textContent='';
+    f.append(h('h3',null,'使用者會打的網址'),h('p','chhint','填使用者在瀏覽器網址列打的主機名稱或IP，一行一個。上傳的憑證必須涵蓋全部；暫用自簽會自動跟著重產。'));
+    const ta=h('textarea','tlscsr');ta.style.minHeight='90px';ta.value=(tlsData.hosts||[]).join('\n');ta.spellcheck=false;
+    f.appendChild(ta);
+    const acts=h('div','acts');const save=h('button','btn primary','儲存網址');
+    save.onclick=()=>tlsAct('hosts',{hosts:ta.value.split(/[\s,，、]+/).filter(Boolean)},save);
+    acts.appendChild(save);f.appendChild(acts);
+  }
+  function tlsGet(){
+    const f=$('#tls-get');f.textContent='';
+    f.append(h('h3',null,'取得憑證'),h('p','chhint','已經有憑證（.pfx、.cer加.key、.p7b）就直接到「3 上傳並套用」。還沒有的話，在這裡產生CSR交給憑證廠商或貴單位的CA；私鑰在這台伺服器產生並加密保存，不會離開伺服器。'));
+    const csr=tlsData.csr;
+    if(csr){
+      f.appendChild(h('p','chhint','待配對的CSR：'+csr.createdTaipei+'（台北時間）產生，涵蓋'+csr.hosts.join('、')+'。廠商簽回憑證後，到「3 上傳並套用」只上傳憑證即可，不必附私鑰。'));
+      const ta=h('textarea','tlscsr');ta.readOnly=true;ta.value=csr.pem;f.appendChild(ta);
+      const acts=h('div','acts');
+      const dl=h('button','btn','下載CSR');dl.onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csr.pem],{type:'application/pkcs10'}));a.download='xharness.csr';a.click();};
+      const cp=h('button','btn','複製');cp.onclick=async()=>{try{await navigator.clipboard.writeText(csr.pem);toast('已複製');}catch(e){ta.select();}};
+      const del=h('button','btn','刪除這份CSR');del.onclick=()=>{if(confirm('刪除後，用這份CSR申請的憑證就配對不到私鑰了。確定刪除？'))tlsAct('csr-clear',{},del);};
+      acts.append(dl,cp,del);f.appendChild(acts);
+      f.appendChild(h('h3',null,'重新產生CSR'));
+    }
+    const hosts=tlsData.hosts||[];
+    const cn=tlsInput('text','例如 ai.example.edu.tw',hosts[0]||'');
+    const more=tlsInput('text','其他網址，用逗號分開',hosts.slice(1).join(', '));
+    const org=tlsInput('text','例如 國立○○大學');
+    const kt=h('select','field');[['rsa2048','RSA 2048（相容性最好）'],['ec256','ECC P-256（較新、較小）']].forEach(([v,t])=>{const o=h('option',null,t);o.value=v;kt.appendChild(o);});
+    f.append(tlsRow('主要網址',cn,'憑證的Common Name，也會放進主體別名'),tlsRow('其他網址',more),tlsRow('單位名稱',org,'選填'),tlsRow('金鑰類型',kt));
+    const acts=h('div','acts');const go=h('button','btn primary','產生CSR');
+    go.onclick=()=>tlsAct('csr',{common_name:cn.value.trim(),hosts:more.value.split(/[\s,，、]+/).filter(Boolean),org:org.value,key_type:kt.value},go);
+    acts.appendChild(go);f.appendChild(acts);
+  }
+  function tlsUp(){
+    const f=$('#tls-up');f.textContent='';
+    f.append(h('h3',null,'上傳並套用'),h('p','chhint','支援.pfx／.p12（含Windows匯出的舊式加密）、.pem／.cer／.crt加.key、中繼憑證、.p7b；可以一次拖進多個檔案，順序不拘。'));
+    const pick=document.createElement('input');pick.type='file';pick.multiple=true;pick.hidden=true;
+    pick.accept='.pfx,.p12,.pem,.cer,.crt,.der,.key,.p7b,.p7c,.ca-bundle';
+    const drop=h('div','tlsdrop');drop.append(h('b',null,'把憑證檔拖到這裡'),h('span',null,'或點一下選擇檔案；每個不超過1 MB，最多4個'));
+    drop.onclick=()=>pick.click();
+    drop.ondragover=e=>{e.preventDefault();drop.classList.add('over');};
+    drop.ondragleave=()=>drop.classList.remove('over');
+    const files=h('div','tlsfiles'),res=h('div','tlsres');
+    const pw=tlsInput('password','匯出PFX時設定的密碼'),kpw=tlsInput('password','私鑰的密碼');
+    const pwRow=tlsRow('PFX密碼',pw),kpwRow=tlsRow('私鑰密碼',kpw);
+    const showFiles=()=>{files.textContent='';tlsFiles.forEach(x=>files.appendChild(h('span','pill',x.name)));pwRow.hidden=!tlsNeed.pw;kpwRow.hidden=!tlsNeed.kpw;};
+    const take=list=>{tlsFiles=[...list].slice(0,4);tlsNeed={pw:tlsFiles.some(x=>/\.(pfx|p12)$/i.test(x.name)),kpw:false};res.textContent='';showFiles();if(tlsFiles.length)check();};
+    pick.onchange=()=>take(pick.files);
+    drop.ondrop=e=>{e.preventDefault();drop.classList.remove('over');take(e.dataTransfer.files);};
+    const acts=h('div','acts');const chk=h('button','btn','重新檢查');chk.onclick=()=>check();acts.appendChild(chk);
+    async function check(){
+      if(!tlsFiles.length){toast('請先選擇檔案',true);return;}
+      const fd=new FormData();tlsFiles.forEach(x=>fd.append('file',x,x.name));
+      if(pw.value)fd.append('password',pw.value);if(kpw.value)fd.append('key_password',kpw.value);
+      chk.disabled=true;res.textContent='';res.appendChild(h('p','chhint','檢查中…'));
+      try{
+        const headers={'X-XHarness-Client':'1'};if(token)headers['Authorization']='Bearer '+token;
+        const r=await fetch('/api/tls/inspect',{method:'POST',headers,body:fd});
+        const d=await r.json().catch(()=>({}));
+        if(!r.ok)throw new Error(d.error||('HTTP '+r.status));
+        tlsNeed={pw:tlsNeed.pw||!!d.needPassword,kpw:!!d.needKeyPassword};showFiles();
+        tlsResult(res,d);
+      }catch(e){res.textContent='';res.appendChild(h('p','chhint','檢查失敗：'+e.message));}
+      finally{chk.disabled=false;}
+    }
+    // Enter in a password field never submits: the buttons do.
+    [pw,kpw].forEach(i=>i.addEventListener('keydown',e=>{if(e.key==='Enter')e.preventDefault();}));
+    f.append(pick,drop,files,pwRow,kpwRow,acts,res);showFiles();
+  }
+  function tlsResult(res,d){
+    res.textContent='';
+    const block=(title,list,state)=>{if(!list||!list.length)return;const b=h('div','chk');b.append(h('span','st '+state,title));const bd=h('div','bd');const ul=h('ul');list.forEach(t=>ul.appendChild(h('li',null,t)));bd.appendChild(ul);b.appendChild(bd);res.appendChild(b);};
+    block('不能套用',d.errors,'fail');block('要注意',d.warnings,'warn');block('可以套用',d.passes,'pass');
+    if(d.ok&&d.token){
+      const s=d.summary,acts=h('div','acts');
+      acts.appendChild(h('span','chhint','將換成：'+s.subject+'，'+s.issuer+'簽發，'+s.validToTaipei+'（台北時間）到期'));
+      const go=h('button','btn primary','套用這張憑證');
+      go.onclick=async()=>{const r=await tlsAct('apply',{token:d.token},go);if(r&&r.ok){tlsFiles=[];res.textContent='';tlsShow('more');}};
+      acts.appendChild(go);res.appendChild(acts);
+    }
+  }
+  function tlsMore(){
+    const f=$('#tls-more');f.textContent='';const c=tlsData.current||{};
+    f.append(h('h3',null,'HSTS'),h('p','chhint','開啟後，瀏覽器一年內都會直接走HTTPS，連「略過警告」都沒有；所以只有正式憑證、而且確認大家都連得上之後才能開。'));
+    const acts=h('div','acts');
+    const hs=h('button','btn'+(c.hsts?'':' primary'),c.hsts?'關閉HSTS':'開啟HSTS');hs.disabled=!c.hsts&&!tlsData.hstsAllowed;
+    if(hs.disabled)acts.appendChild(h('span','chhint','目前是暫用自簽，要先完成第4步才能開'));
+    hs.onclick=()=>tlsAct('hsts',{on:!c.hsts},hs);acts.appendChild(hs);f.appendChild(acts);
+    f.append(h('h3',null,'還原與重產'),h('p','chhint','每次套用前都會留一份上一張，最多保留10張。'));
+    const a2=h('div','acts');
+    const rb=h('button','btn','還原上一張');rb.disabled=!(tlsData.history||[]).length;
+    rb.onclick=()=>{if(confirm('換回上一張憑證？新連線會立即使用上一張。'))tlsAct('rollback',{},rb);};
+    const bs=h('button','btn','重產暫用自簽');
+    bs.onclick=async()=>{
+      try{const r=await api('/api/tls/bootstrap',{method:'POST',body:{}});toast(r.message);tlsRender(r);}
+      catch(e){if(/正式憑證/.test(e.message)&&confirm(e.message)){tlsAct('bootstrap',{confirm:true},bs);}else toast(e.message,true);}
+    };
+    a2.append(rb,bs);f.appendChild(a2);
+    const hist=tlsData.history||[];
+    if(hist.length){
+      const box=h('div','tlshist');box.appendChild(h('h4',null,'先前用過的憑證'));
+      hist.forEach(x=>box.appendChild(h('div',null,(x.source==='imported'?'已匯入':'暫用自簽')+'・'+x.subject+'・'+x.issuer+'・'+x.validToTaipei+'（台北時間）到期')));
+      f.appendChild(box);
+    }
+  }
+  async function loadTls(){
+    try{
+      const d=await api('/api/tls');
+      if(!d.enabled){
+        tlsData=null;$('#tls-track').textContent='';const c=$('#tls-card');c.textContent='';c.className='tlscard bad';
+        c.appendChild(h('div','v','這台伺服器只有http，沒有憑證可以管理。對外服務請用xharness web --tls on啟動（容器版預設已開）。'));
+        ['hosts','get','up','more'].forEach(k=>{$('#tls-'+k).textContent='';});return;
+      }
+      tlsRender(d);tlsShow(tlsPane);
+    }catch(e){toast(e.message,true);}
   }
   async function loadSecurity(){
     const box=$('#sec-list');box.textContent='';
@@ -5526,7 +5936,9 @@ body.work-on .conv-head{max-width:1180px}
         repCard('自建vs外購',fmtNum(d.hosting.self_hosted.tokens)+' / '+fmtNum(d.hosting.external.tokens),'地端自建／外購API（tokens）'),
         repCard('設備',String(d.machines.configured_nodes)+'個節點',d.machines.unreachable.length?('連不上'+d.machines.unreachable.join('、')):'全部可連線'),
         repCard('對外串接',d.outbound.unsafe.length?'有缺口':'無缺口',d.outbound.unsafe.length?d.outbound.unsafe.join('、'):'沙箱、身分、對外連線皆符合建議'),
-        repCard('健康與治理',String(d.health.issues.length)+'項待處理',d.health.errors+'次失敗・'+d.health.failed_signins+'次登入失敗'));
+        repCard('健康與治理',String(d.health.issues.length)+'項待處理',d.health.errors+'次失敗・'+d.health.failed_signins+'次登入失敗'),
+        repCard('HTTPS憑證',d.tls?(d.tls.daysLeft<0?'已過期':'剩'+d.tls.daysLeft+'天'):'只有http',
+          d.tls?((d.tls.selfSigned?'暫用自簽，待換正式憑證・':d.tls.issuer+'簽發・')+d.tls.validToTaipei+'（台北時間）到期'):'登入密碼以明文傳送，待改善'));
       const hd=h('div','sect');hd.appendChild(h('h2',null,'用量前幾名'));detail.appendChild(hd);
       const table=h('table','tbl'),hr=h('tr');['使用者','任務','tokens','工具呼叫'].forEach(t=>hr.appendChild(h('th',null,t)));table.appendChild(hr);
       d.people.top.forEach(r=>{const tr=h('tr');[r.user,r.tasks,fmtNum(r.tokens),r.tool_calls].forEach(v=>tr.appendChild(h('td',null,String(v))));table.appendChild(tr);});
@@ -5980,6 +6392,8 @@ body.work-on .conv-head{max-width:1180px}
       pout=field('input',{type:'number',min:0,step:'any',value:m&&m.price_out!=null?m.price_out:'',placeholder:'輸出'});
     pout.setAttribute('aria-label','輸出價格');priceWrap.append(pin,pout);
     row('價格',priceWrap,'新台幣，每百萬token；用來算用量報告裡的花費。地端模型可以留空。');
+    const ca=field('textarea',{id:'mdf-ca',placeholder:'-----BEGIN CERTIFICATE-----',spellcheck:false});ca.className='field tlscsr';ca.style.minHeight='80px';ca.value=m&&m.ca_pem?m.ca_pem:'';
+    row('對方的CA憑證',ca,'只有模型伺服器用自建CA或自簽憑證時才要填：貼上對方CA憑證的PEM，連線時照樣驗證對方，不會關掉驗證。');
     const err=h('div','err');form.appendChild(err);
     const acts=h('div','acts'),cancel=h('button','btn quiet','取消'),save=h('button','btn primary',m?'儲存並測試':'加入並測試');
     cancel.type='button';save.type='submit';cancel.onclick=closeMdForm;acts.append(cancel,save);form.appendChild(acts);
@@ -5987,7 +6401,7 @@ body.work-on .conv-head{max-width:1180px}
       e.preventDefault();err.textContent='';save.disabled=true;const text=save.textContent;save.textContent='儲存中…';
       const target=m?m.name:name.value.trim().toLowerCase();
       const body={action:m?'update':'create',name:target,model:{preset:pid==='_other'?'':pid,label:label.value.trim(),base_url:url.value.trim(),
-        model:model.value.trim(),origin:origin.value,context_tokens:ctx.value,vision:vis.checked,price_in:pin.value,price_out:pout.value}};
+        model:model.value.trim(),origin:origin.value,context_tokens:ctx.value,vision:vis.checked,price_in:pin.value,price_out:pout.value,ca_pem:ca.value}};
       if(key.value.trim())body.key=key.value.trim();
       try{
         const saved=await mdPost(body);key.value='';

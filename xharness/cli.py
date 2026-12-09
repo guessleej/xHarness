@@ -63,6 +63,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=int, default=3080, help="web: port (default 3080)")
     parser.add_argument("--token", help="web: bearer token for the API (or XHARNESS_WEB_TOKEN / XHARNESS_WEB_TOKEN_FILE)")
     parser.add_argument("--no-open", action="store_true", dest="no_open", help="web: do not open a browser")
+    parser.add_argument("--tls", choices=["auto", "on", "off"], default="auto",
+                        help="web: https (auto = on for any non-loopback bind; a temporary certificate is made on first start)")
     parser.add_argument("--apply", action="store_true", help="memory consolidate: execute the plan (default: dry run)")
     parser.add_argument("--user", dest="memory_user", help="memory: work on this account's store (with [auth] on, every account has its own; default: the machine-wide store used without [auth])")
     parser.add_argument("--llm", action="store_true", dest="use_llm", help="memory consolidate: also ask the model for proposals")
@@ -513,6 +515,7 @@ def main(argv: list[str] | None = None) -> int:
             token=_web_token(args.token),
             approval_mode=approval_mode,
             open_browser=not args.no_open,
+            tls=args.tls,
         )
 
     task = " ".join(args.task).strip()

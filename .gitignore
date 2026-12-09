@@ -20,3 +20,9 @@ users.json
 /compose.override.yaml
 /data/
 /work/
+
+# Certificates and private keys (the node keeps its own under $XHARNESS_HOME/tls)
+*.key
+*.pfx
+*.p12
+/tls/

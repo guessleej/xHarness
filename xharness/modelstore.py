@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import ssl
 import threading
 import time
 import urllib.parse
@@ -44,6 +45,20 @@ class ModelError(ValueError):
 
 def store_path() -> str:
     return os.environ.get("XHARNESS_MODELS_FILE") or os.path.join(harness_home(), STORE_FILE)
+
+
+def _ca_pem(value: Any) -> str:
+    """The server's own CA, for an endpoint on a private CA: verification stays on and trusts it as well."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if len(text) > 64 * 1024 or "-----BEGIN CERTIFICATE-----" not in text:
+        raise ModelError("CA憑證請貼PEM格式（-----BEGIN CERTIFICATE-----開頭），不超過64 KB。")
+    try:
+        ssl.create_default_context().load_verify_locations(cadata=text)
+    except (ssl.SSLError, ValueError) as error:
+        raise ModelError(f"CA憑證讀不出來：{error}") from error
+    return text + "\n"
 
 
 def unseal(value: str) -> str:
@@ -191,6 +206,7 @@ class ModelStore:
             "origin_label": ORIGINS.get(row.get("origin") or "", "未設定"),
             "context_tokens": row.get("context_tokens"),
             "vision": bool(row.get("vision")),
+            "ca_pem": row.get("ca_pem") or "",
             "price_in": row.get("price_in"),
             "price_out": row.get("price_out"),
             "enabled": bool(row.get("enabled", True)),
@@ -218,7 +234,7 @@ class ModelStore:
 
     @staticmethod
     def _entry(row: dict[str, Any]) -> dict[str, Any]:
-        entry = {key: row[key] for key in ("base_url", "model", "api", "context_tokens", "vision") if row.get(key) not in (None, "")}
+        entry = {key: row[key] for key in ("base_url", "model", "api", "context_tokens", "vision", "ca_pem") if row.get(key) not in (None, "")}
         if row.get("key"):
             entry["api_key"] = row["key"]
         return apply_preset(entry)
@@ -259,6 +275,7 @@ class ModelStore:
             "vision": bool(fields.get("vision")),
             "price_in": _number(fields.get("price_in"), "輸入價格", high=1e6),
             "price_out": _number(fields.get("price_out"), "輸出價格", high=1e6),
+            "ca_pem": _ca_pem(fields.get("ca_pem")),
         }
         detected = origin_of(preset, model)
         chosen = str(fields.get("origin") or "")

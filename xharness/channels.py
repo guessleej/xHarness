@@ -49,8 +49,9 @@ EVENTS = {
     "error": "任務失敗",
     "approval": "需要核准",
     "external": "其他系統推送（/api/notify）",
+    "system": "系統提醒（HTTPS憑證快到期等）",
 }
-DEFAULT_EVENTS = ["done", "error", "approval", "external"]
+DEFAULT_EVENTS = ["done", "error", "approval", "external", "system"]
 #: A "hi" that answers in four seconds is not worth a phone buzz.
 DEFAULT_MIN_SECONDS = 30
 TEAMS_HOSTS = (".webhook.office.com", ".logic.azure.com", ".powerplatform.com", ".powerautomate.com")

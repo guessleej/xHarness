@@ -10,6 +10,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import ssl
 import sys
 import time
 import urllib.error
@@ -117,6 +118,8 @@ class OpenAIAdapter:
         context_tokens: int | None = None,
         vision: bool = False,
         api: str = "openai",
+        ca_file: str | None = None,
+        ca_pem: str | None = None,
     ) -> None:
         if not base_url:
             raise ValueError("provider base_url is required")
@@ -153,6 +156,7 @@ class OpenAIAdapter:
         self.vision = bool(vision)
         #: Wire format; make_adapter() picks the class from it.
         self.api = api
+        self.ssl_context = peer_context(ca_file, ca_pem)
 
     def _open(self, request: urllib.request.Request) -> Any:
         """Send the request, retrying transient failures.
@@ -166,7 +170,8 @@ class OpenAIAdapter:
             try:
                 # Scheme is validated to http/https in __init__, so file:/ and
                 # custom schemes cannot reach this call.
-                return urllib.request.urlopen(request, timeout=self.timeout_seconds)  # nosec B310
+                trust = {"context": self.ssl_context} if self.ssl_context else {}
+                return urllib.request.urlopen(request, timeout=self.timeout_seconds, **trust)  # nosec B310
             except urllib.error.HTTPError as error:
                 detail = error.read().decode("utf-8", errors="replace")[:500]
                 if last or error.code not in RETRYABLE_STATUS:
@@ -328,6 +333,19 @@ class OpenAIAdapter:
             for index, slot in sorted(calls.items())
         ]
         return AssistantTurn(content="".join(content_parts), tool_calls=tool_calls, usage=usage)
+
+
+def peer_context(ca_file: str | None = None, ca_pem: str | None = None) -> ssl.SSLContext | None:
+    """A server on its own CA is trusted by adding that CA, never by switching verification off."""
+    if not ca_file and not ca_pem:
+        return None
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    if ca_file:
+        context.load_verify_locations(cafile=os.path.expanduser(ca_file))
+    if ca_pem:
+        context.load_verify_locations(cadata=ca_pem)
+    return context
 
 
 def make_adapter(entry: dict[str, Any]) -> OpenAIAdapter:

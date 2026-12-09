@@ -181,8 +181,38 @@ def _superagent_items(agent: Any) -> list[dict[str, str]]:
     return items
 
 
+def _tls_items(certs: Any, loopback: bool) -> list[dict[str, str]]:
+    """Transport encryption: the page and every password typed into it travel over https."""
+    if certs is None:
+        if loopback:
+            return [_item("tls", "只在本機使用http", PASS, "只綁127.0.0.1，連線不經過網路，不需要憑證。")]
+        return [_item("tls", "網頁只有http", FAIL, "登入密碼與權杖在網路上以明文傳送，同網段的人都看得到。",
+                      "安裝xharness[secure]後重新啟動（預設對外即用https），或加上--tls on。")]
+    cur = certs.current()
+    if cur is None:
+        return [_item("tls", "讀不到目前的憑證", FAIL, "憑證檔不見或損毀。", "到「管理 → HTTPS與憑證」按「重產暫用自簽」或上傳正式憑證。")]
+    items = []
+    days, until = cur["daysLeft"], cur["validToTaipei"]
+    if days < 0:
+        items.append(_item("tls", "HTTPS憑證已過期", FAIL, f"{until}（台北時間）過期，使用者連線會看到憑證錯誤。",
+                           "向憑證廠商續約後到「管理 → HTTPS與憑證」上傳。"))
+    elif cur["selfSigned"]:
+        items.append(_item("tls", "HTTPS用的是暫用自簽憑證", WARN,
+                           f"連線已加密，但瀏覽器會出現安全警告；{until}（台北時間）到期。",
+                           "到「管理 → HTTPS與憑證」上傳憑證廠商或貴單位CA簽發的憑證，或在那裡產生CSR申請。"))
+    elif days <= 30:
+        items.append(_item("tls", "HTTPS憑證快到期", WARN, f"剩{days}天，{until}（台北時間）到期，發行者{cur['issuer']}。",
+                           "向憑證廠商續約後到「管理 → HTTPS與憑證」上傳。"))
+    else:
+        items.append(_item("tls", "HTTPS使用正式憑證", PASS, f"發行者{cur['issuer']}，剩{days}天，{until}（台北時間）到期。"))
+    exposed = _group_or_world_readable(certs.key_path)
+    if exposed:
+        items.append(_item("tls-key", "憑證私鑰檔權限", FAIL, f"{certs.key_path}其他使用者讀得到。", f"chmod 600 {certs.key_path}"))
+    return items
+
+
 def run(config: Any, *, bound_host: str | None = None, has_token: bool = False, users: Any = None,
-        superagent: Any = None) -> dict[str, Any]:
+        superagent: Any = None, certs: Any = None) -> dict[str, Any]:
     """Every check, against the live configuration. Read-only."""
     items: list[dict[str, str]] = []
     config_path = _find_config_file(None)
@@ -328,6 +358,8 @@ def run(config: Any, *, bound_host: str | None = None, has_token: bool = False, 
             f"綁在{bound_host}而沒有設定權杖，同網段的任何人都能下任務。",
             "加上--token，或改綁127.0.0.1。",
         ))
+
+    items += _tls_items(certs, loopback)
 
     # --- 5. identity, quota, sandbox ---------------------------------------
     enabled = bool(users and getattr(users, "enabled", False))
