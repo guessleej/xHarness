@@ -46,10 +46,11 @@ jobs:
           chmod -R a+rwX "$RUNNER_TEMP/work"
           docker run -d --name "xh-$TAG" --read-only --tmpfs /tmp --tmpfs /data:mode=1777 --cap-drop ALL --security-opt no-new-privileges:true \
             -v "$RUNNER_TEMP/secrets/token:/run/secrets/xharness_web_token:ro" -v "$RUNNER_TEMP/work:/work" "xharness:$TAG"
-          probe='import sys, urllib.request as u
-          r = u.Request("http://127.0.0.1:3080/api/meta", headers={"Authorization": "Bearer " + open("/run/secrets/xharness_web_token").read().strip()})
+          probe='import ssl, sys, urllib.request as u
+          tls = ssl.create_default_context(cafile="/data/tls/cert.pem")
+          r = u.Request("https://127.0.0.1:3080/api/meta", headers={"Authorization": "Bearer " + open("/run/secrets/xharness_web_token").read().strip()})
           u.urlopen("http://127.0.0.1:3080/healthz", timeout=3)
-          sys.exit(0 if u.urlopen(r, timeout=3).status == 200 else 1)'
+          sys.exit(0 if u.urlopen(r, timeout=3, context=tls).status == 200 else 1)'
           for i in $(seq 1 30); do docker exec "xh-$TAG" python -c "$probe" 2>/dev/null && ok=1 && break; sleep 1; done
           docker logs "xh-$TAG"
           test -n "$ok"
