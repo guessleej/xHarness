@@ -5774,7 +5774,7 @@ body.work-on .conv-head{max-width:1180px}
     kv('來源',c.source==='imported'?(c.selfSigned?'已匯入（自簽）':'已匯入'):'暫用自簽（瀏覽器會警告）');
     kv('網址涵蓋',[...c.dns,...c.ips].join('、')||'無');
     kv('發行者',c.issuer);
-    kv('到期',c.daysLeft<0?'已過期：'+c.validToTaipei+'（台北時間）':'剩'+c.daysLeft+'天\n'+c.validToTaipei+'（台北時間）');
+    kv('到期（台北時間）',(c.daysLeft<0?'已過期':'剩'+c.daysLeft+'天')+'\n'+c.validToTaipei);
     kv('指紋（SHA-256前16碼）',c.fingerprint256.replace(/:/g,'').slice(0,16),true);
     kv('HSTS',c.hsts?'已開啟':'未開啟');
   }
