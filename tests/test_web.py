@@ -449,6 +449,15 @@ def test_the_sign_in_box_keeps_the_cursor_where_the_person_is_typing():
     assert "$('#gate').contains(document.activeElement)" in gate
 
 
+def test_the_token_count_moves_with_every_step_not_only_when_the_task_ends():
+    import inspect
+
+    from xharness import web
+
+    assert '"usage": conv.usage()}' in inspect.getsource(web.WebApp).split("def tool_start", 1)[1].split("def tool_end", 1)[0]
+    assert "else if(t==='tool_start'){toolStart(ev);setUsage(ev.usage);}" in web.INDEX_HTML
+
+
 def test_saved_token_is_loaded_before_the_first_view_polls():
     from xharness.web import INDEX_HTML
 

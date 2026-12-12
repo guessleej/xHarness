@@ -86,3 +86,74 @@ def test_grep_skips_binary(tmp_path):
     (tmp_path / "blob.bin").write_bytes(b"needle\x00needle")
     result = grep_tool().execute({"pattern": "needle"}, ctx)
     assert result.output == "no matches"
+
+
+W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+
+
+def _zip(path, parts):
+    import zipfile
+
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, body in parts.items():
+            archive.writestr(name, body)
+
+
+def test_read_turns_office_files_into_text_so_the_model_never_unpacks_them(tmp_path):
+    ctx = make_ctx(tmp_path)
+    _zip(tmp_path / "plan.docx", {"word/document.xml": (
+        f"<w:document {W}><w:body><w:p><w:pPr><w:tabs><w:tab/></w:tabs></w:pPr><w:r><w:t>計畫名稱</w:t></w:r>"
+        "<w:r><w:instrText>PAGE</w:instrText></w:r></w:p>"
+        "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>項目</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>金額</w:t></w:r></w:p>"
+        "<w:p><w:r><w:t>（萬元）</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>")})
+    text = read_tool().execute({"path": "plan.docx"}, ctx).output
+    assert "1\t計畫名稱" in text and "項目 | 金額 （萬元）" in text and "PAGE" not in text
+
+    _zip(tmp_path / "cost.xlsx", {
+        "xl/workbook.xml": "<workbook/>",
+        "xl/sharedStrings.xml": '<sst xmlns="x"><si><t>人事費</t></si></sst>',
+        "xl/worksheets/sheet1.xml": '<worksheet xmlns="x"><sheetData><row><c t="s"><v>0</v></c><c><v>120</v></c>'
+                                    '<c t="inlineStr"><is><t>備註</t></is></c></row></sheetData></worksheet>'})
+    assert "人事費\t120\t備註" in read_tool().execute({"path": "cost.xlsx"}, ctx).output
+
+    _zip(tmp_path / "deck.pptx", {f"ppt/slides/slide{n}.xml": f'<p:sld xmlns:p="p" xmlns:a="a"><a:p><a:r><a:t>第{n}頁</a:t></a:r></a:p></p:sld>'
+                                  for n in (2, 10, 1)})
+    deck = read_tool().execute({"path": "deck.pptx"}, ctx).output
+    assert deck.index("第1頁") < deck.index("第2頁") < deck.index("第10頁")
+
+    _zip(tmp_path / "note.odt", {"content.xml": '<o xmlns:text="t"><text:p>甲<text:s text:c="2"/>乙</text:p></o>'})
+    assert "甲  乙" in read_tool().execute({"path": "note.odt"}, ctx).output
+
+
+def test_read_refuses_what_it_cannot_show_instead_of_returning_garbage(tmp_path):
+    ctx = make_ctx(tmp_path)
+    (tmp_path / "old.doc").write_bytes(b"\xd0\xcf\x11\xe0")
+    (tmp_path / "pic.png").write_bytes(b"\x89PNG\r\n\x1a\n\0\0")
+    (tmp_path / "fake.docx").write_bytes(b"not a zip")
+    _zip(tmp_path / "empty.docx", {"other.xml": "<x/>"})
+    for name, said in (("old.doc", ".docx"), ("pic.png", "binary"), ("fake.docx", ""), ("empty.docx", "not a Word")):
+        result = read_tool().execute({"path": name}, ctx)
+        assert result.is_error and said in result.output
+
+
+def test_read_gives_the_text_of_a_pdf(tmp_path):
+    import shutil
+
+    import pytest
+
+    if not shutil.which("pdftotext"):
+        pytest.skip("pdftotext is not installed")
+    stream = b"BT /F1 24 Tf 72 700 Td <%s> Tj ET" % "Budget 2026".encode().hex().encode()
+    objs = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+            b"<</Length %d>>stream\n%s\nendstream" % (len(stream), stream),
+            b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
+    body, offsets = b"%PDF-1.4\n", []
+    for number, obj in enumerate(objs, 1):
+        offsets.append(len(body))
+        body += b"%d 0 obj\n%s\nendobj\n" % (number, obj)
+    xref = len(body)
+    body += b"xref\n0 6\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    body += b"trailer<</Size 6/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % xref
+    (tmp_path / "budget.pdf").write_bytes(body)
+    assert "Budget 2026" in read_tool().execute({"path": "budget.pdf"}, make_ctx(tmp_path)).output
