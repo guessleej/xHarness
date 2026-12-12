@@ -5,10 +5,10 @@ from __future__ import annotations
 import os
 import re
 import shutil
-import subprocess
+import subprocess  # nosec B404 - pdftotext only, resolved path, fixed argv
 import zipfile
 from typing import Any
-from xml.etree import ElementTree
+from xml.etree import ElementTree  # nosec B405 - documents with a DTD are refused before parsing
 
 from ..context import Context, Plugin
 from . import Tool, ToolContext, ToolResult, register_tools
@@ -33,7 +33,10 @@ def _local(tag: str) -> str:
 def _part(archive: zipfile.ZipFile, name: str) -> ElementTree.Element:
     if archive.getinfo(name).file_size > MAX_PART_BYTES:
         raise ValueError(f"{name} is larger than {MAX_PART_BYTES // 2**20} MB once unpacked")
-    return ElementTree.fromstring(archive.read(name))
+    data = archive.read(name)
+    if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
+        raise ValueError(f"{name} declares a DTD, which Office files never need")
+    return ElementTree.fromstring(data)  # nosec B314 - no DTD, so no entity expansion
 
 
 def _flow_text(root: ElementTree.Element) -> str:
@@ -112,9 +115,10 @@ def _office_text(path: str) -> str:
 
 
 def _pdf_text(path: str) -> str:
-    if not shutil.which("pdftotext"):
+    tool = shutil.which("pdftotext")
+    if not tool:
         raise ValueError("reading PDF needs pdftotext (poppler-utils), which this machine does not have")
-    done = subprocess.run(["pdftotext", "-layout", "-enc", "UTF-8", path, "-"],
+    done = subprocess.run([tool, "-layout", "-enc", "UTF-8", path, "-"],  # nosec B603 - fixed argv, no shell
                           capture_output=True, timeout=PDF_TIMEOUT_SECONDS, check=False)
     if done.returncode != 0:
         raise ValueError(done.stderr.decode("utf-8", "replace").strip() or "pdftotext failed")
