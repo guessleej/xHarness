@@ -2,6 +2,20 @@
 
 中文 | English below
 
+## 2.3.1 — 2026-12-12
+
+修正登入與上傳檔案的三個問題。
+
+- **登入時游標不再被拉回帳號欄**：沒登入時背景的自動更新照跑，每次被拒就重新叫出登入框、把游標移回帳號欄，密碼打到一半會跳走。登入框開著時，調度台、艦隊與代理的自動更新改為暫停，也不再搶走輸入中的游標。
+- **上傳的Word、Excel、PowerPoint、PDF直接讀得懂**：讀檔工具原本只認純文字，模型讀到亂碼就自己派人、寫程式拆檔，一份計畫書跑了二十幾分鐘。現在讀檔工具直接取出文字：Word依段落、表格一列一行，Excel依工作表，PowerPoint依投影片，OpenDocument同樣支援，PDF用`pdftotext`（容器映像已內含）。舊版`.doc`／`.xls`／`.ppt`與圖片等二進位檔會直接說明讀不了，不再回傳亂碼。
+- **交談上方的token數即時更新**：原本整段跑完才更新，執行中一直顯示0；現在每一步都更新。
+
+**English**
+
+- **The sign-in box keeps the cursor where you type**: background refreshes kept running behind it and every refused request moved the cursor back to the account field. They now pause while the box is open, and the box no longer steals focus from a field in use.
+- **Uploaded Office files and PDFs are readable**: `read` now returns the text of Word (paragraphs, one table row per line), Excel (per sheet), PowerPoint (per slide) and OpenDocument files, and of PDFs through `pdftotext` (now in the container image). Old binary Office formats and other binary files get a plain refusal instead of garbage.
+- **The token count updates at every step**, not only when the task ends.
+
 ## 2.3.0 — 2026-12-09
 
 網頁對外一律走https，憑證由管理者在網頁上換。

@@ -651,7 +651,7 @@ class WebApp:
         def tool_start(name: str, args: str) -> None:
             calls["current"] += 1
             conv = holder["conv"]
-            conv.push({"type": "tool_start", "call": calls["current"], "name": name, "args": args[:2000]})
+            conv.push({"type": "tool_start", "call": calls["current"], "name": name, "args": args[:2000], "usage": conv.usage()})
             try:
                 # Without accounts there is no per-user workspace and the agent
                 # works in the server's directory.
@@ -4305,7 +4305,7 @@ body.work-on .conv-head{max-width:1180px}
       if(!assistantEl){closeSteps();assistantEl=h('div','m-ai');transcript.appendChild(assistantEl);lastAiEl=assistantEl;}
       assistantText+=ev.text;renderAssistant(false);toBottom();
     }
-    else if(t==='tool_start')toolStart(ev);
+    else if(t==='tool_start'){toolStart(ev);setUsage(ev.usage);}
     else if(t==='change')onChange(ev);
     else if(t==='tool_end')toolEnd(ev);
     else if(t==='approval_request'){approvalCard(ev);setState('waiting');}
