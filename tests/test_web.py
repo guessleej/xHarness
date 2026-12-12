@@ -438,6 +438,17 @@ def test_web_search_endpoint_reports_a_browser_failure(server_factory, monkeypat
     assert status == 502 and "connection refused" in payload["error"]
 
 
+def test_the_sign_in_box_keeps_the_cursor_where_the_person_is_typing():
+    import re
+
+    from xharness.web import INDEX_HTML
+
+    timers = re.findall(r"setInterval\(\(\)=>\{if\(([^)]*)\)", INDEX_HTML)
+    assert timers and all("!gateOn" in cond for cond in timers)
+    gate = INDEX_HTML.split("function showGate(on,mode){", 1)[1].split("\n  }", 1)[0]
+    assert "$('#gate').contains(document.activeElement)" in gate
+
+
 def test_saved_token_is_loaded_before_the_first_view_polls():
     from xharness.web import INDEX_HTML
 
