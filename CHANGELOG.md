@@ -11,6 +11,7 @@
 - **換憑證不必重新啟動**：套用後新連線立即使用；實際送出的不是新憑證就自動換回。保留最近10張，可一鍵還原上一張。HSTS只有正式憑證才能開。
 - **到期提醒**：剩30、14、7、1天（過期後每天）發給有勾「系統提醒」的通知頻道；剩7天內管理者在頁面頂端看到提醒條；機密防護檢查、服務使用報告與`/healthz`都看得到憑證狀態，暫用自簽列為待改善。
 - **連自建CA的模型伺服器照樣驗證**：網頁加入模型時可貼上對方的CA憑證，設定檔的provider可設`ca_file`；不提供關掉驗證的選項。
+- **刪除交談**：交談頁上方多一個「刪除」；交談清單每一區的「…」選單有「選取要刪除的交談」，可一次勾選多段、全選後刪除。刪除前會再確認，對話紀錄一起刪掉、不能復原；還在進行的交談要先停止。只刪得到自己的交談，每次刪除都寫稽核。
 
 **English**
 
@@ -21,6 +22,7 @@ The web UI is served over https on every network-facing bind, and administrators
 - **No restart to apply**: new connections use it at once; if the served certificate is not the new one it is swapped back. The last 10 are kept for one-click rollback. HSTS can only be turned on with an imported, valid certificate.
 - **Expiry**: reminders at 30, 14, 7 and 1 days (daily once expired) to channels with 系統提醒 on, a bar for administrators within 7 days, and the certificate in the security check, the usage report and `/healthz`.
 - **Model servers on a private CA stay verified**: paste the server's CA on the model form, or set `ca_file` on a provider; verification is never switched off.
+- **Delete chats**: a 刪除 button on the chat page, and 選取要刪除的交談 in each section's menu to pick several (or all) and delete them at once. Deleting asks first and removes the transcript for good; a chat still at work must be stopped first. Only your own chats can be deleted, and every deletion is audited.
 
 ## 2.2.0 — 2026-12-08
 

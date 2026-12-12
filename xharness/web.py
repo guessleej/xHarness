@@ -58,8 +58,8 @@ from .mentions import expand as expand_mentions, list_files
 from .hall import HallRegistry
 from .board import board_snapshot
 from .vision import describer_from_config, save_images
-from .session import (SessionLog, clean_title, export_markdown, messages_from_events, plain_line,
-                      search_sessions, session_summary, sessions_dir)
+from .session import (SessionLog, clean_title, delete_session, export_markdown, messages_from_events,
+                      plain_line, search_sessions, session_summary, sessions_dir)
 from .telegram import TelegramBridge, load_token, telegram_settings
 from .channels import EVENTS as CHANNEL_EVENTS, TYPES as CHANNEL_TYPES, ChannelError, ChannelHub, crypto_available
 from .telemetry import BudgetExceeded
@@ -71,6 +71,7 @@ from .tools.browser import MAX_RESULTS as SEARCH_MAX_RESULTS, Browser
 #: `POST /api/tools/web_search`: how long a query may be, and how many searches run at once
 #: (each one opens tabs in the one shared browser).
 MAX_SEARCH_QUERY = 300
+MAX_DELETE_CHATS = 200
 SEARCH_SLOTS = threading.BoundedSemaphore(2)
 
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
@@ -1088,6 +1089,20 @@ class WebApp:
         sections = list(dict.fromkeys(["助手", "群組"] + [i["section"] for i in items] + ["外部頻道"]))
         return {"sections": sections, "items": items, "limits": {"members": [chats.MIN_MEMBERS, chats.MAX_MEMBERS]}}
 
+    def delete_chats(self, viewer: Any, sessions: Any) -> int:
+        """Remove the viewer's own chats; a chat still at work is refused so its log is not rewritten."""
+        if not isinstance(sessions, list) or not 1 <= len(sessions) <= MAX_DELETE_CHATS:
+            raise chats.ChatError(f"一次刪除1到{MAX_DELETE_CHATS}段交談")
+        owner = principal_name(viewer)
+        ids = list(dict.fromkeys(str(s) for s in sessions))
+        with self.lock:
+            live = [c for c in self.conversations.values() if c.user == owner and c.session_id in ids]
+            if any(c.running for c in live):
+                raise chats.ChatError("有交談還在進行，先按停止再刪除")
+            for conv in live:
+                self.conversations.pop(conv.id, None)
+        return sum(delete_session(session_id, owner) for session_id in ids)
+
     def open_chat(self, user: Any, body: dict[str, Any]) -> Conversation:
         owner = user if isinstance(user, User) else None
         roles = {r.name: r.public() for r in self._role_store(user).discover(workspace.ensure(principal_name(user)) or os.getcwd())}
@@ -2007,6 +2022,17 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 app.users.audit("chat-open", principal_name(self.principal) or "operator", True,
                                 f"{conv.chat['kind']}:{conv.chat.get('name', '')}"[:80])
                 self._json(201, conv.summary())
+                return
+            if parts[1:] == ["chats", "delete"]:
+                who = principal_name(self.principal) or "operator"
+                try:
+                    removed = app.delete_chats(self.principal, body.get("sessions"))
+                except chats.ChatError as error:
+                    app.users.audit("chat-delete", who, False, str(error)[:80])
+                    self._json(400, {"error": str(error)})
+                    return
+                app.users.audit("chat-delete", who, True, f"{removed}段")
+                self._json(200, {"deleted": removed})
                 return
             if parts[1:] == ["chats", "seen"]:
                 session_id = str(body.get("session") or "")
@@ -3020,6 +3046,12 @@ body:not(.view-group) #groupnew{display:none}
 .cb .cl .pill{font-size:14px}
 .cmore{display:block;margin:4px 12px 0;border:0;background:transparent;color:var(--brand);font:inherit;font-size:15px;font-weight:700;cursor:pointer;padding:6px 0}
 .cempty{padding:14px 12px;color:var(--ink-2);font-size:15px}
+.cpick{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 4px 2px;padding:10px 12px;border-radius:14px;background:var(--tint)}
+.cpick .n{font-size:15px;font-weight:700;margin-right:auto}
+.crow .ck{flex:none;width:26px;height:26px;border-radius:8px;background:var(--surface-3);display:grid;place-items:center;color:transparent}
+.crow .ck svg{width:18px;height:18px}
+.crow.picked .ck{background:var(--brand);color:#fff}
+.crow.nopick{cursor:default}
 .chead{display:inline-flex;align-items:center;flex:none}
 .chead:empty{display:none}
 .chead .cstack{width:34px;height:34px}
@@ -3387,7 +3419,7 @@ body.work-on .conv-head{max-width:1180px}
   .conv-head .use{display:none}
   .convseg{flex:none}
   .convseg button{white-space:nowrap;padding:5px 9px}
-  .conv-head .pill,#btn-export{display:none}
+  .conv-head .pill,#btn-export,#btn-del{display:none}
   .wv-head{padding:16px}
   .wv-kpi{flex-wrap:nowrap;width:100%;gap:6px}
   .wv-kpi div{flex:1;min-width:0;padding:6px 4px;text-align:center}
@@ -3503,6 +3535,8 @@ body.work-on .conv-head{max-width:1180px}
         <span class="grow"></span>
         <button class="ghostbtn" id="btn-export" title="把這段對話匯出成Markdown" hidden>
           <svg class="i" viewBox="0 0 24 24"><path d="M12 4v12M7 11l5 5 5-5M4 20h16"/></svg>匯出</button>
+        <button class="ghostbtn" id="btn-del" title="刪除這段交談" hidden>
+          <svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13"/></svg>刪除</button>
         <button class="ghostbtn" id="btn-review" aria-controls="review" aria-expanded="false" title="檢視變更、檔案、工具與記憶">
           <svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M14 4v16"/></svg>檢視<span class="cnt" id="review-cnt" hidden></span></button>
       </div>
@@ -3920,7 +3954,7 @@ body.work-on .conv-head{max-width:1180px}
   // ---- the conversation thread --------------------------------------------------
   function showLanding(on){document.body.classList.toggle('landing',on);if(on)renderLanding();showTitle();}
   function showTitle(){const t=convTitle||convPreview;$('#conv-title').textContent=t?(t.length>60?t.slice(0,60)+'…':t):'新交談';
-    $('#btn-export').hidden=!convSession||document.body.classList.contains('landing');}
+    $('#btn-export').hidden=$('#btn-del').hidden=!convSession||document.body.classList.contains('landing');}
   function setTitle(text){convPreview=text||'';showTitle();}
   const STATE_TEXT={running:'執行中',waiting:'等你回應',idle:'已完成',error:'出錯了'};
   function setState(state){
@@ -4378,6 +4412,15 @@ body.work-on .conv-head{max-width:1180px}
     }catch(e){toast('匯出失敗：'+e.message,true);}
   }
   $('#btn-export').onclick=exportConv;
+  async function deleteChats(sessions,what){
+    if(!await askConfirm('刪除'+what+'？','對話紀錄會一起刪掉，刪了不能復原。','刪除'))return false;
+    try{const r=await api('/api/chats/delete',{method:'POST',body:{sessions}});toast('已刪除'+r.deleted+'段交談');return true;}
+    catch(e){toast(e.message,true);return false;}
+  }
+  $('#btn-del').onclick=async()=>{
+    if(!convSession||running){toast(running?'交談還在進行，先按停止再刪除':'這段交談還沒有紀錄',true);return;}
+    if(await deleteChats([convSession],'這段交談'))backToList();
+  };
   // ---- models ----
   function setModelShown(provider,model){
     const sel=$('#model-select');if(provider&&[...sel.options].some(o=>o.value===provider)){sel.value=provider;shownProvider=provider;}
@@ -4471,7 +4514,7 @@ body.work-on .conv-head{max-width:1180px}
 
   // ---- chats: the list is the home page, and the drawer when a chat is open -------
   let chatData={sections:[],items:[],limits:{members:[1,5]}},mateData={items:[],models:[],shapes:[],colors:[],eyes:[],tools:[],can_share:false};
-  let chatQuery='',chatAll='',mateEditing=null,groupDraft=null;
+  let chatQuery='',chatAll='',mateEditing=null,groupDraft=null,picking=null;
   const chatSigs={};
   let collapsed=[];try{collapsed=JSON.parse(localStorage.getItem('xh-collapsed')||'[]');}catch(e){}
   const SECTION_ROWS=6;
@@ -4531,8 +4574,14 @@ body.work-on .conv-head{max-width:1180px}
     return (d.getFullYear()!==now.getFullYear()?d.getFullYear()+'年':'')+(d.getMonth()+1)+'月'+d.getDate()+'日';
   }
   function cloudModels(){return new Set(mateData.models.filter(m=>m.hosting!=='self-hosted').map(m=>m.name));}
-  function chatRow(it){
-    const k=it.chat.kind,r=h('button','crow'+(it.conv&&it.conv===conv?' on':''));r.type='button';
+  function chatRow(it,pick){
+    const k=it.chat.kind,r=h('button','crow'+(it.conv&&it.conv===conv&&!pick?' on':''));r.type='button';
+    if(pick){
+      const can=!!it.session&&it.state==='idle',on=can&&picking.picked.has(it.session);
+      r.classList.toggle('picked',on);r.classList.toggle('nopick',!can);r.setAttribute('aria-pressed',String(on));
+      const ck=h('span','ck');ck.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="m5 12 5 5 9-10"/></svg>';
+      if(can)r.appendChild(ck);
+    }
     r.appendChild(chatFace(it,56));
     const b=h('span','cb'),top=h('span','ct'),bot=h('span','cl');
     top.appendChild(h('b','cn',chatName(it)));
@@ -4547,7 +4596,9 @@ body.work-on .conv-head{max-width:1180px}
     else if(it.unread)bot.appendChild(h('span','cu','新訊息'));
     b.append(top,bot);r.appendChild(b);
     r.setAttribute('aria-label',chatName(it)+(it.unread?'，有新訊息':'')+(it.pending?'，待核准':''));
-    r.onclick=()=>openChat(it);return r;
+    r.onclick=pick?()=>{if(!it.session||it.state!=='idle')return;
+      picking.picked.has(it.session)?picking.picked.delete(it.session):picking.picked.add(it.session);renderChats();}:()=>openChat(it);
+    return r;
   }
   function chatMatches(it){
     if(!chatQuery)return true;
@@ -4560,6 +4611,7 @@ body.work-on .conv-head{max-width:1180px}
   function sectionActions(name,rows){
     const acts=[[collapsed.includes(name)?'展開這一區':'收合這一區',()=>toggleSection(name)]];
     if(rows.length>SECTION_ROWS&&!chatAll)acts.push(['只看這一區',()=>{chatAll=name;renderChats();}]);
+    if(rows.some(it=>it.session))acts.push(['選取要刪除的交談',()=>{picking={section:name,picked:new Set()};chatAll=name;renderChats();}]);
     if(name==='助手')acts.push(['跟助理講話',()=>$('#nc-assistant').click()],['新增同事',()=>{showView('team');openMateForm(null);}]);
     else if(name==='群組')acts.push(['開群組',()=>openGroupForm()]);
     else if(!FIXED_SECTIONS.includes(name)){
@@ -4589,18 +4641,19 @@ body.work-on .conv-head{max-width:1180px}
   }
   document.addEventListener('click',e=>{if(!e.target.closest('.csec-m'))document.querySelectorAll('.csec-m .menu.open').forEach(x=>x.classList.remove('open'));});
   function renderChatBox(box,compact){
-    const sig=JSON.stringify([chatData,chatQuery,chatAll,collapsed,conv,searchHits,mateData.models,compact]);
+    const sig=JSON.stringify([chatData,chatQuery,chatAll,collapsed,conv,searchHits,mateData.models,compact,picking&&[picking.section,[...picking.picked]]]);
     if(chatSigs[box.id]===sig)return;chatSigs[box.id]=sig;
     box.textContent='';
     const items=chatData.items.filter(chatMatches),sections=chatAll?[chatAll]:chatData.sections;
-    if(chatAll){const back=h('button','cmore','回到全部交談');back.type='button';back.onclick=()=>{chatAll='';renderChats();};box.appendChild(back);}
+    if(chatAll){const back=h('button','cmore','回到全部交談');back.type='button';back.onclick=()=>{chatAll='';picking=null;renderChats();};box.appendChild(back);}
     let shown=0;
     sections.forEach(name=>{
       const rows=items.filter(it=>it.section===name);
       if(!rows.length&&(chatQuery||name==='外部頻道'))return;
       const sec=h('div','csec'+(collapsed.includes(name)&&!chatQuery&&!chatAll?' shut':'')),head=sectionHead(name,rows,sec.classList.contains('shut'),compact);
-      const list=h('div','crows'),limit=chatAll?rows.length:SECTION_ROWS;
-      rows.slice(0,limit).forEach(it=>{shown++;list.appendChild(chatRow(it));});
+      const list=h('div','crows'),limit=chatAll?rows.length:SECTION_ROWS,pick=!compact&&picking&&picking.section===name;
+      if(pick)list.appendChild(pickBar(rows));
+      rows.slice(0,limit).forEach(it=>{shown++;list.appendChild(chatRow(it,pick));});
       if(!rows.length)list.appendChild(h('div','cempty',name==='群組'?'還沒有群組。按「新交談」→「開群組」，挑一位組長帶幾位組員做事。':
         name==='助手'?'還沒有交談。直接在下面的輸入框交代一件事，或按「新交談」。':'這一區還沒有交談。'));
       if(rows.length>limit){const more=h('button','cmore','看這一區全部（'+rows.length+'）');more.type='button';
@@ -4614,6 +4667,18 @@ body.work-on .conv-head{max-width:1180px}
         box.appendChild(sec);}
     }
     if(!shown&&chatQuery)box.appendChild(h('div','cempty','沒有符合「'+chatQuery+'」的交談或同事。'));
+  }
+  function pickBar(rows){
+    const bar=h('div','cpick'),n=picking.picked.size,can=rows.filter(it=>it.session&&it.state==='idle').map(it=>it.session);
+    bar.appendChild(h('span','n',n?'已選'+n+'段交談':'點交談來選取'));
+    const all=h('button','btn sm quiet',n===can.length&&n?'全部取消':'全選');all.type='button';
+    all.onclick=()=>{picking.picked=n===can.length?new Set():new Set(can);renderChats();};
+    const del=h('button','btn sm danger','刪除');del.type='button';del.disabled=!n;
+    del.onclick=async()=>{const ids=[...picking.picked];
+      if(!await deleteChats(ids,'這'+ids.length+'段交談'))return;
+      if(ids.includes(convSession))backToList();picking=null;chatAll='';refreshTasks();};
+    const quit=h('button','btn sm quiet','完成');quit.type='button';quit.onclick=()=>{picking=null;chatAll='';renderChats();};
+    bar.append(all,del,quit);return bar;
   }
   function renderChats(){renderChatBox($('#chat-list'),false);renderChatBox($('#task-list'),true);}
   function renderTasks(){renderChats();}
