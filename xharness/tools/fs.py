@@ -3,13 +3,139 @@
 from __future__ import annotations
 
 import os
+import re
+import shutil
+import subprocess
+import zipfile
 from typing import Any
+from xml.etree import ElementTree
 
 from ..context import Context, Plugin
 from . import Tool, ToolContext, ToolResult, register_tools
 
 MAX_READ_LINES = 2000
 MAX_LINE_LENGTH = 2000
+#: Decompressed size allowed for any one part of an Office file, so a zip bomb cannot fill memory.
+MAX_PART_BYTES = 64 * 1024 * 1024
+PDF_TIMEOUT_SECONDS = 60
+LEGACY_OFFICE = (".doc", ".xls", ".ppt")
+OFFICE = (".docx", ".docm", ".xlsx", ".xlsm", ".pptx", ".pptm", ".odt", ".ods", ".odp")
+PARAGRAPHS = {"p", "h", "br", "cr", "line-break"}
+ROWS = {"tr", "table-row"}
+CELLS = {"tc", "table-cell"}
+NOT_CONTENT = {"instrText", "delText", "rPr", "pPr"}
+
+
+def _local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _part(archive: zipfile.ZipFile, name: str) -> ElementTree.Element:
+    if archive.getinfo(name).file_size > MAX_PART_BYTES:
+        raise ValueError(f"{name} is larger than {MAX_PART_BYTES // 2**20} MB once unpacked")
+    return ElementTree.fromstring(archive.read(name))
+
+
+def _flow_text(root: ElementTree.Element) -> str:
+    """Text of a Word, PowerPoint or OpenDocument part: paragraphs on their own lines, a table row per line with cells split by |."""
+    out: list[str] = []
+
+    def walk(node: ElementTree.Element, in_cell: bool) -> None:
+        name = _local(node.tag)
+        if name in NOT_CONTENT:
+            return
+        if name == "tab":
+            out.append("\t")
+        elif name == "s":
+            count = next((v for k, v in node.attrib.items() if _local(k) == "c"), "1")
+            out.append(" " * int(count) if count.isdigit() else " ")
+        if node.text and node.text.strip("\n"):
+            out.append(node.text)
+        for child in node:
+            walk(child, in_cell or name in CELLS)
+            if child.tail and child.tail.strip("\n"):
+                out.append(child.tail)
+        if name in CELLS:
+            out.append(" | ")
+        elif name in ROWS:
+            out.append("\n")
+        elif name in PARAGRAPHS:
+            out.append(" " if in_cell else "\n")
+
+    walk(root, False)
+    text = re.sub(r" *\| \n", "\n", re.sub(r" +\| ", " | ", "".join(out)))
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _numbered(names: list[str], pattern: str) -> list[str]:
+    found = [(int(m.group(1)), n) for n in names if (m := re.fullmatch(pattern, n))]
+    return [n for _, n in sorted(found)]
+
+
+def _xlsx_text(archive: zipfile.ZipFile, names: list[str]) -> str:
+    shared: list[str] = []
+    if "xl/sharedStrings.xml" in names:
+        shared = ["".join(t.text or "" for t in si.iter() if _local(t.tag) == "t")
+                  for si in _part(archive, "xl/sharedStrings.xml")]
+    sheets = []
+    for index, name in enumerate(_numbered(names, r"xl/worksheets/sheet(\d+)\.xml"), 1):
+        rows = []
+        for row in (r for r in _part(archive, name).iter() if _local(r.tag) == "row"):
+            cells = []
+            for cell in (c for c in row if _local(c.tag) == "c"):
+                kind = cell.get("t")
+                if kind == "inlineStr":
+                    cells.append("".join(t.text or "" for t in cell.iter() if _local(t.tag) == "t"))
+                    continue
+                value = next((v.text or "" for v in cell if _local(v.tag) == "v"), "")
+                if kind == "s" and value.isdigit() and int(value) < len(shared):
+                    value = shared[int(value)]
+                cells.append(value)
+            rows.append("\t".join(cells).rstrip("\t"))
+        sheets.append(f"--- 工作表{index} ---\n" + "\n".join(rows))
+    return "\n\n".join(sheets)
+
+
+def _office_text(path: str) -> str:
+    with zipfile.ZipFile(path) as archive:
+        names = archive.namelist()
+        if "word/document.xml" in names:
+            return _flow_text(_part(archive, "word/document.xml"))
+        if "xl/workbook.xml" in names:
+            return _xlsx_text(archive, names)
+        slides = _numbered(names, r"ppt/slides/slide(\d+)\.xml")
+        if slides:
+            return "\n\n".join(f"--- 投影片{i} ---\n" + _flow_text(_part(archive, n)) for i, n in enumerate(slides, 1))
+        if "content.xml" in names:
+            return _flow_text(_part(archive, "content.xml"))
+    raise ValueError("not a Word, Excel, PowerPoint or OpenDocument file")
+
+
+def _pdf_text(path: str) -> str:
+    if not shutil.which("pdftotext"):
+        raise ValueError("reading PDF needs pdftotext (poppler-utils), which this machine does not have")
+    done = subprocess.run(["pdftotext", "-layout", "-enc", "UTF-8", path, "-"],
+                          capture_output=True, timeout=PDF_TIMEOUT_SECONDS, check=False)
+    if done.returncode != 0:
+        raise ValueError(done.stderr.decode("utf-8", "replace").strip() or "pdftotext failed")
+    return done.stdout.decode("utf-8", "replace").replace("\f", "\n")
+
+
+def _file_text(path: str) -> str:
+    """The file as text; documents are converted so the model never has to unpack them itself."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".pdf":
+        return _pdf_text(path)
+    if ext in LEGACY_OFFICE:
+        raise ValueError(f"{ext} is the old binary Office format; ask for it saved as {ext}x instead")
+    if ext in OFFICE:
+        return _office_text(path)
+    with open(path, "rb") as handle:
+        head = handle.read(8192)
+    if b"\0" in head:
+        raise ValueError("this is a binary file, not text, so read cannot show it")
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        return handle.read()
 
 
 def _resolve(cwd: str, path: str) -> str:
@@ -25,10 +151,11 @@ def _not_found_hint(path: str, ctx: ToolContext) -> str:
 def _read(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     path = _resolve(ctx.cwd, str(args.get("path") or ""))
     try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            lines = handle.read().split("\n")
+        lines = _file_text(path).split("\n")
     except OSError as error:
         return ToolResult(f"cannot read {path}: {error}{_not_found_hint(path, ctx)}", is_error=True)
+    except (ValueError, KeyError, zipfile.BadZipFile, ElementTree.ParseError, subprocess.TimeoutExpired) as error:
+        return ToolResult(f"cannot read {path}: {error}", is_error=True)
     offset = max(1, int(args.get("offset") or 1))
     limit = min(int(args.get("limit") or MAX_READ_LINES), MAX_READ_LINES)
     window = lines[offset - 1 : offset - 1 + limit]
@@ -44,7 +171,7 @@ def _read(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
 def read_tool() -> Tool:
     return Tool(
         name="read",
-        description="Read a text file. Returns numbered lines. Use offset/limit for large files.",
+        description="Read a text file, or the text of a Word, Excel, PowerPoint, OpenDocument or PDF file. Returns numbered lines. Use offset/limit for large files.",
         parameters={
             "type": "object",
             "properties": {
