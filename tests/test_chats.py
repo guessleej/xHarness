@@ -354,10 +354,34 @@ def test_the_chat_routes(tmp_path):
         assert status == 201 and conv["chat"]["kind"] == "colleague"
         assert call("POST", "/api/chats", {"kind": "group", "name": "g", "members": ["writer"]})[0] == 400
         assert call("POST", "/api/chats/seen", {"session": "../x"}) == (200, {"ok": True})
+        assert call("POST", "/api/chats/delete", {"sessions": [conv["session"]]}) == (200, {"deleted": 1})
+        assert call("POST", "/api/chats/delete", {"sessions": "all"})[0] == 400
     finally:
         server.shutdown()
         server.server_close()
         app.dispose()
+
+
+def test_a_deleted_chat_is_gone_for_good_and_only_its_owner_may_delete_it(tmp_path):
+    app, _ = make_app(tmp_path)
+    keep, drop = app.create(user=ALICE), app.create(user=ALICE)
+    for conv in (keep, drop):
+        app.send(conv, "測試一下")
+        wait_idle(conv)
+    assert app.delete_chats(BOB, [drop.session_id]) == 0       # Bob's folder has no such chat
+    drop.running = True
+    with pytest.raises(chats.ChatError):
+        app.delete_chats(ALICE, [drop.session_id])
+    drop.running = False
+    assert app.delete_chats(ALICE, [drop.session_id, drop.session_id, "../keep"]) == 1
+    sessions = {i["session"] for i in app.chat_list(ALICE)["items"]}
+    assert keep.session_id in sessions and drop.session_id not in sessions
+    assert drop.id not in app.conversations
+    again, _ = make_app(tmp_path)
+    assert drop.session_id not in {i["session"] for i in again.chat_list(ALICE)["items"]}
+    for bad in ([], "x", ["s"] * 201):
+        with pytest.raises(chats.ChatError):
+            app.delete_chats(ALICE, bad)
 
 
 def test_an_assistant_chat_left_empty_is_not_listed(tmp_path):

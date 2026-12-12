@@ -158,6 +158,14 @@ def _session_path(session_id: str, user: str | None) -> str | None:
     return path if os.path.isfile(path) else None
 
 
+def delete_session(session_id: str, user: str | None) -> bool:
+    path = _session_path(session_id, user)
+    if path is None:
+        return False
+    os.remove(path)
+    return True
+
+
 def _events(path: str) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     try:
