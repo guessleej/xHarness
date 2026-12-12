@@ -5343,13 +5343,13 @@ body.work-on .conv-head{max-width:1180px}
     if(name==='team')renderMates();
     if(name==='group')renderGroupForm();
     if(deskTimer){clearInterval(deskTimer);deskTimer=null;}
-    if(name==='desk'){renderDesk();deskTimer=setInterval(()=>{if(!document.hidden)renderDesk();},3000);}
+    if(name==='desk'){renderDesk();deskTimer=setInterval(()=>{if(!document.hidden&&!gateOn)renderDesk();},3000);}
     if(name==='rules'){$('#rule-form').textContent='';renderRules();}
     if(fleetTimer){clearInterval(fleetTimer);fleetTimer=null;}
-    if(name==='fleet'){renderFleet();loadUsage();fleetTimer=setInterval(()=>{if(!document.hidden)renderFleet();},2500);}
+    if(name==='fleet'){renderFleet();loadUsage();fleetTimer=setInterval(()=>{if(!document.hidden&&!gateOn)renderFleet();},2500);}
     if(name==='admin')admShow('mdl');
     if(agTimer){clearInterval(agTimer);agTimer=null;}
-    if(name==='agent'){agShow(agTab,true);agTimer=setInterval(()=>{if(!document.hidden&&(agTab==='inbox'||agTab==='tickets'))agRefresh();},5000);}
+    if(name==='agent'){agShow(agTab,true);agTimer=setInterval(()=>{if(!document.hidden&&!gateOn&&(agTab==='inbox'||agTab==='tickets'))agRefresh();},5000);}
   }
   $('#nav-chat').onclick=()=>showView('chat');
   $('#nav-desk').onclick=()=>showView('desk');
@@ -5515,7 +5515,8 @@ body.work-on .conv-head{max-width:1180px}
       :'請以你的帳號登入。';
     $('#gate-go').textContent=tokenMode?'進入':'登入';
     $('#gate').classList.toggle('on',gateOn);
-    if(gateOn)setTimeout(()=>$(tokenMode?'#gate-token':'#gate-user').focus(),50);
+    // A late 401 must not pull the cursor out of a field the person is typing in.
+    if(gateOn&&!$('#gate').contains(document.activeElement))setTimeout(()=>$(tokenMode?'#gate-token':'#gate-user').focus(),50);
   }
   async function signIn(user,password){
     const r=await fetch('/api/login',{method:'POST',
