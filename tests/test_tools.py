@@ -131,7 +131,9 @@ def test_read_refuses_what_it_cannot_show_instead_of_returning_garbage(tmp_path)
     (tmp_path / "pic.png").write_bytes(b"\x89PNG\r\n\x1a\n\0\0")
     (tmp_path / "fake.docx").write_bytes(b"not a zip")
     _zip(tmp_path / "empty.docx", {"other.xml": "<x/>"})
-    for name, said in (("old.doc", ".docx"), ("pic.png", "binary"), ("fake.docx", ""), ("empty.docx", "not a Word")):
+    _zip(tmp_path / "laughs.docx", {"word/document.xml": '<!DOCTYPE d [<!ENTITY a "aaaa">]><d>&a;</d>'})
+    for name, said in (("old.doc", ".docx"), ("pic.png", "binary"), ("fake.docx", ""), ("empty.docx", "not a Word"),
+                       ("laughs.docx", "DTD")):
         result = read_tool().execute({"path": name}, ctx)
         assert result.is_error and said in result.output
 
