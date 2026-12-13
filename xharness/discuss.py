@@ -427,7 +427,7 @@ class Room:
         for index, seat in enumerate(self.seats):
             llm, note = (None, "")
             if seat.role is not None and roles is not None:
-                llm, note = roles.resolve_model(seat.role)
+                llm, note = roles.resolve_model(seat.role, self.ctx.optional("router"))
             if note:
                 self._log({"type": "discussion-note", "room": self.id, "text": note})
 

@@ -159,7 +159,7 @@ def run_child(
             return ToolResult(f"[{name}] could not make a separate workspace: {error}", is_error=True)
     llm, note = (None, "")
     if found is not None:
-        llm, note = ctx.get("roles").resolve_model(found)
+        llm, note = ctx.get("roles").resolve_model(found, ctx.optional("router"))
         max_turns = min(found.max_turns or max_turns, max_turns)
 
     def approve(summary: str) -> bool:

@@ -298,8 +298,11 @@ class RoleStore:
                 "subagent, subagent_batch, workflow steps, or discussion participants. Each role has its "
                 "own instructions, and may have its own tools and model.\n\n" + "\n".join(lines))
 
-    def resolve_model(self, role: Role) -> tuple[Any, str]:
-        """The adapter a role's model names, or (None, why not) to run on the caller's model."""
+    def resolve_model(self, role: Role, router: Any = None) -> tuple[Any, str]:
+        """The adapter a role's model names, or (None, why not) to run on the caller's model.
+
+        With routing on, the role gets the router held to its model, so the rules on personal data,
+        origin and what may leave this machine apply to the role exactly as to everyone else."""
         if not role.model:
             return None, ""
         entry = self.providers.get(role.model)
@@ -307,6 +310,11 @@ class RoleStore:
             return None, f"role {role.name} names model {role.model!r}, which is not configured here; using the caller's model"
         if self.allowed and role.model not in self.allowed:
             return None, f"role {role.name} names model {role.model!r}, which this account may not use; using the caller's model"
+        if router is not None:
+            held = router.held_to(role.model)
+            if held is None:
+                return None, f"role {role.name} names model {role.model!r}, which routing does not list; using the caller's model"
+            return held, ""
         from .llm import make_adapter
 
         return make_adapter(entry), ""
