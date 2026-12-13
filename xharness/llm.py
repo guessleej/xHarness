@@ -12,12 +12,14 @@ import json
 import os
 import ssl
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from .context import Context, Plugin
 
@@ -36,6 +38,62 @@ RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 #: whole task on that is worse than waiting.
 RETRY_DELAYS = (2.0, 6.0)
 MAX_RETRY_AFTER_SECONDS = 30.0
+
+
+#: How long an agent that just got its reply keeps first claim on a busy engine. Its next request
+#: normally follows within seconds of running a tool, while the engine still holds its prompt.
+CLAIM_SECONDS = 15.0
+
+
+class EngineGate:
+    """At most `slots` requests at a time to one endpoint, handed out so one agent works through
+    its steps before the next starts. Agents taking turns on a one-request engine evict each
+    other's prompt cache, and every step then reads its whole conversation again."""
+
+    def __init__(self, slots: int) -> None:
+        self.slots = slots
+        self.running: set[int] = set()
+        self.ended: dict[int, float] = {}
+        self.cond = threading.Condition()
+
+    def _free_for(self, me: int, now: float) -> bool:
+        if len(self.running) >= self.slots:
+            return False
+        if me in self.ended:
+            return True
+        held = sum(1 for at in self.ended.values() if now - at < CLAIM_SECONDS)
+        return len(self.running) + held < self.slots
+
+    @contextmanager
+    def turn(self) -> Iterator[None]:
+        me = threading.get_ident()
+        with self.cond:
+            while not self._free_for(me, time.monotonic()):
+                self.cond.wait(CLAIM_SECONDS)
+            self.ended.pop(me, None)
+            self.running.add(me)
+        try:
+            yield
+        finally:
+            with self.cond:
+                now = time.monotonic()
+                self.running.discard(me)
+                self.ended = {who: at for who, at in self.ended.items() if now - at < CLAIM_SECONDS}
+                self.ended[me] = now
+                self.cond.notify_all()
+
+
+_gates: dict[str, EngineGate] = {}
+_gates_lock = threading.Lock()
+
+
+def engine_gate(base_url: str, slots: int) -> EngineGate:
+    """One gate per endpoint, shared by every adapter that talks to it."""
+    with _gates_lock:
+        gate = _gates.get(base_url)
+        if gate is None or gate.slots != slots:
+            gate = _gates[base_url] = EngineGate(slots)
+        return gate
 
 
 @dataclass
@@ -120,6 +178,7 @@ class OpenAIAdapter:
         api: str = "openai",
         ca_file: str | None = None,
         ca_pem: str | None = None,
+        parallel: int | None = None,
     ) -> None:
         if not base_url:
             raise ValueError("provider base_url is required")
@@ -157,6 +216,17 @@ class OpenAIAdapter:
         #: Wire format; make_adapter() picks the class from it.
         self.api = api
         self.ssl_context = peer_context(ca_file, ca_pem)
+        #: How many requests the endpoint serves at once; None: as many as are sent.
+        self.parallel = int(parallel) if parallel else None
+
+    @contextmanager
+    def turn(self) -> Iterator[None]:
+        """Hold one of the endpoint's request slots for the length of a request."""
+        if not self.parallel:
+            yield
+            return
+        with engine_gate(self.base_url, self.parallel).turn():
+            yield
 
     def _open(self, request: urllib.request.Request) -> Any:
         """Send the request, retrying transient failures.
@@ -283,8 +353,10 @@ class OpenAIAdapter:
             headers=headers,
             method="POST",
         )
-        response = self._open(request)
+        with self.turn():
+            return self._read_stream(self._open(request), on_delta)
 
+    def _read_stream(self, response: Any, on_delta: Callable[[str], None] | None) -> AssistantTurn:
         content_parts: list[str] = []
         calls: dict[int, dict[str, str]] = {}
         usage: Usage | None = None

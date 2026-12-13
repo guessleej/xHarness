@@ -2,6 +2,14 @@
 
 中文 | English below
 
+## 2.3.3 — 2026-12-13
+
+- **組員照模型伺服器的能力輪流，不再互相洗掉快取**：模型設定多一欄「同時處理幾個請求」（設定檔是`parallel`）。一次只算得了一個請求的伺服器，原本4位組員一步一步輪流用，每換一位就把上一位的提示快取蓋掉，每一步都得把整段對話從頭再讀一次。現在填了這個數字，剛拿到回覆的組員在15秒內回來可以優先接著用，一位做完一段再換下一位；停下來等核准或跑久一點的工具時，就讓給別人。實測一段4位組員查核計畫書的群組討論：送出131萬token的提示，只有6%用到快取，光重讀就花了21分鐘。
+
+**English**
+
+- **Agents take turns on a busy model server instead of evicting each other's cache**: a provider can now say how many requests it serves at once (`parallel`, also in the web model form). The agent that just got a reply keeps first claim for 15 seconds, so it works through its steps on a warm prompt cache; one that pauses for an approval or a long tool hands the server on. In a group review measured before the change, 6% of 1.31M prompt tokens came from the cache and re-reading took 21 minutes.
+
 ## 2.3.2 — 2026-12-13
 
 - **讀Word不再混進圖片的定位數字與重複的文字方塊**：讀檔工具原本把圖片、文字方塊的版面位置（例如`6379636`）當成內文讀出，夾在段落前面；文字方塊另存的一份舊格式備份也讓同一段字讀出兩次。實測一份計畫書因此多出45行雜訊，會干擾模型核對數字。現在兩種都跳過。
