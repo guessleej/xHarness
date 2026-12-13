@@ -179,6 +179,7 @@ class OpenAIAdapter:
         ca_file: str | None = None,
         ca_pem: str | None = None,
         parallel: int | None = None,
+        thinking_budget: int | None = None,
     ) -> None:
         if not base_url:
             raise ValueError("provider base_url is required")
@@ -218,6 +219,9 @@ class OpenAIAdapter:
         self.ssl_context = peer_context(ca_file, ca_pem)
         #: How many requests the endpoint serves at once; None: as many as are sent.
         self.parallel = int(parallel) if parallel else None
+        #: Most tokens one reply may spend thinking, sent as `reasoning_budget_tokens` (Strata cuts the
+        #: thinking there); None: the server's own default.
+        self.thinking_budget = int(thinking_budget) if thinking_budget else None
 
     @contextmanager
     def turn(self) -> Iterator[None]:
@@ -330,6 +334,8 @@ class OpenAIAdapter:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        if self.thinking_budget:
+            body["reasoning_budget_tokens"] = self.thinking_budget
         if tools:
             body["tools"] = [
                 {

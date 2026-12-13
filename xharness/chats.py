@@ -59,8 +59,11 @@ def group_spec(body: dict[str, Any], colleagues: dict[str, dict[str, Any]], usab
     return {"kind": "group", "name": name, "lead": lead, "members": members}
 
 
-def lead_brief(chat: dict[str, Any], colleagues: dict[str, dict[str, Any]]) -> str:
-    """What the lead is told about the group: who is on it and how work is handed out."""
+def lead_brief(chat: dict[str, Any], colleagues: dict[str, dict[str, Any]], parallel: int | None = None) -> str:
+    """What the lead is told about the group: who is on it and how work is handed out.
+
+    parallel: how many requests the model server answers at once. On a one-request server the members
+    can only take turns, so every extra piece of work adds to the wait instead of running alongside."""
     roster = "\n".join(f"- 「{m}」：{(colleagues.get(m) or {}).get('description') or '（沒有說明）'}"
                        for m in chat["members"])
     return (f"## 你是「{chat['name']}」的組長\n\n"
@@ -68,8 +71,7 @@ def lead_brief(chat: dict[str, Any], colleagues: dict[str, dict[str, Any]]) -> s
             f"{roster}\n\n"
             "做法：\n"
             "1. 先想清楚這件事要拆成哪幾塊、各交給哪位組員最合適；一句話就能答的小事自己回答。\n"
-            "2. 用subagent工具交辦，agent填組員的名字，task寫清楚要交出什麼；"
-            "彼此不相依的工作用subagent_batch一次派出去，讓組員同時做。\n"
+            f"{_dispatch_step(parallel)}\n"
             "3. 只能派給上面這幾位組員。\n"
             "4. 收到成果後自己檢查，有缺漏或錯誤就再派一次。\n"
             "5. 最後由你整合成一份答覆，說明每位組員做了哪一塊。")
@@ -134,3 +136,26 @@ class SeenStore:
             with open(tmp, "w", encoding="utf-8") as handle:
                 json.dump(seen, handle)
             os.replace(tmp, self.path)
+
+
+def _dispatch_step(parallel: int | None) -> str:
+    step = ("2. 用subagent工具交辦，agent填組員的名字，task寫清楚要交出什麼；"
+            "你已經讀過、整理過的重點（哪幾章、哪些數字要查）寫進context，組員就不必從頭摸索。")
+    if parallel == 1:
+        return step + ("這台模型伺服器一次只算一個請求，組員只能輪流做，多派一件就多等一件："
+                       "只在需要不同組員的專長時才拆，同一位組員做得完的不要拆成好幾件；"
+                       "用subagent_batch派出去，組員也會依序做。")
+    if parallel:
+        return step + f"彼此不相依的工作用subagent_batch一次派出去；模型伺服器一次能同時算{parallel}個請求，超過的會排隊。"
+    return step + "彼此不相依的工作用subagent_batch一次派出去，讓組員同時做。"
+
+
+def handoff_brief(files: list[tuple[str, int]]) -> str:
+    """What a member is told about the files its lead already read: (path to read, line count)."""
+    if not files:
+        return ""
+    lines = "\n".join(f"- {path}（{count}行）" for path, count in files)
+    return ("## 組長已經讀過的檔案\n\n"
+            f"{lines}\n\n"
+            "Word、Excel、PowerPoint與PDF已經轉成上面的文字檔，直接讀文字檔。"
+            "先用grep找出跟你這件工作有關的段落，再用read的offset與limit只讀那幾段；工作需要看全文時才整份讀。")

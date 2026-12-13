@@ -171,6 +171,20 @@ def test_extra_body_reaches_the_request():
     assert adapter.extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
 
 
+def test_a_thinking_budget_is_sent_and_wins_over_extra_body(monkeypatch):
+    bodies = []
+
+    def fake_urlopen(request, timeout=None):
+        bodies.append(json.loads(request.data))
+        return sse(['{"choices":[{"delta":{"content":"ok"}}]}', "[DONE]"])
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    OpenAIAdapter(base_url="http://localhost:9/v1", model="m", thinking_budget=2048,
+                  extra_body={"reasoning_budget_tokens": 99999}).stream([{"role": "user", "content": "hi"}], [])
+    OpenAIAdapter(base_url="http://localhost:9/v1", model="m").stream([{"role": "user", "content": "hi"}], [])
+    assert bodies[0]["reasoning_budget_tokens"] == 2048 and "reasoning_budget_tokens" not in bodies[1]
+
+
 def test_extra_body_cannot_overwrite_what_the_adapter_owns():
     from xharness.llm import OpenAIAdapter
 

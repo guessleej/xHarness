@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -20,6 +21,9 @@ MAX_PART_BYTES = 64 * 1024 * 1024
 PDF_TIMEOUT_SECONDS = 60
 LEGACY_OFFICE = (".doc", ".xls", ".ppt")
 OFFICE = (".docx", ".docm", ".xlsx", ".xlsm", ".pptx", ".pptm", ".odt", ".ods", ".odp")
+#: Text copies of documents already read, under the working directory: the next agent that reads the
+#: same file (a group member after its lead) gets the copy instead of unpacking the document again.
+EXTRACTED_DIR = os.path.join(".xharness", "extracted")
 PARAGRAPHS = {"p", "h", "br", "cr", "line-break"}
 ROWS = {"tr", "table-row"}
 CELLS = {"tc", "table-cell"}
@@ -128,21 +132,60 @@ def _pdf_text(path: str) -> str:
     return done.stdout.decode("utf-8", "replace").replace("\f", "\n")
 
 
-def _file_text(path: str) -> str:
+def is_document(path: str) -> bool:
+    return os.path.splitext(path)[1].lower() in OFFICE + (".pdf",)
+
+
+def text_copy_path(path: str, cwd: str) -> str:
+    """Where the text copy of a document is kept, relative to cwd."""
+    digest = hashlib.sha1(os.path.abspath(path).encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
+    return os.path.join(EXTRACTED_DIR, f"{os.path.basename(path)}-{digest}.txt")
+
+
+def _document_text(path: str) -> str:
+    return _pdf_text(path) if path.lower().endswith(".pdf") else _office_text(path)
+
+
+def _file_text(path: str, cwd: str | None = None) -> str:
     """The file as text; documents are converted so the model never has to unpack them itself."""
     ext = os.path.splitext(path)[1].lower()
-    if ext == ".pdf":
-        return _pdf_text(path)
     if ext in LEGACY_OFFICE:
         raise ValueError(f"{ext} is the old binary Office format; ask for it saved as {ext}x instead")
-    if ext in OFFICE:
-        return _office_text(path)
+    if is_document(path):
+        if not cwd:
+            return _document_text(path)
+        copy = os.path.join(cwd, text_copy_path(path, cwd))
+        try:
+            if os.path.getmtime(copy) >= os.path.getmtime(path):
+                with open(copy, encoding="utf-8") as handle:
+                    return handle.read()
+        except OSError:
+            pass
+        text = _document_text(path)
+        try:
+            os.makedirs(os.path.dirname(copy), exist_ok=True)
+            with open(copy, "w", encoding="utf-8") as handle:
+                handle.write(text)
+        except OSError:
+            pass        # a read-only workspace still reads the document, just without the copy
+        return text
     with open(path, "rb") as handle:
         head = handle.read(8192)
     if b"\0" in head:
         raise ValueError("this is a binary file, not text, so read cannot show it")
     with open(path, encoding="utf-8", errors="replace") as handle:
         return handle.read()
+
+
+def file_lines(path: str, cwd: str) -> tuple[str, int] | None:
+    """(the path an agent should read, its line count) for a file already read: documents point at
+    their text copy. None when it cannot be read as text."""
+    full = _resolve(cwd, path)
+    try:
+        lines = _file_text(full, cwd).count("\n") + 1
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile, ElementTree.ParseError, subprocess.TimeoutExpired):
+        return None
+    return (text_copy_path(full, cwd) if is_document(full) else path), lines
 
 
 def _resolve(cwd: str, path: str) -> str:
@@ -158,7 +201,7 @@ def _not_found_hint(path: str, ctx: ToolContext) -> str:
 def _read(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     path = _resolve(ctx.cwd, str(args.get("path") or ""))
     try:
-        lines = _file_text(path).split("\n")
+        lines = _file_text(path, ctx.cwd).split("\n")
     except OSError as error:
         return ToolResult(f"cannot read {path}: {error}{_not_found_hint(path, ctx)}", is_error=True)
     except (ValueError, KeyError, zipfile.BadZipFile, ElementTree.ParseError, subprocess.TimeoutExpired) as error:

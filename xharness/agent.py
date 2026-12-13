@@ -37,6 +37,10 @@ REPEAT_WARNINGS = (3, 5, 8)
 #: a hook, granite called it 37 times until the turn limit, ignoring the notes.
 MAX_REFUSALS = 3
 MAX_IDENTICAL_CALLS = 12
+#: An empty reply (no text, no tool call) is asked for again this many times before the task stops
+#: as unfinished: a model server that fails mid-reply can close the stream with nothing in it.
+EMPTY_REPLY_RETRIES = 1
+EMPTY_REPLY_STOP = "[stopped: the model returned an empty reply]"
 #: Messages from other agents waiting for one agent; a full inbox refuses more.
 MAX_INBOX = 20
 REFUSED_PREFIXES = ("blocked by a hook", "denied by approval policy")
@@ -577,7 +581,7 @@ class Agent:
             session.append(event)
         self.ctx.emit("agent/task-start", {"task": task})
 
-        stop_continues = 0
+        stop_continues = empty_replies = 0
         self._task_hidden, self._refusals = set(), {}
         for turn in range(self.options.max_turns):
             if self._stop.is_set():
@@ -612,6 +616,15 @@ class Agent:
             if reply.usage:
                 self.total_usage.prompt_tokens += reply.usage.prompt_tokens
                 self.total_usage.completion_tokens += reply.usage.completion_tokens
+
+            if not reply.tool_calls and not (reply.content or "").strip():
+                empty_replies += 1
+                if session:
+                    session.append({"type": "empty-reply", "attempt": empty_replies, **self._tag()})
+                if empty_replies <= EMPTY_REPLY_RETRIES:
+                    continue
+                self.ctx.emit("agent/task-end", {"turns": turn + 1, "usage": self.total_usage, "stopped": True})
+                return EMPTY_REPLY_STOP
 
             assistant: dict[str, Any] = {"role": "assistant", "content": reply.content}
             if reply.tool_calls:

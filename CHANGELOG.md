@@ -2,6 +2,26 @@
 
 中文 | English below
 
+## 2.4.0 — 2026-12-13
+
+群組工作更可靠、更省時。起因是12-13一段4件工作的群組查核：等了64分鐘，組長整合時模型伺服器出錯，最後一則答覆是空的，組員的成果也沒留下來給同仁看。
+
+- **組員的成果先存檔、在工作看板上看得到**：每位組員交回時，成果存成工作目錄裡的`.xharness/results/<交談>/<編號>-<組員>.md`；工作看板點一格，就看得到那件工作的交辦內容與組員交回的成果。
+- **組長沒整合完，可以按「用組員的成果重新整合」**：組長的答覆是空的、或因錯誤中斷時，看板會說明組員的成果都已存檔，並提供這個按鈕。按下去，組長只讀已存檔的成果重新整合，不再派工作；這一輪的工作卡也留在看板上。
+- **模型回空白不再當成做完**：回覆沒有文字也沒有呼叫工具時，會再問一次；仍然空白就標成「沒做完」，不會默默結束。
+- **模型設定多一欄「思考上限」**：每一次回覆最多想多少token（設定檔是`thinking_budget`，請求帶`reasoning_budget_tokens`，Strata會照這個數字截斷思考）。實測同一段討論有4次各想上萬token、共24分鐘。
+- **組員拿到交接包**：組長讀過的檔案會列給組員，Word、Excel、PowerPoint、PDF第一次讀時就轉成文字檔存在`.xharness/extracted/`，後面的人直接讀文字檔；並請組員先用grep找出相關段落，只讀需要的部分。組長也被要求把整理好的重點寫進交辦內容。
+- **組長依模型伺服器能同時處理幾個請求來決定拆不拆**：伺服器一次只算一個請求時，組長被告知組員只能輪流做、多派一件就多等一件，只在需要不同專長時才拆；能同時算好幾個時，說明超過的會排隊。
+
+**English**
+
+- **Member results are saved and shown**: each member's result is written to `.xharness/results/` in the workspace and appears in the work board's detail.
+- **Integrate again**: when the lead's answer is empty or ends in an error, the board offers to integrate the saved results again without handing out new work, and keeps the round's work cards.
+- **An empty reply is not an answer**: it is asked for once more, then the task stops as unfinished.
+- **Thinking budget per model** (`thinking_budget`, sent as `reasoning_budget_tokens`).
+- **Handoff to members**: files the lead read are listed for members; documents get a text copy in `.xharness/extracted/` that later readers use.
+- **The lead's instructions follow the server's `parallel`**: on a one-request server it splits work only where different members' skills are needed.
+
 ## 2.3.4 — 2026-12-13
 
 - **角色指定的模型也要過路由規則**：開了模型路由時，個資與機密不送公有雲模型、本機檔案與工具結果不送公有雲、禁用來源國這幾條規則，原本只管交談本身；角色設定裡寫了`model:`的子代理與討論成員會直接連到那個模型，這些規則都不檢查。現在角色只能用路由清單裡的模型，而且每次呼叫照樣過全部規則，擋下時直接停止，不會改用別的模型；角色指定了路由清單以外的模型，改用交談目前的模型，並在紀錄裡說明。沒開路由時行為不變。

@@ -174,9 +174,9 @@ def run_child(
     # and each waits alone while the others carry on. Everyone else stays silent (see CHILD_TOOLS).
     member = found is not None and found.name in (ctx.optional("team") or ()) and tool_ctx.ask is not None
     hidden = CHILD_TOOLS - {"ask_user"} if member else CHILD_TOOLS
-    rules = ctx.optional("team_rules")
-    if member and rules is not None:
-        context = "\n\n".join(part for part in (context, rules()) if part)
+    rules, handoff = ctx.optional("team_rules"), ctx.optional("team_handoff")
+    if member:
+        context = "\n\n".join(part for part in (context, rules() if rules else "", handoff() if handoff else "") if part)
 
     asked = {"n": 0}
 
