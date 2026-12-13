@@ -23,7 +23,10 @@ OFFICE = (".docx", ".docm", ".xlsx", ".xlsm", ".pptx", ".pptm", ".odt", ".ods", 
 PARAGRAPHS = {"p", "h", "br", "cr", "line-break"}
 ROWS = {"tr", "table-row"}
 CELLS = {"tc", "table-cell"}
-NOT_CONTENT = {"instrText", "delText", "rPr", "pPr"}
+# Field codes, deleted text and formatting carry no prose; drawing anchors carry layout numbers;
+# mc:Fallback repeats the text box of mc:Choice in the old VML form.
+NOT_CONTENT = {"instrText", "delText", "rPr", "pPr", "posOffset", "align", "pctWidth", "pctHeight",
+               "pctPosHOffset", "pctPosVOffset", "Fallback"}
 
 
 def _local(tag: str) -> str:

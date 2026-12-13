@@ -2,6 +2,14 @@
 
 中文 | English below
 
+## 2.3.2 — 2026-12-13
+
+- **讀Word不再混進圖片的定位數字與重複的文字方塊**：讀檔工具原本把圖片、文字方塊的版面位置（例如`6379636`）當成內文讀出，夾在段落前面；文字方塊另存的一份舊格式備份也讓同一段字讀出兩次。實測一份計畫書因此多出45行雜訊，會干擾模型核對數字。現在兩種都跳過。
+
+**English**
+
+- **Word files read without layout numbers or doubled text boxes**: `read` no longer returns drawing anchor positions as text, and skips the `mc:Fallback` copy that Word keeps of every text box.
+
 ## 2.3.1 — 2026-12-12
 
 修正登入與上傳檔案的三個問題。

@@ -1,4 +1,5 @@
 import os
+import re
 
 from xharness.tools import ToolContext
 from xharness.tools.bash import bash_tool
@@ -104,10 +105,18 @@ def test_read_turns_office_files_into_text_so_the_model_never_unpacks_them(tmp_p
     _zip(tmp_path / "plan.docx", {"word/document.xml": (
         f"<w:document {W}><w:body><w:p><w:pPr><w:tabs><w:tab/></w:tabs></w:pPr><w:r><w:t>計畫名稱</w:t></w:r>"
         "<w:r><w:instrText>PAGE</w:instrText></w:r></w:p>"
+        '<w:p xmlns:wp="d" xmlns:wp14="d14" xmlns:wps="s" xmlns:mc="m" xmlns:v="v"><w:r><mc:AlternateContent>'
+        "<mc:Choice><w:drawing><wp:anchor>"
+        "<wp:positionH><wp:posOffset>6379636</wp:posOffset></wp:positionH><wp:positionV><wp:align>center</wp:align></wp:positionV>"
+        "<wp14:sizeRelH><wp14:pctWidth>0</wp14:pctWidth></wp14:sizeRelH>"
+        "<wps:txbx><w:txbxContent><w:p><w:r><w:t>附件B</w:t></w:r></w:p></w:txbxContent></wps:txbx>"
+        "</wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:textbox><w:txbxContent><w:p><w:r><w:t>附件B</w:t>"
+        "</w:r></w:p></w:txbxContent></v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>"
         "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>項目</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>金額</w:t></w:r></w:p>"
         "<w:p><w:r><w:t>（萬元）</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>")})
     text = read_tool().execute({"path": "plan.docx"}, ctx).output
     assert "1\t計畫名稱" in text and "項目 | 金額 （萬元）" in text and "PAGE" not in text
+    assert text.count("附件B") == 1 and not re.search(r"6379636|center|0附件B", text)
 
     _zip(tmp_path / "cost.xlsx", {
         "xl/workbook.xml": "<workbook/>",
