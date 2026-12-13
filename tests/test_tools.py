@@ -168,3 +168,25 @@ def test_read_gives_the_text_of_a_pdf(tmp_path):
     body += b"trailer<</Size 6/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % xref
     (tmp_path / "budget.pdf").write_bytes(body)
     assert "Budget 2026" in read_tool().execute({"path": "budget.pdf"}, make_ctx(tmp_path)).output
+
+
+def test_a_document_read_once_leaves_a_text_copy_the_next_reader_gets(tmp_path):
+    import time
+
+    from xharness.tools.fs import file_lines, text_copy_path
+
+    ctx = make_ctx(tmp_path)
+    doc = tmp_path / "plan.docx"
+    _zip(doc, {"word/document.xml": f"<w:document {W}><w:body><w:p><w:r><w:t>第一版</w:t></w:r></w:p></w:body></w:document>"})
+    assert "第一版" in read_tool().execute({"path": "plan.docx"}, ctx).output
+    copy = tmp_path / text_copy_path(str(doc), str(tmp_path))
+    assert copy.read_text(encoding="utf-8") == "第一版"
+    assert file_lines("plan.docx", str(tmp_path)) == (text_copy_path(str(doc), str(tmp_path)), 1)
+    copy.write_text("從文字版讀到", encoding="utf-8")
+    assert "從文字版讀到" in read_tool().execute({"path": "plan.docx"}, ctx).output
+    time.sleep(0.01)
+    _zip(doc, {"word/document.xml": f"<w:document {W}><w:body><w:p><w:r><w:t>第二版</w:t></w:r></w:p></w:body></w:document>"})
+    os.utime(doc, (time.time() + 5, time.time() + 5))
+    assert "第二版" in read_tool().execute({"path": "plan.docx"}, ctx).output    # a newer document is read again
+    (tmp_path / "notes.txt").write_text("a\nb", encoding="utf-8")
+    assert file_lines("notes.txt", str(tmp_path)) == ("notes.txt", 2) and file_lines("missing.txt", str(tmp_path)) is None

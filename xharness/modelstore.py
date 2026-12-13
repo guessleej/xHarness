@@ -206,6 +206,7 @@ class ModelStore:
             "origin_label": ORIGINS.get(row.get("origin") or "", "未設定"),
             "context_tokens": row.get("context_tokens"),
             "parallel": row.get("parallel"),
+            "thinking_budget": row.get("thinking_budget"),
             "vision": bool(row.get("vision")),
             "ca_pem": row.get("ca_pem") or "",
             "price_in": row.get("price_in"),
@@ -235,7 +236,8 @@ class ModelStore:
 
     @staticmethod
     def _entry(row: dict[str, Any]) -> dict[str, Any]:
-        entry = {key: row[key] for key in ("base_url", "model", "api", "context_tokens", "parallel", "vision", "ca_pem") if row.get(key) not in (None, "")}
+        entry = {key: row[key] for key in ("base_url", "model", "api", "context_tokens", "parallel", "thinking_budget", "vision",
+                                        "ca_pem") if row.get(key) not in (None, "")}
         if row.get("key"):
             entry["api_key"] = row["key"]
         return apply_preset(entry)
@@ -274,6 +276,7 @@ class ModelStore:
             "api": api,
             "context_tokens": _number(fields.get("context_tokens"), "上下文長度", integer=True, low=1024, high=10_000_000),
             "parallel": _number(fields.get("parallel"), "同時處理幾個請求", integer=True, low=1, high=256),
+            "thinking_budget": _number(fields.get("thinking_budget"), "思考上限", integer=True, low=256, high=1_000_000),
             "vision": bool(fields.get("vision")),
             "price_in": _number(fields.get("price_in"), "輸入價格", high=1e6),
             "price_out": _number(fields.get("price_out"), "輸出價格", high=1e6),

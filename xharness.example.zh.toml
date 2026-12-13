@@ -170,6 +170,7 @@ model = "your-model-id"
 # extra_body = { chat_template_kwargs = { enable_thinking = false } }
 # context_tokens = 32768      # 端點收得下多少 token（llama-server 的 -c）；設了才會自動壓縮
 # parallel = 1                # 端點一次算得了幾個請求（llama-server 的 --parallel）；設了組員會輪流用，提示快取才用得上
+# thinking_budget = 6144      # 每次回覆最多想幾個 token（送出 reasoning_budget_tokens，Strata 會照辦）
 
 # ── 技能（Skills） ──────────────────────────────────────────
 # 含 SKILL.md 的資料夾（與 Claude Code、Codex 相同格式）。會從工作目錄的

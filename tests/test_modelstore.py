@@ -164,3 +164,15 @@ def test_a_one_request_server_is_marked_so_members_take_turns(store):
     assert "parallel" not in store.entry(store.save("other", LOCAL, "admin1", create=True)["name"])
     with pytest.raises(ModelError):
         store.save("bad", {**LOCAL, "parallel": "0"}, "admin1", create=True)
+
+
+def test_a_thinking_budget_travels_to_the_request(store):
+    saved = store.save("engine", {**LOCAL, "thinking_budget": "6144"}, "admin1", create=True)
+    entry = store.entry("engine")
+    assert saved["thinking_budget"] == 6144 and entry["thinking_budget"] == 6144
+    with pytest.raises(ModelError):
+        store.save("bad", {**LOCAL, "thinking_budget": "10"}, "admin1", create=True)
+    from xharness.llm import make_adapter
+    from xharness.providers import PROVIDER_KEYS
+
+    assert make_adapter({k: v for k, v in entry.items() if k in PROVIDER_KEYS}).thinking_budget == 6144

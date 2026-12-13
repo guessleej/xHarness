@@ -21,6 +21,7 @@ import inspect
 import ipaddress
 import json
 import os
+import re
 import secrets
 import ssl
 import sys
@@ -66,6 +67,7 @@ from .telemetry import BudgetExceeded
 from .llm import endpoint_host, make_adapter
 from .modelstore import ModelError, ModelStore, clean_url, where_of
 from .providers import ORIGINS, PRESETS, chat_test, probe_provider
+from .tools import fs
 from .tools.browser import MAX_RESULTS as SEARCH_MAX_RESULTS, Browser
 
 #: `POST /api/tools/web_search`: how long a query may be, and how many searches run at once
@@ -184,6 +186,24 @@ class Question:
     def public(self, key: str) -> dict[str, Any]:
         return {"id": key, "question": self.question, "options": self.options, "who": self.who,
                 "about": self.about, "created": self.created}
+
+
+def save_member_result(cwd: str, session_id: str, conv: Any, agent: str, answer: str) -> dict[str, Any]:
+    """Write one member's result to the workspace; the work item gets its path and text."""
+    with conv.work_lock:
+        item = next((w for w in reversed(conv.work) if w["agent"] == agent), None)
+    if item is None:
+        return {}
+    who = re.sub(r"[^\w\u4e00-\u9fff-]+", "_", str(item.get("who") or agent))[:40]
+    rel = os.path.join(RESULTS_DIR, re.sub(r"[^\w-]+", "_", session_id), f"{item['id']:02d}-{who}.md")
+    try:
+        path = os.path.join(cwd, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(f"# 第{item['id']}件・{item.get('who') or agent}\n\n## 交辦\n\n{item.get('task', '')}\n\n## 成果\n\n{answer}\n")
+    except OSError:
+        return {"answer": answer}
+    return {"answer": answer, "file": rel}
 
 
 class Conversation:
@@ -318,6 +338,9 @@ class Conversation:
 
 
 WORK_TASK_CHARS = 300
+#: Where a group member's result is kept, under the conversation's workspace: if the lead fails while
+#: putting the answer together, the members' work is still there to read and to integrate again.
+RESULTS_DIR = os.path.join(".xharness", "results")
 
 
 def restore_work(conv: Conversation, logged: list[dict[str, Any]]) -> None:
@@ -619,6 +642,7 @@ class WebApp:
         holder: dict[str, Conversation] = {}
         cwd = cwd or workspace.ensure(principal_name(user))
         role = None
+        read_by_lead: list[str] = []     # files the lead read, handed to members so they do not start over
         if chat["kind"] in ("colleague", "group"):
             store = harness.ctx.optional("roles")
             # A group is its lead's conversation; resumed old groups without one are led by the first member.
@@ -632,12 +656,15 @@ class WebApp:
             if chat["kind"] == "group":
                 members = [m for m in chat.get("members") or [] if m != role.name]
                 found = {m: r.public() for m in members if (r := store.get(m, cwd or os.getcwd())) is not None}
-                parts.append(chats.lead_brief({**chat, "members": members}, found))
+                served = self.config.providers.get(provider or role.model or self.config.provider_name) or {}
+                parts.append(chats.lead_brief({**chat, "members": members}, found, served.get("parallel")))
                 group_rules = RuleStore()
                 parts.append(rules_brief(group_rules.applicable(chat.get("name"))))
                 harness.ctx.provide("team", tuple(members))
                 # Read when each member starts, so a rule made a minute ago reaches the next piece of work.
                 harness.ctx.provide("team_rules", lambda: rules_brief(group_rules.applicable(chat.get("name"))))
+                harness.ctx.provide("team_handoff", lambda: chats.handoff_brief(
+                    [known for path in read_by_lead if (known := fs.file_lines(path, cwd))]))
             extra_system = "\n\n".join(part for part in parts if part)
             provider = provider or role.model
         hidden = exclusions(harness.ctx.get("tools"), role, set()) if role is not None else set()
@@ -652,6 +679,13 @@ class WebApp:
             calls["current"] += 1
             conv = holder["conv"]
             conv.push({"type": "tool_start", "call": calls["current"], "name": name, "args": args[:2000], "usage": conv.usage()})
+            if name == "read" and chat["kind"] == "group":
+                try:
+                    path = str(json.loads(args or "{}").get("path") or "")
+                except (ValueError, AttributeError):
+                    path = ""
+                if path and path not in read_by_lead:
+                    read_by_lead.append(path)
             try:
                 # Without accounts there is no per-user workspace and the agent
                 # works in the server's directory.
@@ -756,7 +790,9 @@ class WebApp:
             conv.push({"type": "subagent_end", "name": payload.get("name"), "ok": bool(payload.get("ok"))})
             if chat["kind"] != "group":
                 return
-            item = conv.set_work(name, state="done" if payload.get("ok") else "failed", end=time.time())
+            answer = str(payload.get("answer") or "")
+            saved = save_member_result(cwd, session_id, conv, name, answer) if answer else {}
+            item = conv.set_work(name, state="done" if payload.get("ok") else "failed", end=time.time(), **saved)
             if item is not None and session:
                 session.append({"type": "work", **item})
             used = RuleStore().record_hits(rules_cited(str(payload.get("answer") or "")))
@@ -849,7 +885,9 @@ class WebApp:
         return save_images([i for i in items if isinstance(i, dict)], conv.agent.options.cwd or os.getcwd())
 
     def send(self, conv: Conversation, text: str, images: list[str] | None = None,
-             goal: dict[str, Any] | None = None, note: str | None = None) -> bool:
+             goal: dict[str, Any] | None = None, note: str | None = None, keep_work: bool = False) -> bool:
+        """keep_work: this request works on the members' results of the last one (integrating them again),
+        so those pieces of work stay on the board instead of being cleared for a new request."""
         with conv.cond:
             if conv.running:
                 return False
@@ -857,10 +895,18 @@ class WebApp:
             conv.started_at = time.time()
         self.follow_models(conv)
         conv.preview = text[:80]
+        kept = conv.current_work() if keep_work else []
         conv.requests += 1
         turn = conv.requests
+        session = conv.harness.ctx.optional("session")
+        with conv.work_lock:
+            for item in kept:
+                item["turn"] = turn
+        for item in kept:
+            if session:
+                session.append({"type": "work", **item})
         conv.push({"type": "user", "text": text, "turn": turn, "images": len(images or []), "goal": bool(goal),
-                   "reminder": bool(note)})
+                   "reminder": bool(note), "keep_work": bool(kept)})
 
         def run() -> None:
             try:
@@ -2102,7 +2148,7 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                     except ValueError as error:
                         self._json(400, {"error": str(error)})
                         return
-                    if not app.send(conv, text, images=images, goal=goal):
+                    if not app.send(conv, text, images=images, goal=goal, keep_work=bool(body.get("keep_work"))):
                         self._json(409, {"error": "conversation is busy"})
                         return
                     self._json(202, {"ok": True})
@@ -3365,7 +3411,11 @@ body.work-on .conv-head{max-width:1180px}
 .wv-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:14px;color:var(--ink-2);margin-top:10px}
 .wv-legend span{display:inline-flex;align-items:center;gap:6px}
 .wv-legend i{width:12px;height:12px;border-radius:3px;display:inline-block}
-.wv-detail{margin-top:10px;font-size:15px;color:var(--ink-2);background:var(--surface-2);border-radius:12px;padding:10px 12px;white-space:pre-wrap;word-break:break-word}
+.wv-detail{margin-top:10px;font-size:15px;color:var(--ink-2);background:var(--surface-2);border-radius:12px;padding:10px 12px;word-break:break-word}
+.wd-task{white-space:pre-wrap}
+.wd-result{margin-top:10px;padding-top:10px;border-top:1px solid var(--sep);font-size:16px;color:var(--ink);max-height:420px;overflow-y:auto}
+.wd-h{font-size:14px;font-weight:600;color:var(--ink-2);margin-bottom:6px}
+.wv-redo{background:var(--warn-tint)}.wv-redo .btn{margin-top:4px}
 .wv-rule{display:flex;gap:10px;align-items:flex-start;font-size:15px;padding:7px 0}
 .wv-rule+.wv-rule{border-top:1px solid var(--sep)}
 .wv-rule .x{margin-left:auto;white-space:nowrap;font-size:14px;font-weight:700;color:var(--ok)}
@@ -5056,7 +5106,7 @@ body.work-on .conv-head{max-width:1180px}
   // The person directs: work goes to a group's members, and only what no rule settles comes
   // back as a decision. Polled parts are updated in place, keyed, so nothing typed is lost.
   const DSTATE={running:'進行中',waiting:'等你判斷',done:'已完成'},MSTATE={running:'處理中',waiting:'等你判斷',idle:'空閒'};
-  let workItems=[],pendQ={},pendA={},rulesApplied={},ruleCache=null,lastAnswer='',lastRequest='',convView='work',selItem=null,deskTimer=null,workRaf=0;
+  let leadFailed=false,workItems=[],pendQ={},pendA={},rulesApplied={},ruleCache=null,lastAnswer='',lastRequest='',convView='work',selItem=null,deskTimer=null,workRaf=0;
   const HOME=()=>window.innerWidth>=900?'desk':'chat';
   async function loadRules(){try{ruleCache=await api('/api/rules');}catch(e){ruleCache=ruleCache||{items:[],groups:[],admin:false};}return ruleCache;}
   function ruleText(id){const r=ruleCache&&ruleCache.items.find(x=>x.id===id);return r?r.text:'';}
@@ -5192,7 +5242,7 @@ body.work-on .conv-head{max-width:1180px}
   // ---- a group's work, in the conversation
   function seedWork(c){workItems=(c.work||[]).map(w=>Object.assign({},w));rulesApplied=Object.assign({},c.rules_applied||{});
     if(Object.keys(rulesApplied).length&&!ruleCache)loadRules().then(workChanged);}
-  function clearWork(){workItems=[];pendQ={};pendA={};rulesApplied={};lastAnswer='';lastRequest='';selItem=null;$('#workview').textContent='';}
+  function clearWork(){leadFailed=false;workItems=[];pendQ={};pendA={};rulesApplied={};lastAnswer='';lastRequest='';selItem=null;$('#workview').textContent='';}
   function setConvView(v){convView=v;document.body.classList.toggle('work-on',inGroup()&&v==='work');
     $('#conv-seg').querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.cv===v));if(v==='work')workChanged();else toBottom(true);}
   $('#conv-seg').querySelectorAll('button').forEach(b=>b.onclick=()=>setConvView(b.dataset.cv));
@@ -5207,7 +5257,8 @@ body.work-on .conv-head{max-width:1180px}
     else if(t==='approval_resolved')delete pendA[ev.id];
     else if(t==='rules_applied'){rulesApplied=ev.counts||{};if(Object.keys(rulesApplied).some(id=>!ruleText(id)))loadRules().then(workChanged);}
     else if(t==='rule_added'){if(ruleCache&&ev.rule)ruleCache.items.push(ev.rule);}
-    else if(t==='user'){lastRequest=ev.text||'';workItems=[];}
+    else if(t==='user'){leadFailed=false;lastAnswer='';if(!ev.keep_work){lastRequest=ev.text||'';workItems=[];}}
+    else if(t==='error')leadFailed=true;
     else if(t==='history'){if(ev.role==='user')lastRequest=ev.text||'';else lastAnswer=ev.text||'';}
     else if(t==='done'){if(ev.answer||assistantText)lastAnswer=ev.answer||assistantText;}
     else if(!['delta','tool_start','tool_end','error'].includes(t))return;
@@ -5231,7 +5282,10 @@ body.work-on .conv-head{max-width:1180px}
       items.firstChild.append(h('h2',null,'每一件工作'),h('span','m','一格一件，點格子看交辦內容'));
       [['done','完成'],['running','處理中'],['waiting','等你判斷'],['failed','沒做完']].forEach(([k,l])=>{const s=h('span');const i=h('i','wsq '+k);i.style.cursor='default';s.append(i,document.createTextNode(l));items.children[2].appendChild(s);});
       items.lastChild.hidden=true;
-      main.append(ans,mates,items);
+      const redo=h('div','wv-box wv-redo');redo.id='wv-redo';redo.hidden=true;
+      const rb=h('button','btn primary','用組員的成果重新整合');rb.onclick=reintegrate;
+      redo.append(h('div','sect'),rb);redo.firstChild.append(h('h2',null,'組長沒有完成整合'),h('span','m'));
+      main.append(redo,ans,mates,items);
       const wait=h('div','dq'),rules=h('div','wv-box');
       wait.append(h('div','sect'),h('div'));wait.firstChild.append(h('h2',null,'等你判斷'),h('span','m','只有規則沒寫到的才來這裡'));wait.lastChild.id='wv-wait';
       rules.id='wv-rules-box';rules.append(h('div','sect'),h('div'));rules.firstChild.append(h('h2',null,'照規則辦的'),h('span','m','過去的判斷，組員直接照辦'));
@@ -5248,7 +5302,10 @@ body.work-on .conv-head{max-width:1180px}
     setText(tx.children[2],lead);
     head.querySelectorAll('.wv-kpi>div').forEach(d=>{const v=String(d.dataset.k==='waiting'?Math.max(pend,c.waiting):c[d.dataset.k]);setText(d.firstChild,v);d.classList.toggle('you',d.dataset.k==='waiting'&&v!=='0');});
     head.querySelectorAll('.wbar i').forEach((i,n)=>{const k=['done','running','waiting','failed'][n];i.style.width=(total?c[k]/total*100:0)+'%';});
-    const ans=$('#wv-answer-box');ans.hidden=running||!lastAnswer;
+    const saved=workItems.filter(w=>w.file),broken=!running&&total>0&&(!lastAnswer||lastAnswer.startsWith('[stopped')||leadFailed);
+    const redo=$('#wv-redo');redo.hidden=!(broken&&saved.length);
+    if(!redo.hidden)setText(redo.querySelector('.m'),'組員交回的'+saved.length+'件成果都已存檔，不必重做；按下面的按鈕，組長只讀這些成果重新整合。');
+    const ans=$('#wv-answer-box');ans.hidden=running||!lastAnswer||broken;
     if(!ans.hidden&&ans.dataset.sig!==lastAnswer){ans.dataset.sig=lastAnswer;const a=ans.lastChild;a.textContent='';a.appendChild(md(lastAnswer));}
     const people=peopleOf(chat).map(n=>{
       const mine=workItems.filter(w=>w.who===n),cur=[...mine].reverse().find(w=>w.state==='running'||w.state==='waiting');
@@ -5269,11 +5326,20 @@ body.work-on .conv-head{max-width:1180px}
       if(b.title!==tip){b.title=tip;b.setAttribute('aria-label',tip);}});
     while(sq.children.length>workItems.length)sq.lastChild.remove();
     const det=ib.querySelector('.wv-detail'),sel=workItems.find(w=>w.id===selItem);det.hidden=!sel;
-    if(sel)setText(det,'第'+sel.id+'件・交給「'+sel.who+'」'+(sel.about?'・'+sel.about:'')+(sel.interrupted?'（服務重開時中斷）':'')+'\n'+sel.task);
+    if(sel){const sig=[sel.id,sel.state,sel.about,sel.interrupted,(sel.answer||'').length].join('|');
+      if(det.dataset.sig!==sig){det.dataset.sig=sig;det.textContent='';
+        det.appendChild(h('div','wd-task','第'+sel.id+'件・交給「'+sel.who+'」'+(sel.about?'・'+sel.about:'')+(sel.interrupted?'（服務重開時中斷）':'')+'\n'+sel.task));
+        if(sel.answer){const r=h('div','wd-result');r.append(h('div','wd-h','「'+sel.who+'」交回的成果'+(sel.file?'・已存成'+sel.file:'')),md(sel.answer));det.appendChild(r);}}}
     const waits=Object.values(pendQ).map(q=>Object.assign({kind:'question',chat},q)).concat(Object.values(pendA).map(a=>Object.assign({kind:'approval',chat},a)));
     syncKeyed($('#wv-wait'),waits,x=>x.kind+':'+x.id,x=>decideCard(x,conv,null),()=>h('div','dq-empty','組員目前都照規則在做，沒有要你決定的事。'));
     const used=Object.entries(rulesApplied).sort((a,b)=>b[1]-a[1]);const rb=$('#wv-rules-box');rb.hidden=!used.length;
     syncSig(rb.lastChild,used,u=>u[0],u=>u.join(':')+ruleText(u[0]),u=>{const d=h('div','wv-rule');d.append(h('b',null,u[0]),h('span',null,ruleText(u[0])||'（規則已刪除）'),h('span','x','照辦'+u[1]+'次'));return d;});
+  }
+  async function reintegrate(){
+    if(running||!conv)return;
+    const files=workItems.filter(w=>w.file).map(w=>'- 第'+w.id+'件「'+w.who+'」：'+w.file).join('\n');
+    const text='上一次整合沒有完成。組員的成果都已存檔，請直接讀下面這些檔案，整合成一份答覆，說明每位組員做了哪一塊；不要再派工作給組員。\n'+files;
+    try{await api('/api/conversations/'+conv+'/messages',{method:'POST',body:{text,keep_work:true}});}catch(e){toast(e.message,true);}
   }
   function plainText(t){return String(t||'').replace(/[`*_#>\[\]]/g,'').replace(/\s+/g,' ').trim();}
 
@@ -6454,6 +6520,8 @@ body.work-on .conv-head{max-width:1180px}
       'token數；用來判斷對話何時要整理。不知道可以留空。');
     const par=row('同時處理幾個請求',field('input',{id:'mdf-par',type:'number',min:1,max:256,step:1,value:m&&m.parallel?m.parallel:'',placeholder:'例如1'}),
       '模型伺服器一次算得了幾個請求（llama-server的--parallel、Strata的parallel）。填了以後組員照這個數字輪流，一位做完一段再換下一位，伺服器的提示快取才用得上；不知道可以留空。');
+    const think=row('思考上限',field('input',{id:'mdf-think',type:'number',min:256,step:256,value:m&&m.thinking_budget?m.thinking_budget:'',placeholder:'例如6144'}),
+      '每一次回覆最多想多少token，避免一題想上萬token、讓整組等十幾分鐘。Strata會照這個數字截斷思考；llama-server要在伺服器啟動時設--reasoning-budget。留空就照伺服器預設。');
     const vis=document.createElement('input');vis.type='checkbox';vis.checked=m?m.vision:false;
     const vl=h('label','chinc');vl.append(vis,document.createTextNode('這個模型看得懂圖片'));row('圖片',vl);
     const priceWrap=h('div','mdpick'),pin=field('input',{id:'mdf-pin',type:'number',min:0,step:'any',value:m&&m.price_in!=null?m.price_in:'',placeholder:'輸入'}),
@@ -6469,7 +6537,7 @@ body.work-on .conv-head{max-width:1180px}
       e.preventDefault();err.textContent='';save.disabled=true;const text=save.textContent;save.textContent='儲存中…';
       const target=m?m.name:name.value.trim().toLowerCase();
       const body={action:m?'update':'create',name:target,model:{preset:pid==='_other'?'':pid,label:label.value.trim(),base_url:url.value.trim(),
-        model:model.value.trim(),origin:origin.value,context_tokens:ctx.value,parallel:par.value,vision:vis.checked,price_in:pin.value,price_out:pout.value,ca_pem:ca.value}};
+        model:model.value.trim(),origin:origin.value,context_tokens:ctx.value,parallel:par.value,thinking_budget:think.value,vision:vis.checked,price_in:pin.value,price_out:pout.value,ca_pem:ca.value}};
       if(key.value.trim())body.key=key.value.trim();
       try{
         const saved=await mdPost(body);key.value='';

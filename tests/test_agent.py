@@ -398,3 +398,14 @@ def test_default_prompt_asks_to_confirm_relative_dates():
 
     prompt = default_system_prompt("/w", "m")
     assert "relative date" in prompt and "confirm the exact date" in prompt
+
+
+def test_an_empty_reply_is_asked_again_and_twice_empty_is_not_an_answer():
+    from xharness.agent import EMPTY_REPLY_STOP
+
+    harness, adapter = build([AssistantTurn(content="  "), AssistantTurn(content="整合好了")])
+    agent = Agent(harness.ctx, AgentOptions(approval_mode="auto"))
+    assert agent.run("整合") == "整合好了" and len(adapter.seen) == 2
+    assert [m for m in agent.messages if m["role"] == "assistant"] == [{"role": "assistant", "content": "整合好了"}]
+    harness, _ = build([AssistantTurn(content=""), AssistantTurn(content="")])
+    assert Agent(harness.ctx, AgentOptions(approval_mode="auto")).run("整合") == EMPTY_REPLY_STOP

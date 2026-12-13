@@ -322,6 +322,81 @@ def test_a_group_lead_hands_work_to_its_members_only(tmp_path):
     assert again.create(resume=conv.session_id, user=ALICE).title == "開發組"
 
 
+class FailingLead(Fake):
+    """The lead reads the plan, hands it to b, then its model fails while integrating (empty replies)
+    until `healed`; b answers and remembers what it was told."""
+
+    def __init__(self):
+        super().__init__()
+        self.lead_steps, self.member_prompts, self.healed = 0, [], False
+
+    def stream(self, messages, tools, on_delta=None):
+        system = messages[0]["content"] if messages[0]["role"] == "system" else ""
+        if "的組長" not in system:
+            self.member_prompts.append(system)
+            return AssistantTurn(content="核對完畢：第3頁的總額少算100元。", usage=Usage(5, 5))
+        self.lead_steps += 1
+        if self.lead_steps == 1:
+            return AssistantTurn(content="", tool_calls=[{"id": "r1", "name": "read", "arguments": '{"path": "plan.txt"}'}])
+        if self.lead_steps == 2:
+            return AssistantTurn(content="", tool_calls=[
+                {"id": "s1", "name": "subagent_batch", "arguments": json.dumps({"tasks": [{"agent": "b", "task": "核對金額"}]})}])
+        return AssistantTurn(content="整合好了：總額少算100元。" if self.healed else "", usage=Usage(5, 5))
+
+
+def test_members_results_survive_a_failed_integration_and_can_be_integrated_again(tmp_path):
+    from xharness.agent import EMPTY_REPLY_STOP
+    from xharness.subagent import subagent_plugin
+    from xharness.tools.fs import fs_tools_plugin
+    app, _ = make_app(tmp_path)
+    llm = FailingLead()
+    factory = app.harness_factory
+
+    def with_subagents(resume, user=None):
+        h = factory(resume, user)
+        h.use("tool-fs", fs_tools_plugin)
+        h.use("subagent", subagent_plugin())
+        h.ctx.replace("llm", llm)
+        return h
+
+    app.harness_factory = with_subagents
+    app.save_colleague(ALICE, fields(name="a", prompt="你是甲。"))
+    app.save_colleague(ALICE, fields(name="b", prompt="你是乙。", section=""))
+    conv = app.open_chat(ALICE, {"kind": "group", "name": "核對組", "lead": "a", "members": ["b"]})
+    cwd = conv.agent.options.cwd
+    with open(os.path.join(cwd, "plan.txt"), "w", encoding="utf-8") as handle:
+        handle.write("第一行\n第二行\n第三行")
+    app.send(conv, "核對計畫書的金額")
+    wait_idle(conv)
+    logged = SessionLog.load(conv.session_id, "alice")
+    assert [e["attempt"] for e in logged if e["type"] == "empty-reply"] == [1, 2]
+    assert next(e for e in reversed(conv.events) if e["type"] == "done")["answer"] == EMPTY_REPLY_STOP
+    told = llm.member_prompts[0]
+    assert "組長已經讀過的檔案" in told and "plan.txt（3行）" in told
+    item = conv.current_work()[0]
+    assert item["state"] == "done" and item["answer"].startswith("核對完畢")
+    with open(os.path.join(cwd, item["file"]), encoding="utf-8") as handle:
+        assert "核對金額" in handle.read()
+    assert item["file"].startswith(os.path.join(".xharness", "results"))
+
+    llm.healed, asked_members = True, len(llm.member_prompts)
+    assert app.send(conv, "請讀組員的成果重新整合", keep_work=True)
+    wait_idle(conv)
+    assert conv.agent.messages[-1]["content"] == "整合好了：總額少算100元。"
+    assert [w["id"] for w in conv.current_work()] == [item["id"]] and len(llm.member_prompts) == asked_members
+    resumed, _ = make_app(tmp_path)
+    again = resumed.create(resume=conv.session_id, user=ALICE)
+    assert [w["file"] for w in again.current_work()] == [item["file"]]
+
+
+def test_the_lead_is_told_how_many_requests_its_model_server_takes():
+    chat = {"name": "g", "members": ["b"]}
+    assert "輪流做" in chats.lead_brief(chat, {}, 1) and "同時做" not in chats.lead_brief(chat, {}, 1)
+    assert "同時算4個請求" in chats.lead_brief(chat, {}, 4)
+    assert "讓組員同時做" in chats.lead_brief(chat, {}) and "寫進context" in chats.lead_brief(chat, {})
+    assert chats.handoff_brief([]) == ""
+
+
 def test_the_chat_routes(tmp_path):
     import http.client
     import threading
