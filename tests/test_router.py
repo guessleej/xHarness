@@ -1,10 +1,8 @@
 """1.16: model routing -- hard rules, capability and cost, failure."""
 
-import io
 import json
 import os
 import time
-from contextlib import redirect_stdout
 
 import pytest
 
@@ -14,7 +12,7 @@ from xharness.config import ResolvedConfig
 from xharness.context import Harness
 from xharness.llm import AssistantTurn, Usage, hosting_of
 from xharness.router import RouteConfig, Router, RoutingError, router_plugin
-from xharness.session import export_markdown, messages_from_events, sessions_dir
+from xharness.session import messages_from_events, sessions_dir
 from xharness.telemetry import telemetry_plugin
 from xharness.tools import Tool, ToolResult, tools_plugin
 
@@ -242,6 +240,23 @@ def test_tier_and_origin_rules():
     assert router(config({"local": {"origin": "cn"}, "private": {}}, deny_origins=[])).explain("你好")["choice"] == "local"
     plan = router(config(), allowed=("private",)).plan([user("請重構")], TOOLS)
     assert [c.name for c in plan.ranked] == ["private"] and ("cloud", "tier") in plan.excluded
+
+
+def test_a_role_that_names_a_model_is_still_held_to_the_hard_rules():
+    from xharness.roles import RoleStore, parse_role
+
+    cloud = Fake("big", "https://api.example.com/v1")
+    r = router(cloud=cloud)
+    store = RoleStore({}, providers=PROVIDERS)
+    held, note = store.resolve_model(parse_role("---\nmodel: cloud\n---\nx", "writer", "", ""), r)
+    assert note == "" and held.model == "big"
+    with pytest.raises(RoutingError):
+        held.stream([user("客戶身分證 A123456789，幫我寫信")], TOOLS)
+    assert cloud.calls == [] and r.pinned is None                  # the conversation's own router is untouched
+    assert held.stream([user("寫一首詩")], TOOLS).content == "ok"
+    assert all(not t["name"].startswith("mcp__") for t in cloud.calls[-1]["tools"])
+    held, note = store.resolve_model(parse_role("---\nmodel: tiny\n---\nx", "w", "", ""), r)
+    assert held is None and "routing does not list" in note       # outside routing: the caller's routed model answers
 
 
 def test_nothing_eligible_fails_closed_with_the_reason():

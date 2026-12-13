@@ -2,6 +2,14 @@
 
 中文 | English below
 
+## 2.3.4 — 2026-12-13
+
+- **角色指定的模型也要過路由規則**：開了模型路由時，個資與機密不送公有雲模型、本機檔案與工具結果不送公有雲、禁用來源國這幾條規則，原本只管交談本身；角色設定裡寫了`model:`的子代理與討論成員會直接連到那個模型，這些規則都不檢查。現在角色只能用路由清單裡的模型，而且每次呼叫照樣過全部規則，擋下時直接停止，不會改用別的模型；角色指定了路由清單以外的模型，改用交談目前的模型，並在紀錄裡說明。沒開路由時行為不變。
+
+**English**
+
+- **A role's own model is held to the routing rules**: with routing on, a subagent or discussion seat whose role names a `model:` used to get a direct connection to it, skipping the rules on personal data, files leaving the machine and model origin. It now gets the router held to that model, so every call is checked and a refusal stops the call instead of falling back to another model. A role naming a model outside the routing list runs on the conversation's model, with a note in the log. Nothing changes when routing is off.
+
 ## 2.3.3 — 2026-12-13
 
 - **組員照模型伺服器的能力輪流，不再互相洗掉快取**：模型設定多一欄「同時處理幾個請求」（設定檔是`parallel`）。一次只算得了一個請求的伺服器，原本4位組員一步一步輪流用，每換一位就把上一位的提示快取蓋掉，每一步都得把整段對話從頭再讀一次。現在填了這個數字，剛拿到回覆的組員在15秒內回來可以優先接著用，一位做完一段再換下一位；停下來等核准或跑久一點的工具時，就讓給別人。實測一段4位組員查核計畫書的群組討論：送出131萬token的提示，只有6%用到快取，光重讀就花了21分鐘。

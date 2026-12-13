@@ -292,6 +292,15 @@ class Router:
         self.pinned = self.current = cand
         return True
 
+    def held_to(self, name: str) -> "Router | None":
+        """A router that answers only with this model and still applies every hard rule (None: not a routing model)."""
+        if name not in self.by_name:
+            return None
+        held = Router(self.config, self.ctx, self.allowed)
+        held.health = self.health
+        held.pin(name)
+        return held
+
     # -- scanning ----------------------------------------------------------------------------
     def _scan(self, text: str) -> frozenset[str]:
         key = hashlib.sha1(text.encode("utf-8", "replace"), usedforsecurity=False).hexdigest()
