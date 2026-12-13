@@ -147,14 +147,15 @@ class AnthropicAdapter(OpenAIAdapter):
         if tools:
             body["tools"] = [{"name": t["name"], "description": t["description"], "input_schema": t["parameters"]}
                              for t in tools]
-        try:
-            response = self._open(self._request(body))
-        except RuntimeError as error:
-            stripped = strip_thinking(wire)
-            if "signature" not in str(error) or stripped == wire:
-                raise
-            response = self._open(self._request({**body, "messages": stripped}))
-        return self._read(response, on_delta)
+        with self.turn():
+            try:
+                response = self._open(self._request(body))
+            except RuntimeError as error:
+                stripped = strip_thinking(wire)
+                if "signature" not in str(error) or stripped == wire:
+                    raise
+                response = self._open(self._request({**body, "messages": stripped}))
+            return self._read(response, on_delta)
 
     def _read(self, response: Any, on_delta: Callable[[str], None] | None) -> AssistantTurn:
         blocks: dict[int, dict[str, Any]] = {}

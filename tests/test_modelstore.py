@@ -156,3 +156,11 @@ def test_security_check_flags_model_keys_in_the_environment(monkeypatch):
     items = {item["id"]: item for item in seccheck.run(config)["items"]}
     assert items["model-keys"]["state"] == "warn" and "vendor" in items["model-keys"]["detail"]
     assert items["secret-in-url"]["state"] == "fail" and "vendor" in items["secret-in-url"]["detail"]
+
+
+def test_a_one_request_server_is_marked_so_members_take_turns(store):
+    saved = store.save("engine", {**LOCAL, "parallel": "1"}, "admin1", create=True)
+    assert saved["parallel"] == 1 and store.entry("engine")["parallel"] == 1
+    assert "parallel" not in store.entry(store.save("other", LOCAL, "admin1", create=True)["name"])
+    with pytest.raises(ModelError):
+        store.save("bad", {**LOCAL, "parallel": "0"}, "admin1", create=True)

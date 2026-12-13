@@ -1,11 +1,14 @@
 import io
 import json
+import threading
+import time
 import urllib.error
 import urllib.request
 
 import pytest
 
-from xharness.llm import OpenAIAdapter
+from xharness import llm
+from xharness.llm import EngineGate, OpenAIAdapter
 
 
 class FakeResponse(io.BytesIO):
@@ -184,3 +187,72 @@ def test_no_extra_body_by_default():
     from xharness.llm import OpenAIAdapter
 
     assert OpenAIAdapter(base_url="http://127.0.0.1:1/v1", model="m").extra_body == {}
+
+
+def test_one_agent_keeps_a_one_request_engine_until_it_pauses(monkeypatch):
+    # Agents taking turns step by step evict each other's prompt cache; the gate lets one finish first.
+    monkeypatch.setattr(llm, "CLAIM_SECONDS", 0.3)
+    gate, order, a_started = EngineGate(1), [], threading.Event()
+
+    def agent(name, steps):
+        for step in range(steps):
+            with gate.turn():
+                order.append(f"{name}{step}")
+                a_started.set()
+                time.sleep(0.03)
+            time.sleep(0.05)   # running a tool between two requests
+
+    a = threading.Thread(target=agent, args=("A", 3))
+    a.start()
+    a_started.wait(2)
+    b = threading.Thread(target=agent, args=("B", 2))
+    b.start()
+    a.join(5)
+    b.join(5)
+    assert order == ["A0", "A1", "A2", "B0", "B1"]
+
+
+def test_an_agent_that_goes_quiet_hands_the_engine_on(monkeypatch):
+    monkeypatch.setattr(llm, "CLAIM_SECONDS", 0.2)
+    gate = EngineGate(1)
+    with gate.turn():
+        pass
+    started = time.monotonic()
+    waited = []
+
+    def take():
+        with gate.turn():
+            waited.append(time.monotonic() - started)
+
+    t = threading.Thread(target=take)
+    t.start()
+    t.join(3)
+    assert waited and 0.1 < waited[0] < 1.5
+
+
+def test_the_gate_never_runs_more_than_its_slots(monkeypatch):
+    monkeypatch.setattr(llm, "CLAIM_SECONDS", 0.05)
+    gate, lock, now, peak = EngineGate(2), threading.Lock(), [0], [0]
+
+    def request():
+        with gate.turn():
+            with lock:
+                now[0] += 1
+                peak[0] = max(peak[0], now[0])
+            time.sleep(0.02)
+            with lock:
+                now[0] -= 1
+
+    threads = [threading.Thread(target=request) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+    assert peak[0] == 2
+
+
+def test_an_endpoint_without_a_limit_is_not_gated():
+    adapter = OpenAIAdapter(base_url="http://127.0.0.1:9/v1", model="m")
+    with adapter.turn(), adapter.turn():
+        pass
+    assert OpenAIAdapter(base_url="http://127.0.0.1:9/v1", model="m", parallel=1).parallel == 1

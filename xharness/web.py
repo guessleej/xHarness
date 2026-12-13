@@ -6452,6 +6452,8 @@ body.work-on .conv-head{max-width:1180px}
     row('來源國',origin,'自動判斷依模型名稱與服務廠商；認不出來時請選。中國廠商的模型一律標為中國，不能改。');
     const ctx=row('上下文長度',field('input',{id:'mdf-ctx',type:'number',min:1024,step:1024,value:m&&m.context_tokens?m.context_tokens:'',placeholder:'例如131072'}),
       'token數；用來判斷對話何時要整理。不知道可以留空。');
+    const par=row('同時處理幾個請求',field('input',{id:'mdf-par',type:'number',min:1,max:256,step:1,value:m&&m.parallel?m.parallel:'',placeholder:'例如1'}),
+      '模型伺服器一次算得了幾個請求（llama-server的--parallel、Strata的parallel）。填了以後組員照這個數字輪流，一位做完一段再換下一位，伺服器的提示快取才用得上；不知道可以留空。');
     const vis=document.createElement('input');vis.type='checkbox';vis.checked=m?m.vision:false;
     const vl=h('label','chinc');vl.append(vis,document.createTextNode('這個模型看得懂圖片'));row('圖片',vl);
     const priceWrap=h('div','mdpick'),pin=field('input',{id:'mdf-pin',type:'number',min:0,step:'any',value:m&&m.price_in!=null?m.price_in:'',placeholder:'輸入'}),
@@ -6467,7 +6469,7 @@ body.work-on .conv-head{max-width:1180px}
       e.preventDefault();err.textContent='';save.disabled=true;const text=save.textContent;save.textContent='儲存中…';
       const target=m?m.name:name.value.trim().toLowerCase();
       const body={action:m?'update':'create',name:target,model:{preset:pid==='_other'?'':pid,label:label.value.trim(),base_url:url.value.trim(),
-        model:model.value.trim(),origin:origin.value,context_tokens:ctx.value,vision:vis.checked,price_in:pin.value,price_out:pout.value,ca_pem:ca.value}};
+        model:model.value.trim(),origin:origin.value,context_tokens:ctx.value,parallel:par.value,vision:vis.checked,price_in:pin.value,price_out:pout.value,ca_pem:ca.value}};
       if(key.value.trim())body.key=key.value.trim();
       try{
         const saved=await mdPost(body);key.value='';

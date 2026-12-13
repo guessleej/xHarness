@@ -184,6 +184,7 @@ model = "your-model-id"
 # model = "granite-4.2-30b"
 # extra_body = { chat_template_kwargs = { enable_thinking = false } }
 # context_tokens = 32768      # what the endpoint accepts (llama-server -c); enables automatic compaction
+# parallel = 1                # requests the endpoint serves at once (llama-server --parallel); agents then take turns and keep its prompt cache
 
 # ── Skills ────────────────────────────────────────────────────
 # Folders holding SKILL.md (Claude Code / Codex layout). Found in the working

@@ -50,7 +50,7 @@ PRESETS: dict[str, dict[str, Any]] = {
 #: Every adapter keyword a provider table may set; anything else is dropped.
 #: Keep in step with OpenAIAdapter.__init__ (tests/test_providers.py checks).
 PROVIDER_KEYS = {"base_url", "model", "api_key", "api_key_env", "temperature", "max_tokens", "extra_headers", "extra_body",
-                 "timeout_seconds", "context_tokens", "vision", "api", "ca_file", "ca_pem"}
+                 "timeout_seconds", "context_tokens", "vision", "api", "ca_file", "ca_pem", "parallel"}
 
 #: Model families from Chinese vendors, matched in the model name. Government customers may not
 #: run them; a miss lets one through, so the list leans wide.
