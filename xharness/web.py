@@ -3460,21 +3460,21 @@ body{--rail-w:256px}
 .rail-head b{font-size:20px}.rail-head span{font-size:14px;color:var(--ink-3);font-weight:700}
 .rail-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
 .rsep{font-size:14px;font-weight:700;color:var(--ink-3);letter-spacing:.06em;padding:14px 12px 4px}
-.rb{width:100%;display:flex;gap:12px;align-items:flex-start;padding:10px;border-radius:14px;border:0;background:transparent;
+.rl-b{width:100%;display:flex;gap:12px;align-items:flex-start;padding:10px;border-radius:14px;border:0;background:transparent;
   text-align:left;cursor:pointer;color:var(--ink);font:inherit;transition:background .2s,box-shadow .2s}
-.rb:hover{background:var(--surface)}
-.ri.on .rb{background:var(--surface);box-shadow:var(--shadow-sm)}
-.rn{flex:none;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;background:var(--surface-3);color:var(--ink-2);font-size:14px;font-weight:800}
-.rn .ck{display:none;width:17px;height:17px;stroke:currentColor;stroke-width:2.6;fill:none;stroke-linecap:round;stroke-linejoin:round}
-.rd:empty::before{content:'';display:block;width:8px;height:8px;border-radius:50%;background:currentColor}
-.ri.done .rn{background:var(--ok-tint);color:var(--ok)}.ri.done .rd{display:none}.ri.done .ck{display:block}
-.ri.now .rn{background:var(--brand);color:#fff}
-.ri.hot .rn{background:var(--tint);color:var(--brand)}
-.rt{display:flex;flex-direction:column;min-width:0;padding-top:2px}
-.rt b{font-size:16px;line-height:1.4}
-.rs{font-size:14px;line-height:1.45;color:var(--ink-3)}
-.ri.done .rs{color:var(--ok)}.ri.now .rs,.ri.hot .rs{color:var(--brand);font-weight:700}
-.ri.blocked .rt b{color:var(--ink-3)}
+.rl-b:hover{background:var(--surface)}
+.ri.on .rl-b{background:var(--surface);box-shadow:var(--shadow-sm)}
+.rl-n{flex:none;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;background:var(--surface-3);color:var(--ink-2);font-size:14px;font-weight:800}
+.rl-n .ck{display:none;width:17px;height:17px;stroke:currentColor;stroke-width:2.6;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.rl-d:empty::before{content:'';display:block;width:8px;height:8px;border-radius:50%;background:currentColor}
+.ri.done .rl-n{background:var(--ok-tint);color:var(--ok)}.ri.done .rl-d{display:none}.ri.done .ck{display:block}
+.ri.now .rl-n{background:var(--brand);color:#fff}
+.ri.hot .rl-n{background:var(--tint);color:var(--brand)}
+.rl-t{display:flex;flex-direction:column;min-width:0;padding-top:2px}
+.rl-t b{font-size:16px;line-height:1.4}
+.rl-s{font-size:14px;line-height:1.45;color:var(--ink-3)}
+.ri.done .rl-s{color:var(--ok)}.ri.now .rl-s,.ri.hot .rl-s{color:var(--brand);font-weight:700}
+.ri.blocked .rl-t b{color:var(--ink-3)}
 .rail-fold{margin-top:auto;display:flex;align-items:center;gap:8px;border:0;background:transparent;color:var(--ink-3);font:inherit;font-size:14px;
   padding:9px 12px;border-radius:10px;cursor:pointer;white-space:nowrap}
 .rail-fold:hover{background:var(--surface);color:var(--ink)}
@@ -3484,8 +3484,8 @@ body{--rail-w:256px}
 .drawer{left:calc(var(--rail-w) + 12px)}
 @media (min-width:1024px){
   body.rail-fold{--rail-w:72px}
-  body.rail-fold .rail-head,body.rail-fold .rt,body.rail-fold .rsep,body.rail-fold .rail-fold span{display:none}
-  body.rail-fold .rb{justify-content:center;padding:10px 0}
+  body.rail-fold .rail-head,body.rail-fold .rl-t,body.rail-fold .rsep,body.rail-fold .rail-fold span{display:none}
+  body.rail-fold .rl-b{justify-content:center;padding:10px 0}
   body.rail-fold .rail-fold{justify-content:center}
   body.rail-fold .rail-fold svg{transform:rotate(180deg)}
 }
@@ -5480,8 +5480,8 @@ body{--rail-w:256px}
   // uses them. Setup areas number their steps and work out each step's state from live data.
   const AREAS={
     work:{label:'工作',items:[
-      {id:'chat',title:'交代工作',why:'跟助理、同事或群組交代一件事，他們自己讀檔案、查資料，做完回報。'},
-      {id:'desk',title:'等你判斷',why:'組員拿不定主意、規則沒寫到的事在這裡等你，按下去他們就繼續做。'}]},
+      {id:'desk',title:'調度台',why:'進行中的工作一次看完；組員拿不定主意、規則沒寫到的事在這裡等你判斷。'},
+      {id:'chat',title:'交談',why:'跟助理、同事或群組交代一件事，他們自己讀檔案、查資料，做完回報。'}]},
     team:{label:'團隊',setup:true,items:[
       {id:'team',title:'準備同事',why:'每位同事負責一件事，用自己的模型與工具；群組要從同事裡挑人。'},
       {id:'group',title:'開群組',why:'一位組長帶幾位組員，你交代的事由組長拆給組員去做。',needs:['team']},
@@ -5547,9 +5547,9 @@ body{--rail-w:256px}
     resolve(area).forEach(r=>{
       if(r.it.extra&&!sep){sep=true;list.appendChild(h('li','rsep','其他'));}
       const li=h('li','ri');li.dataset.id=r.it.id;
-      const b=h('button','rb');b.title=r.it.why;
-      const num=h('span','rn');num.innerHTML=CHECK;num.prepend(h('span','rd',r.n?String(r.n):''));
-      const t=h('span','rt');t.append(h('b',null,r.it.title),h('span','rs',''));
+      const b=h('button','rl-b');b.title=r.it.why;
+      const num=h('span','rl-n');num.innerHTML=CHECK;num.prepend(h('span','rl-d',r.n?String(r.n):''));
+      const t=h('span','rl-t');t.append(h('b',null,r.it.title),h('span','rl-s',''));
       b.append(num,t);b.onclick=()=>{go(r.it.id);railSheet(false);};
       li.appendChild(b);list.appendChild(li);});
     const tabs=$('#rail-areas');tabs.textContent='';
@@ -5564,7 +5564,7 @@ body{--rail-w:256px}
     if(rs.length!==$('#rail-list').querySelectorAll('.ri').length){buildRail();return;}
     rs.forEach(r=>{const li=$('#rail-list').querySelector('.ri[data-id="'+r.it.id+'"]');if(!li)return;
       const cls='ri'+(r.state?' '+r.state:'')+(isOn(r.it.id)?' on':'');if(li.className!==cls)li.className=cls;
-      const s=li.querySelector('.rs');if(s.textContent!==r.label)s.textContent=r.label;
+      const s=li.querySelector('.rl-s');if(s.textContent!==r.label)s.textContent=r.label;
       if(setup&&!r.it.extra&&r.state!=='skip'){total++;if(r.state==='done')done++;else if(!next&&r.state==='now')next=r;}});
     const sum=setup&&total?done+'/'+total+'步完成':'';if($('#rail-sum').textContent!==sum)$('#rail-sum').textContent=sum;
     paintNext(rs,setup,done,total,next);
@@ -5574,7 +5574,7 @@ body{--rail-w:256px}
   function paintNext(rs,setup,done,total,next){
     const line=$('#nextline'),panel=$('#steps');
     if(!setup||view==='chat'){line.hidden=true;panel.hidden=true;return;}
-    const head=document.querySelector('body.view-'+view+' .page-head');
+    const head=document.querySelector('#'+(view==='group'?'groupnew':view)+' .page-head');
     if(head&&line.parentNode!==head){head.appendChild(line);head.after(panel);}
     line.hidden=false;
     const open=readLS('xh-steps-'+area)==='1';
