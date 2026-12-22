@@ -3480,6 +3480,9 @@ body:not(.view-plans) #plans{display:none}
 .pform .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}
 .pmore{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px 24px;font-size:15px}
 .pmore h3{margin:0 0 4px;font-size:16px}
+.pextra>summary{cursor:pointer;font-weight:600;font-size:16px}
+.pextra[open]>summary{margin-bottom:12px}
+#plan-notify .pcard{margin-top:14px}
 .proster{display:flex;flex-direction:column;gap:6px}
 .proster .pr-row{display:grid;grid-template-columns:auto 160px minmax(0,1fr);gap:8px;align-items:center;font-size:15px}
 .proster .pr-row .pn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -3948,6 +3951,7 @@ body{--rail-w:256px}
           <aside class="plan-side">
             <div class="rbar"><span class="chipsel" id="plan-seg"><button class="on" data-pf="open">進行中</button><button data-pf="mine">我負責</button><button data-pf="closed">已結案</button></span></div>
             <div class="plan-list" id="plan-list"></div>
+            <div id="plan-notify"></div>
           </aside>
           <div class="plan-detail" id="plan-detail"></div>
         </div>
@@ -5712,6 +5716,7 @@ body{--rail-w:256px}
   }
   async function renderPlans(){
     await loadPlans();if(view!=='plans')return;renderPlanList();
+    const nb=$('#plan-notify');if(!nb.firstChild)nb.appendChild(notifyCard());
     if(!planSel&&planShown().length)planSel=planShown()[0].id;
     if(planSel)await openPlan(planSel,true);else{$('#plan-detail').textContent='';}
   }
@@ -5802,8 +5807,11 @@ body{--rail-w:256px}
     part('不同意見',(p.dissent||[]).map(d=>(d.who||'')+(d.step?'（'+d.step+'）':'')+'：'+d.why));
     part('人員',(p.roster||[]).map(r=>(r.display||r.name)+(r.role?'：'+r.role:'')+(r.kind==='agent'?'（同事）':'')));
     part('改版紀錄',(p.history||[]).slice(-6).reverse().map(x=>'第'+x.version+'版・'+fmtTime(x.at)+'・'+whoName(x.by||'')+'：'+(x.why||'')+((x.changed||[]).length?'（改了'+x.changed.join('、')+'）':'')));
-    if(more.children.length)box.appendChild(more);
-    box.appendChild(notifyCard());
+    if(more.children.length){
+      const n=[p.risks,p.open,p.dissent,p.roster].reduce((t,x)=>t+((x||[]).length),0);
+      const d=h('details','pcard pextra'),sum=h('summary',null,'風險、待確認、人員與改版紀錄（'+n+'項）');
+      d.append(sum,more);more.className='pmore';box.appendChild(d);
+    }
   }
   function fmtTime(ts){return ts?new Date(ts*1000).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'';}
 
