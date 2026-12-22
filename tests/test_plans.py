@@ -2,9 +2,16 @@ import io
 import threading
 import json
 import zipfile
-from datetime import date, timedelta
+from datetime import date
+
+import pytest
 
 from xharness import plans
+
+
+@pytest.fixture(autouse=True)
+def fixed_today(monkeypatch):
+    monkeypatch.setattr(plans, "today", lambda: date(2026, 12, 22))
 
 
 def step(id_, action="整理資料", owner="王小明", after=(), due="", done_when=("交出清單",), **kw):
@@ -49,6 +56,13 @@ def test_due_before_predecessor_and_outside_window():
                    step("S3", due="2027-03-01"), deadline={"from": "2027-01-01", "to": "2027-01-31"})
     texts = " ".join(p["text"] for p in plans.check(plan))
     assert "早於前置步驟第1步" in texts and "晚於計畫期限" in texts
+
+
+def test_draft_deadline_in_the_past_is_flagged_but_not_once_issued():
+    plan = plan_of(step("S1", due="2026-01-05"))
+    assert "已經過了" in plans.check(plan)[0]["text"]
+    plan["status"] = "issued"
+    assert plans.check(plan) == []
 
 
 def test_unknown_predecessor_and_bad_date():
@@ -172,7 +186,7 @@ def test_exports():
 
 def test_usage_counts_completion(tmp_path):
     store = plans.PlanStore(str(tmp_path))
-    plan = store.create(plan_of(step("S1", state="done"), step("S2", due=str(date.today() - timedelta(days=1)))), "c")
+    plan = store.create(plan_of(step("S1", state="done"), step("S2", due="2026-12-20")), "c")
     plan["status"] = "issued"
     store.save(plan, "c", "x")
     got = plans.usage(store.all(), 0)
@@ -180,8 +194,6 @@ def test_usage_counts_completion(tmp_path):
 
 
 # --- through the server: a meeting ends in a plan people carry out ---------------------------
-
-import pytest  # noqa: E402
 
 from xharness.llm import AssistantTurn, Usage  # noqa: E402
 from xharness.plan_desk import PlanError  # noqa: E402
@@ -242,6 +254,7 @@ def test_meeting_to_issued_plan_to_done(desk):
     app, llm, sent = desk
     plan_id = meet(app)
     assert all("alice" not in p and "bob" not in p for p in llm.plan_prompts)
+    assert "今天是2026-12-22" in llm.plan_prompts[0]
     assert [w["kind"] for w in app.plan_desk.waiting("alice")] == ["plan"]
     assert app.plan_desk.waiting("bob") == []                     # a draft reaches only its convener
     with pytest.raises(PermissionError):

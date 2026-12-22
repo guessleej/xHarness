@@ -42,7 +42,11 @@ class PlanDesk:
         return plan
 
     def listing(self, user: str | None) -> dict[str, Any]:
-        rows = [plans.summary_row(p, user) for p in self.store.all() if plans.can_see(p, user)]
+        waiting: dict[str, int] = {}
+        for item in self.waiting(user):
+            waiting[item["plan"]] = waiting.get(item["plan"], 0) + 1
+        rows = [{**plans.summary_row(p, user), "waiting": waiting.get(p["id"], 0)}
+                for p in self.store.all() if plans.can_see(p, user)]
         rows.sort(key=lambda r: (r["status"] == "closed", -float(r["updated"] or 0)))
         return {"items": rows}
 

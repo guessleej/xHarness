@@ -3435,7 +3435,8 @@ body:not(.view-plans) #plans{display:none}
 .plan-side .rbar{margin-bottom:10px}
 .plan-list{display:flex;flex-direction:column;gap:8px;max-height:calc(100vh - 300px);overflow:auto;padding:2px}
 .pitem{display:block;width:100%;text-align:left;background:var(--surface);border:0;border-radius:14px;box-shadow:var(--shadow-sm);padding:12px 14px;cursor:pointer;color:var(--ink);font:inherit}
-.pitem.on{background:var(--tint-2)}
+.pitem.on{background:var(--surface-2)}
+#plans .pcard>.sect{margin-top:0}
 .pitem .pi-row{display:flex;gap:8px;align-items:center}
 .pitem .pt{flex:1;min-width:0;font-weight:700;font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pm{font-size:14px;color:var(--ink-2);margin-top:4px}
@@ -5005,7 +5006,7 @@ body{--rail-w:256px}
   async function refreshTasks(){
     try{const [l,c]=await Promise.all([api('/api/conversations'),api('/api/chats')]);liveConvs=l;chatData=c;}catch(e){return;}
     const waiting=chatData.items.filter(it=>it.pending).length,unread=chatData.items.filter(it=>it.unread).length;
-    setDeskBadge(chatData.items.reduce((n,it)=>n+(it.pending||0),0));
+    setDeskBadge(chatData.items.reduce((n,it)=>n+(it.pending||0),0)+planWaitN);
     setFacts({chats:chatData.items.length,groups:chatData.items.filter(it=>it.section==='群組').length});
     const badge=$('#drawer-badge');badge.hidden=!(waiting+unread);badge.textContent=waiting+unread;
     const open=convSession&&chatData.items.find(it=>it.session===convSession);
@@ -5677,12 +5678,14 @@ body{--rail-w:256px}
   // works their steps in order, ticks the completion criteria, or says where they are stuck.
   const PKIND={plan:'會議產出的計畫草稿，確認後發出',step:'輪到你做的步驟',returned:'組員交回結果，等你確認',stuck:'有步驟卡住了'};
   const PMODES=[['roundtable','圓桌討論：每人輪流發言'],['review','審查：第一位寫，其他人審'],['debate','辯論：正反兩方'],['free','自由討論：主持人點名']];
-  let planList=null,planSel='',planCur=null,planFilter='open',planOpen='',planPeople=null,planTimer=null,planBusy=false;
+  let planWaitN=0,planList=null,planSel='',planCur=null,planFilter='open',planOpen='',planPeople=null,planTimer=null,planBusy=false;
   const STEP_KEYS=['id','action','owner','after','due','done_when','needs','proposed_by','round','one_sided','agent'];
   function planReq(path,body){return api('/api/plans'+path,body?{method:'POST',body}:undefined);}
   async function loadPlans(){
     try{planList=(await planReq('')).items;}catch(e){planList=planList||[];}
     setFacts({plans:planList.filter(p=>p.status!=='closed').length,planNow:planList.reduce((n,p)=>n+(p.my_now||0),0)});
+    const n=planList.reduce((t,p)=>t+(p.waiting||0),0);
+    if(n!==planWaitN){planWaitN=n;if(view!=='desk')setDeskBadge(((chatData&&chatData.items)||[]).reduce((t,it)=>t+(it.pending||0),0)+n);}
     return planList;
   }
   async function loadPlanPeople(force){
@@ -5797,7 +5800,7 @@ body{--rail-w:256px}
     part('風險',p.risks);part('待確認',p.open);
     part('不同意見',(p.dissent||[]).map(d=>(d.who||'')+(d.step?'（'+d.step+'）':'')+'：'+d.why));
     part('人員',(p.roster||[]).map(r=>(r.display||r.name)+(r.role?'：'+r.role:'')+(r.kind==='agent'?'（同事）':'')));
-    part('改版紀錄',(p.history||[]).slice(-6).reverse().map(x=>'第'+x.version+'版・'+fmtTime(x.at)+'・'+(x.by||'')+'：'+(x.why||'')+((x.changed||[]).length?'（改了'+x.changed.join('、')+'）':'')));
+    part('改版紀錄',(p.history||[]).slice(-6).reverse().map(x=>'第'+x.version+'版・'+fmtTime(x.at)+'・'+whoName(x.by||'')+'：'+(x.why||'')+((x.changed||[]).length?'（改了'+x.changed.join('、')+'）':'')));
     if(more.children.length)box.appendChild(more);
     box.appendChild(notifyCard());
   }

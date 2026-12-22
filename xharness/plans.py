@@ -153,6 +153,8 @@ def check(plan: dict[str, Any]) -> list[dict[str, str]]:
             elif before == step["id"]:
                 add(step, "after", "把自己列成前置步驟。")
         due = _date(step["due"])
+        if due is not None and plan.get("status", "draft") == "draft" and step["state"] != "done" and due < today():
+            add(step, "due", f"期限{step['due']}已經過了（今天是{today().isoformat()}）。")
         if step["due"] and due is None:
             add(step, "due", f"期限「{step['due']}」不是日期（要寫成2027-01-15）。")
         if due is not None:
@@ -319,7 +321,8 @@ def draft_from_meeting(setup: dict[str, Any], transcript: list[dict[str, Any]], 
     window = setup.get("deadline") or {}
     people = "\n".join(f"- {code}：{roster[i]['role'] or '（未寫角色）'}" for i, code in enumerate(aliases)) \
         or "（沒有人員名單：每一步的負責人一律寫「待指派」，不要自己編負責人）"
-    base = (f"會議主題：{setup.get('topic') or ''}\n這份計畫要達成的目標：{setup.get('goal') or '（未寫）'}\n"
+    base = (f"今天是{today().isoformat()}（台北時間），期限一律寫今天以後的日期。\n"
+            f"會議主題：{setup.get('topic') or ''}\n這份計畫要達成的目標：{setup.get('goal') or '（未寫）'}\n"
             f"期限範圍：{window.get('from') or '不限'} 到 {window.get('to') or '不限'}\n"
             f"可用的資源與限制：{setup.get('constraints') or '（未寫）'}\n"
             f"執行人員名單（只能從這裡挑負責人，用代號）：\n{people}\n\n"
