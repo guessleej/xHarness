@@ -3801,7 +3801,9 @@ button.htile:hover{background:rgba(255,255,255,.13);transform:translateY(-2px)}
 .deskgrid{grid-template-columns:minmax(340px,34%) minmax(0,1fr);gap:24px}
 @media (max-width:1100px){.deskgrid{grid-template-columns:minmax(0,1fr)}}
 .dempty p{margin:0 0 14px}
-.dsteps{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:18px}
+.dsteps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:18px}
+@media (min-width:1600px){.dsteps{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media (max-width:640px){.dsteps{grid-template-columns:minmax(0,1fr)}}
 .dstep{display:flex;flex-direction:column;gap:6px;padding:16px;border-radius:14px;background:var(--surface-2)}
 .dstep .dn{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;font-size:15px;font-weight:800;color:var(--c);background:color-mix(in srgb,var(--c) 16%,transparent)}
 .dstep b{font-size:17px;color:var(--ink)}
@@ -3812,6 +3814,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
 
 /* ---- long lists stay inside their own block --------------------------------------- */
 #fleet-grid,#nodes .grid{max-height:max(330px,56vh);overflow-y:auto;overscroll-behavior:contain;padding:4px 4px 14px;margin:-4px -4px 0}
+.grid>.empty{grid-column:1/-1;background:var(--surface);border-radius:16px;box-shadow:var(--shadow-xs);text-align:left;padding:18px 20px}
 #sec-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:10px}
 #sec-list .chk{margin:0}
 .chk .de{overflow-wrap:anywhere}
