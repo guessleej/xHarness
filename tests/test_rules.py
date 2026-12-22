@@ -279,3 +279,23 @@ def test_the_routes(tmp_path):
         server.shutdown()
         server.server_close()
         app.dispose()
+
+
+def test_the_lead_is_told_what_the_person_decided_for_a_member(tmp_path):
+    class Watching(Team):
+        def stream(self, messages, tools, on_delta=None):
+            handed = [m for m in messages if m["role"] == "tool"]
+            if handed and "的組長" in messages[0]["content"]:
+                self.lead_saw = handed[-1]["content"]
+            return super().stream(messages, tools, on_delta)
+
+    app, llm = team_app(tmp_path, Watching())
+    conv = app.open_chat(ALICE, {"kind": "group", "name": "請款組", "lead": "a", "members": ["b"]})
+    app.send(conv, "核對11月請款單")
+    question = wait_for(lambda: (conv.summary()["pending_questions"] or [None])[0])
+    assert app.answer(conv, question["id"], "退回")
+    wait_idle(conv)
+    # Without this the lead reads "the person said so" as the member's own claim and asks again.
+    assert llm.lead_saw.startswith("依規則R1處理：照付。")
+    assert "Recorded by the system" in llm.lead_saw
+    assert "問：發票比採購單多5%，要照付嗎？" in llm.lead_saw and "答：退回" in llm.lead_saw

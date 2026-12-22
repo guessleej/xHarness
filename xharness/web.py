@@ -54,6 +54,7 @@ from .commands import CommandHost, CommandResult, dispatch as dispatch_command, 
 from .commands import MAX_FEEDBACK_NOTE, providers_for, routing_on, switch_model
 from .roles import exclusions
 from .rules import RuleError, RuleStore, brief as rules_brief, cited as rules_cited
+from .subagent import DECIDED
 from .goal import run_goal
 from .mentions import expand as expand_mentions, list_files
 from .hall import HallRegistry
@@ -799,7 +800,8 @@ class WebApp:
             item = conv.set_work(name, state="done" if payload.get("ok") else "failed", end=time.time(), **saved)
             if item is not None and session:
                 session.append({"type": "work", **item})
-            used = RuleStore().record_hits(rules_cited(str(payload.get("answer") or "")))
+            # Only what the member wrote counts as following a rule, not the decisions recorded after it.
+            used = RuleStore().record_hits(rules_cited(answer.split(DECIDED)[0]))
             if used:
                 for rule_id in used:
                     conv.rules_applied[rule_id] = conv.rules_applied.get(rule_id, 0) + 1

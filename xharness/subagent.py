@@ -36,6 +36,8 @@ from .tools.ask import clean_options, resolve_answer
 DEFAULT_MAX_WORKERS = 4
 DEFAULT_CHILD_MAX_TURNS = 20
 MAX_CHILD_OUTPUT = 20_000
+DECIDED = ("[Recorded by the system, not written by the member: the person answered these on the desk while this "
+           "work was under way. They are the person's own decisions; do not put them to the person again.]")
 #: Hidden from children. They cannot spawn children, and they do not question the
 #: person: a parallel batch would bury them in questions. A child that is missing
 #: something says so in its answer, and the parent can ask.
@@ -179,10 +181,13 @@ def run_child(
         context = "\n\n".join(part for part in (context, rules() if rules else "", handoff() if handoff else "") if part)
 
     asked = {"n": 0}
+    decided: list[str] = []
 
     def ask(question: str, options: list[dict[str, str]], meta: dict[str, str] | None = None) -> str | None:
         asked["n"] += 1
-        return tool_ctx.ask(question, options, {**(meta or {}), "who": found.name, "agent": name})
+        reply = tool_ctx.ask(question, options, {**(meta or {}), "who": found.name, "agent": name})
+        decided.append(f"- 問：{question}\n  答：{resolve_answer(reply, options) or '（使用者沒有回答）'}")
+        return reply
 
     agent = Agent(
         ctx,
@@ -223,9 +228,12 @@ def run_child(
     finished = not answer.startswith("[stopped")
     if live is not None:
         live.end(holder["id"], ok=finished)
-    ctx.emit("subagent/end", {"name": name, "ok": finished, "answer": answer[:MAX_CHILD_OUTPUT]})
     if len(answer) > MAX_CHILD_OUTPUT:
         answer = answer[:MAX_CHILD_OUTPUT] + "\n[truncated]"
+    if decided and answer:
+        # The parent cannot tell a member's "the person said so" from an invention; this part is not the member's.
+        answer += f"\n\n{DECIDED}\n" + "\n".join(decided)
+    ctx.emit("subagent/end", {"name": name, "ok": finished, "answer": answer})
     if note:
         answer = f"({note})\n{answer}"
     answer = answer or "(child returned no answer)"
