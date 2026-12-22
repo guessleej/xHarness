@@ -2726,7 +2726,7 @@ svg.i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stro
    and it left the page lopsided (panel on one side, empty band on the other). */
 .drawer,.review{position:fixed;top:calc(var(--top) + 10px);bottom:12px;z-index:35;background:var(--surface);border-radius:20px;
   box-shadow:var(--shadow);display:flex;flex-direction:column;min-height:0;transition:transform .34s var(--ease),visibility .34s}
-.drawer{left:12px;width:min(340px,calc(100vw - 24px));transform:translateX(calc(-100% - 24px));visibility:hidden}
+.drawer{width:min(340px,calc(100vw - 24px));transform:translateX(calc(-100% - 24px - var(--rail-w,0px)));visibility:hidden}
 .review{right:12px;width:min(480px,calc(100vw - 24px));transform:translateX(calc(100% + 24px));visibility:hidden}
 body.drawer-open .drawer,body.review-open .review{transform:none;visibility:visible}
 .work{flex:1;min-width:0;display:flex;min-height:0}
@@ -3451,12 +3451,82 @@ body.work-on .conv-head{max-width:1180px}
   .rrow .acts{justify-content:flex-start}
 }
 
+
+/* ---- areas and the numbered step rail ------------------------------------------ */
+body{--rail-w:256px}
+.rail{flex:none;width:var(--rail-w);display:flex;flex-direction:column;gap:2px;padding:18px 10px 12px;overflow-y:auto;overflow-x:hidden;
+  background:var(--surface-2);transition:width .3s var(--ease)}
+.rail-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:2px 12px 12px;white-space:nowrap}
+.rail-head b{font-size:20px}.rail-head span{font-size:14px;color:var(--ink-3);font-weight:700}
+.rail-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
+.rsep{font-size:14px;font-weight:700;color:var(--ink-3);letter-spacing:.06em;padding:14px 12px 4px}
+.rb{width:100%;display:flex;gap:12px;align-items:flex-start;padding:10px;border-radius:14px;border:0;background:transparent;
+  text-align:left;cursor:pointer;color:var(--ink);font:inherit;transition:background .2s,box-shadow .2s}
+.rb:hover{background:var(--surface)}
+.ri.on .rb{background:var(--surface);box-shadow:var(--shadow-sm)}
+.rn{flex:none;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;background:var(--surface-3);color:var(--ink-2);font-size:14px;font-weight:800}
+.rn .ck{display:none;width:17px;height:17px;stroke:currentColor;stroke-width:2.6;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.rd:empty::before{content:'';display:block;width:8px;height:8px;border-radius:50%;background:currentColor}
+.ri.done .rn{background:var(--ok-tint);color:var(--ok)}.ri.done .rd{display:none}.ri.done .ck{display:block}
+.ri.now .rn{background:var(--brand);color:#fff}
+.ri.hot .rn{background:var(--tint);color:var(--brand)}
+.rt{display:flex;flex-direction:column;min-width:0;padding-top:2px}
+.rt b{font-size:16px;line-height:1.4}
+.rs{font-size:14px;line-height:1.45;color:var(--ink-3)}
+.ri.done .rs{color:var(--ok)}.ri.now .rs,.ri.hot .rs{color:var(--brand);font-weight:700}
+.ri.blocked .rt b{color:var(--ink-3)}
+.rail-fold{margin-top:auto;display:flex;align-items:center;gap:8px;border:0;background:transparent;color:var(--ink-3);font:inherit;font-size:14px;
+  padding:9px 12px;border-radius:10px;cursor:pointer;white-space:nowrap}
+.rail-fold:hover{background:var(--surface);color:var(--ink)}
+.rail-fold svg{transition:transform .3s var(--ease)}
+.rail-areas,.rail-back{display:none}
+#btn-rail{display:none}
+.drawer{left:calc(var(--rail-w) + 12px)}
+@media (min-width:1024px){
+  body.rail-fold{--rail-w:72px}
+  body.rail-fold .rail-head,body.rail-fold .rt,body.rail-fold .rsep,body.rail-fold .rail-fold span{display:none}
+  body.rail-fold .rb{justify-content:center;padding:10px 0}
+  body.rail-fold .rail-fold{justify-content:center}
+  body.rail-fold .rail-fold svg{transform:rotate(180deg)}
+}
+@media (max-width:1023px){
+  body{--rail-w:0px}
+  #btn-rail{display:grid}
+  .top .tabs{display:none}
+  .rail{position:fixed;top:var(--top);bottom:0;left:0;width:min(310px,86vw);z-index:46;background:var(--surface);box-shadow:var(--shadow);
+    transform:translateX(-105%);visibility:hidden;transition:transform .3s var(--ease),visibility .3s}
+  body.rail-open .rail{transform:none;visibility:visible}
+  .rail-back{display:block;position:fixed;inset:var(--top) 0 0 0;z-index:45;background:rgba(13,25,34,.4);opacity:0;pointer-events:none;transition:opacity .3s}
+  body.rail-open .rail-back{opacity:1;pointer-events:auto}
+  .rail-areas{display:flex;flex-wrap:wrap;gap:6px;padding:0 4px 14px}
+  .ra{font:inherit;font-size:15px;font-weight:700;padding:8px 14px;border-radius:10px;border:0;background:var(--surface-2);color:var(--ink-2);cursor:pointer}
+  .ra.on{background:var(--tint);color:var(--brand)}
+  .rail-fold{display:none}
+}
+
+/* ---- page heads are the dark band: depth rhythm against the light content ----- */
+.page-head{position:relative;overflow:hidden;isolation:isolate;background:var(--hero);color:#e8eef3;border-radius:22px;
+  padding:24px 28px 22px;margin-bottom:18px;box-shadow:var(--shadow-sm)}
+.page-head::before,.page-head::after{content:'';position:absolute;border-radius:50%;z-index:-1;pointer-events:none;animation:drift 26s ease-in-out infinite}
+.page-head::before{width:460px;height:460px;top:-70%;right:-8%;background:radial-gradient(closest-side,rgba(224,72,79,.24),transparent 70%)}
+.page-head::after{width:380px;height:380px;bottom:-90%;left:-6%;background:radial-gradient(closest-side,rgba(57,135,229,.16),transparent 70%);animation-duration:32s;animation-direction:reverse}
+.page-head h1{color:#fff}
+.page-head p{color:#c3ccd7}
+.page-head .eyebrow{font-size:14px;letter-spacing:.08em;color:#ff9da1;font-weight:700;margin-bottom:2px}
+.page-head .btn:not(.primary){background:rgba(255,255,255,.1);color:#fff;box-shadow:none}
+.page-head .btn:not(.primary):hover{background:rgba(255,255,255,.18)}
+.page-head select,.page-head input{background:rgba(255,255,255,.1);color:#fff;border-color:transparent}
+.page.enter .page-in>*{animation:rise .55s var(--ease) both}
+.page.enter .page-in>*:nth-child(2){animation-delay:.07s}.page.enter .page-in>*:nth-child(3){animation-delay:.14s}
+.page.enter .page-in>*:nth-child(n+4){animation-delay:.21s}
+.nextline{flex-basis:100%;display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:6px;font-size:15px;color:#dbe4ea}
+.nextline .nl-dot{width:8px;height:8px;border-radius:50%;background:#ff9da1;box-shadow:0 0 0 4px rgba(255,157,161,.18)}
+.nextline #nl-text{font-weight:700}
+
 /* ---- narrow screens -------------------------------------------------------------- */
 @media (max-width:899px){
   .modelchip{display:none}
   .top>.grow{display:none}
-  .tabs{flex:1;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}
-  .tabs::-webkit-scrollbar{display:none}
 }
 @media (max-width:640px){
   .top{padding:0 8px;gap:2px}
@@ -3517,19 +3587,16 @@ body.work-on .conv-head{max-width:1180px}
 </div></div>
 
 <header class="top" id="top">
-  <button class="iconbtn" id="btn-drawer" title="交談清單" aria-label="交談清單" aria-controls="drawer" aria-expanded="false">
-    <svg class="i" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
-    <span class="badge" id="drawer-badge" hidden></span>
+  <button class="iconbtn" id="btn-rail" title="選單" aria-label="選單" aria-controls="rail" aria-expanded="false">
+    <svg class="i" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+    <span class="badge" id="rail-badge" hidden></span>
   </button>
   <a class="logo" href="#" id="logo"><span class="mark"><svg viewBox="0 0 16 16"><path d="M3 3 13 13M13 3 3 13"/></svg></span><span class="word">xHarness</span></a>
-  <nav class="tabs" aria-label="主要">
-    <button class="tab" id="nav-desk">調度台<span class="cnt" id="desk-cnt" hidden></span></button>
-    <button class="tab on" id="nav-chat">交談</button>
-    <button class="tab" id="nav-team">同事</button>
-    <button class="tab" id="nav-rules">規則與經驗</button>
-    <button class="tab" id="nav-fleet">艦隊<span class="cnt" id="fleet-cnt" hidden></span></button>
-    <button class="tab" id="nav-agent" hidden>常駐代理<span class="cnt" id="agent-cnt" hidden></span></button>
-    <button class="tab" id="nav-admin" hidden>管理</button>
+  <nav class="tabs" id="areas" aria-label="主要">
+    <button class="tab on" id="nav-work" data-area="work">工作<span class="cnt" id="desk-cnt" hidden></span></button>
+    <button class="tab" id="nav-team" data-area="team">團隊</button>
+    <button class="tab" id="nav-fleet" data-area="fleet">機器<span class="cnt" id="fleet-cnt" hidden></span></button>
+    <button class="tab" id="nav-admin" data-area="admin" hidden>管理</button>
   </nav>
   <span class="grow"></span>
   <span class="modelchip" id="modelchip" title="目前使用的模型"><span class="live"></span><span id="model-name">連線中…</span></span>
@@ -3562,6 +3629,14 @@ body.work-on .conv-head{max-width:1180px}
 </header>
 
 <div class="app">
+  <div class="rail-back" id="rail-back"></div>
+  <aside class="rail" id="rail" aria-label="這一區的步驟">
+    <nav class="rail-areas" id="rail-areas" aria-label="主要"></nav>
+    <div class="rail-head"><b id="rail-title">工作</b><span id="rail-sum"></span></div>
+    <ol class="rail-list" id="rail-list"></ol>
+    <button class="rail-fold" id="rail-fold" title="收合左側步驟" aria-label="收合左側步驟">
+      <svg class="i" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg><span>收合</span></button>
+  </aside>
   <aside class="drawer" id="drawer" aria-label="交談清單">
     <div class="pane-head"><h2>交談</h2>
       <button class="iconbtn" id="drawer-close" title="收起" aria-label="收起交談清單"><svg class="i" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button></div>
@@ -3573,9 +3648,15 @@ body.work-on .conv-head{max-width:1180px}
 
   <main class="work">
     <div class="tlsbar" id="tlsbar" hidden></div>
+    <div class="nextline" id="nextline" hidden><span class="nl-dot"></span><span id="nl-text"></span>
+      <button class="btn sm primary" id="nl-go">去做這步</button><button class="btn sm" id="nl-more" aria-expanded="false">看每一步</button></div>
+    <div class="track" id="steps" hidden></div>
     <section class="conv" id="conv">
       <div class="conv-head">
         <button class="iconbtn" id="btn-back" title="回到交談清單" aria-label="回到交談清單"><svg class="i" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+        <button class="iconbtn" id="btn-drawer" title="交談清單" aria-label="交談清單" aria-controls="drawer" aria-expanded="false">
+          <svg class="i" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+          <span class="badge" id="drawer-badge" hidden></span></button>
         <span class="chead" id="conv-who"></span>
         <span class="title" id="conv-title">新交談</span>
         <span class="convseg" id="conv-seg" role="tablist" aria-label="群組畫面" hidden>
@@ -3758,16 +3839,8 @@ body.work-on .conv-head{max-width:1180px}
 
     <section class="page" id="admin">
       <div class="page-in">
-        <div class="page-head"><div><h1>管理</h1><p>只有管理者看得到：模型、這台機器的資安狀態、全體用量、帳號與通知頻道。</p></div>
-          <span class="grow"></span>
-          <div class="seg admseg" id="adm-seg">
-            <button class="on" data-adm="mdl">模型</button>
-            <button data-adm="sec">機密防護檢查</button>
-            <button data-adm="tls">HTTPS與憑證</button>
-            <button data-adm="rep">服務使用報告</button>
-            <button data-adm="usr">帳號</button>
-            <button data-adm="ch">通知頻道</button>
-          </div></div>
+        <div class="page-head"><div><div class="eyebrow" id="adm-eb">管理</div><h1 id="adm-h1">加入模型</h1><p id="adm-p"></p></div>
+</div>
 
         <div id="adm-mdl">
           <div class="sect"><h2>模型</h2><span class="m">地端與雲端模型都在這裡加入。金鑰加密保存，存好之後本頁只顯示末四碼。</span>
@@ -4736,6 +4809,7 @@ body.work-on .conv-head{max-width:1180px}
     try{const [l,c]=await Promise.all([api('/api/conversations'),api('/api/chats')]);liveConvs=l;chatData=c;}catch(e){return;}
     const waiting=chatData.items.filter(it=>it.pending).length,unread=chatData.items.filter(it=>it.unread).length;
     setDeskBadge(chatData.items.reduce((n,it)=>n+(it.pending||0),0));
+    setFacts({chats:chatData.items.length,groups:chatData.items.filter(it=>it.section==='群組').length});
     const badge=$('#drawer-badge');badge.hidden=!(waiting+unread);badge.textContent=waiting+unread;
     const open=convSession&&chatData.items.find(it=>it.session===convSession);
     if(open&&open.unread&&!document.body.classList.contains('landing')){open.unread=false;markSeen(convSession);}
@@ -4798,7 +4872,7 @@ body.work-on .conv-head{max-width:1180px}
   $('#task-filter').addEventListener('input',onSearch);
 
   // ---- colleagues -----------------------------------------------------------------
-  async function loadMates(){try{mateData=await api('/api/colleagues');}catch(e){return;}if(view==='team')renderMates();renderChats();}
+  async function loadMates(){try{mateData=await api('/api/colleagues');}catch(e){return;}setFacts({mates:mateData.items.length});if(view==='team')renderMates();renderChats();}
   const SOURCE_TEXT={'工作目錄':'我建立的','本機':'全站共用','站台':'站台提供','設定':'設定檔提供','內建':'內建'};
   function modelLabel(name){if(!name)return '跟著系統預設';const m=mateData.models.find(x=>x.name===name);
     return m?name+(m.hosting==='self-hosted'?'（地端）':'（雲端）'):name+'（這裡沒有這個模型）';}
@@ -5110,7 +5184,7 @@ body.work-on .conv-head{max-width:1180px}
   const HOME=()=>window.innerWidth>=900?'desk':'chat';
   async function loadRules(){try{ruleCache=await api('/api/rules');}catch(e){ruleCache=ruleCache||{items:[],groups:[],admin:false};}return ruleCache;}
   function ruleText(id){const r=ruleCache&&ruleCache.items.find(x=>x.id===id);return r?r.text:'';}
-  function setDeskBadge(n){const b=$('#desk-cnt');b.hidden=!n;b.textContent=n||'';}
+  function setDeskBadge(n){const b=$('#desk-cnt');b.hidden=!n;b.textContent=n||'';const r=$('#rail-badge');r.hidden=!n;r.textContent=n||'';setFacts({waiting:n});}
   function syncKeyed(box,items,keyOf,make,empty){
     const want=new Set(items.map(keyOf));
     [...box.children].forEach(c=>{if(c.dataset.key==='_empty'?items.length:!want.has(c.dataset.key))c.remove();});
@@ -5401,11 +5475,166 @@ body.work-on .conv-head{max-width:1180px}
   $('#rule-seg').querySelectorAll('button').forEach(b=>b.onclick=()=>{ruleFilter=b.dataset.rf;$('#rule-seg').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));renderRules();});
   $('#rule-group').onchange=()=>{ruleGroup=$('#rule-group').value;renderRules();};
 
+  // ---- areas and the step rail ----------------------------------------------------------
+  // The top bar holds four areas; the rail lists the current area's pages in the order a person
+  // uses them. Setup areas number their steps and work out each step's state from live data.
+  const AREAS={
+    work:{label:'工作',items:[
+      {id:'chat',title:'交代工作',why:'跟助理、同事或群組交代一件事，他們自己讀檔案、查資料，做完回報。'},
+      {id:'desk',title:'等你判斷',why:'組員拿不定主意、規則沒寫到的事在這裡等你，按下去他們就繼續做。'}]},
+    team:{label:'團隊',setup:true,items:[
+      {id:'team',title:'準備同事',why:'每位同事負責一件事，用自己的模型與工具；群組要從同事裡挑人。'},
+      {id:'group',title:'開群組',why:'一位組長帶幾位組員，你交代的事由組長拆給組員去做。',needs:['team']},
+      {id:'rules',title:'記下規則',why:'把判斷過的例外記成規則，組員照規則辦，同樣的事不再來問。',optional:true}]},
+    fleet:{label:'機器',items:[
+      {id:'fleet',title:'每台機器在做什麼',why:'各節點上誰在跑、誰在等你、用了多少，可以直接在這裡核准或停止。'},
+      {id:'agent',title:'常駐代理',why:'代理自己聽GitHub與群組的事件，接下的工作交給隔離的工作代理去做。',extra:true,cond:'agentOn'}]},
+    admin:{label:'管理',setup:true,items:[
+      {id:'mdl',title:'加入模型',why:'沒有模型，助理與同事都沒辦法工作。'},
+      {id:'usr',title:'建立帳號',why:'每位同仁用自己的帳號登入，用量與權限才分得清楚。'},
+      {id:'ch',title:'設定通知頻道',why:'任務完成、失敗或等你核准時傳到手機，不必一直盯著網頁。',optional:true},
+      {id:'tls',title:'換上正式憑證',why:'暫用的自簽憑證會讓瀏覽器跳出警告，同仁也無法確認連到的是這台。'},
+      {id:'sec',title:'機密防護檢查',why:'確認金鑰與密碼放在對的地方，外人讀不到。'},
+      {id:'rep',title:'服務使用報告',why:'多少人在用、花多少、系統健不健康，給主管看的月報。',extra:true}]}
+  };
+  const VIEW_AREA={chat:'work',desk:'work',team:'team',group:'team',rules:'team',fleet:'fleet',agent:'fleet',admin:'admin'};
+  const ADM=['mdl','usr','ch','tls','sec','rep'];
+  const VERDICT={pass:'通過',warn:'有建議事項',fail:'有必須修正的項目'};
+  const lastIn={};
+  let area='',admTab='mdl',railFacts={},adminFactsAt=0;
+  function factOf(id){
+    const f=railFacts;
+    switch(id){
+      case 'chat':return {text:f.chats==null?'':f.chats+'段交談'};
+      case 'desk':return f.waiting?{text:f.waiting+'件等你',hot:true}:{text:'沒有等你的事'};
+      case 'team':return f.mates==null?{}:{done:f.mates>0,text:f.mates+'位同事'};
+      case 'group':return f.groups==null?{}:{done:f.groups>0,text:f.groups?f.groups+'個群組':''};
+      case 'rules':return f.rules==null?{}:{done:f.rules>0,text:f.rules?f.rules+'條規則':''};
+      case 'fleet':return f.fleet?{text:f.fleet.running+'件執行中'+(f.fleet.waiting?'・'+f.fleet.waiting+'件等你':''),hot:!!f.fleet.waiting}:{};
+      case 'agent':return f.agent?{text:f.agent+'件待處理',hot:true}:{};
+      case 'mdl':return f.models==null?{}:{done:f.models>0,text:f.models?f.models+'個模型':''};
+      case 'usr':return f.identity===false?{done:null,skip:'這台沒有啟用帳號'}:f.users==null?{}:{done:f.users>1,text:f.users+'個帳號'};
+      case 'ch':return f.channels==null?{}:{done:f.channels>0,text:f.channels?f.channels+'個頻道':''};
+      case 'tls':return f.tls==null?{}:f.tls==='off'?{done:null,skip:'這台只開http'}:{done:f.tls==='ok',text:f.tls==='ok'?'正式憑證':'目前是暫用自簽'};
+      case 'sec':return f.sec==null?{}:{done:f.sec==='pass',text:VERDICT[f.sec]||''};
+      default:return {};
+    }
+  }
+  function resolve(a){
+    const def=AREAS[a],out=[];let n=0,nowSet=false;
+    def.items.forEach(it=>{
+      if(it.cond&&!railFacts[it.cond])return;
+      const x=factOf(it.id),r={it,n:it.extra?0:++n,state:'',label:''};
+      if(!def.setup||it.extra){r.state=x.hot?'hot':'';r.label=x.text||'';}
+      else if(x.done===null){r.state='skip';r.label=x.skip||'可略過';}
+      else if(x.done===undefined){r.label='讀取中';}
+      else if(x.done){r.state='done';r.label='已完成'+(x.text?'・'+x.text:'');}
+      else{
+        const need=(it.needs||[]).map(k=>out.find(o=>o.it.id===k)).find(o=>o&&o.state!=='done'&&o.state!=='skip');
+        if(need){r.state='blocked';r.label='還不能做：要先完成第'+need.n+'步';}
+        else if(!nowSet&&!it.optional){r.state='now';r.label='現在做這步'+(x.text?'・'+x.text:'');nowSet=true;}
+        else{r.state='todo';r.label=(it.optional?'可略過・還沒做':'還沒做')+(x.text?'・'+x.text:'');}
+      }
+      out.push(r);});
+    return out;
+  }
+  function isOn(id){return ADM.includes(id)?view==='admin'&&admTab===id:view===id;}
+  const CHECK='<svg class="i ck" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+  function buildRail(){
+    if(!area)return;
+    $('#rail-title').textContent=AREAS[area].label;
+    const list=$('#rail-list');list.textContent='';let sep=false;
+    resolve(area).forEach(r=>{
+      if(r.it.extra&&!sep){sep=true;list.appendChild(h('li','rsep','其他'));}
+      const li=h('li','ri');li.dataset.id=r.it.id;
+      const b=h('button','rb');b.title=r.it.why;
+      const num=h('span','rn');num.innerHTML=CHECK;num.prepend(h('span','rd',r.n?String(r.n):''));
+      const t=h('span','rt');t.append(h('b',null,r.it.title),h('span','rs',''));
+      b.append(num,t);b.onclick=()=>{go(r.it.id);railSheet(false);};
+      li.appendChild(b);list.appendChild(li);});
+    const tabs=$('#rail-areas');tabs.textContent='';
+    document.querySelectorAll('#areas .tab').forEach(t=>{if(t.hidden)return;
+      const b=h('button','ra'+(t.dataset.area===area?' on':''),AREAS[t.dataset.area].label);
+      b.onclick=()=>enterArea(t.dataset.area);tabs.appendChild(b);});
+    paintRail();
+  }
+  function paintRail(){
+    if(!area)return;
+    const rs=resolve(area),setup=AREAS[area].setup;let done=0,total=0,next=null;
+    if(rs.length!==$('#rail-list').querySelectorAll('.ri').length){buildRail();return;}
+    rs.forEach(r=>{const li=$('#rail-list').querySelector('.ri[data-id="'+r.it.id+'"]');if(!li)return;
+      const cls='ri'+(r.state?' '+r.state:'')+(isOn(r.it.id)?' on':'');if(li.className!==cls)li.className=cls;
+      const s=li.querySelector('.rs');if(s.textContent!==r.label)s.textContent=r.label;
+      if(setup&&!r.it.extra&&r.state!=='skip'){total++;if(r.state==='done')done++;else if(!next&&r.state==='now')next=r;}});
+    const sum=setup&&total?done+'/'+total+'步完成':'';if($('#rail-sum').textContent!==sum)$('#rail-sum').textContent=sum;
+    paintNext(rs,setup,done,total,next);
+  }
+  // One line in the page's dark band: how far this area is and the next step. Opening it shows
+  // every step with why it matters; the choice is remembered per area.
+  function paintNext(rs,setup,done,total,next){
+    const line=$('#nextline'),panel=$('#steps');
+    if(!setup||view==='chat'){line.hidden=true;panel.hidden=true;return;}
+    const head=document.querySelector('body.view-'+view+' .page-head');
+    if(head&&line.parentNode!==head){head.appendChild(line);head.after(panel);}
+    line.hidden=false;
+    const open=readLS('xh-steps-'+area)==='1';
+    const txt=done+'/'+total+'步完成'+(next?'・下一步：'+next.n+'. '+next.it.title:(done===total?'・都設定好了':''));
+    if($('#nl-text').textContent!==txt)$('#nl-text').textContent=txt;
+    const goBtn=$('#nl-go');goBtn.hidden=!next||isOn(next.it.id);goBtn.onclick=()=>next&&go(next.it.id);
+    $('#nl-more').textContent=open?'收起步驟':'看每一步';$('#nl-more').setAttribute('aria-expanded',open?'true':'false');
+    panel.hidden=!open;
+    if(!open)return;
+    const sig=rs.map(r=>r.it.id+r.state+r.label).join('|');if(panel.dataset.sig===sig)return;panel.dataset.sig=sig;
+    panel.textContent='';const g=h('div','steps');
+    rs.filter(r=>!r.it.extra).forEach(r=>{const st=h('button','step '+(r.state||''));
+      st.append(h('span','sn','第'+r.n+'步'),h('span','st',r.it.title),h('span','sw',r.it.why),h('span','ss',r.label));
+      st.onclick=()=>go(r.it.id);g.appendChild(st);});
+    panel.appendChild(g);
+  }
+  $('#nl-more').onclick=()=>{writeLS('xh-steps-'+area,readLS('xh-steps-'+area)==='1'?'0':'1');paintRail();};
+  function readLS(k){try{return localStorage.getItem(k);}catch(e){return null;}}
+  function writeLS(k,v){try{localStorage.setItem(k,v);}catch(e){}}
+  function setFacts(part){let changed=false;for(const k in part){if(railFacts[k]!==part[k]){railFacts[k]=part[k];changed=true;}}if(changed)paintRail();}
+  async function loadAdminFacts(force){
+    if(!admin||(!force&&Date.now()-adminFactsAt<30000))return;adminFactsAt=Date.now();
+    const [m,u,c,t,x]=await Promise.allSettled(['/api/model-providers','/api/users','/api/channels','/api/tls','/api/security-check'].map(p=>api(p)));
+    const part={};
+    if(m.status==='fulfilled')part.models=m.value.models.length+m.value.file_models.length;
+    if(u.status==='fulfilled')part.users=u.value.users.filter(x=>!x.disabled).length;
+    if(c.status==='fulfilled')part.channels=c.value.channels.length+(c.value.config_telegram?1:0);
+    if(t.status==='fulfilled')part.tls=!t.value.enabled?'off':(t.value.current&&!t.value.current.selfSigned?'ok':'self');
+    if(x.status==='fulfilled')part.sec=x.value.verdict;
+    part.identity=!!(meta&&meta.identity);
+    setFacts(part);
+  }
+  function go(id){
+    if(ADM.includes(id)){showView('admin');admShow(id);return;}
+    if(id==='group'){openGroupForm();return;}
+    if(id==='team')loadMates();
+    showView(id);
+  }
+  function enterArea(a){railSheet(false);go(lastIn[a]||(a==='work'?HOME():a==='admin'?admTab:AREAS[a].items[0].id));}
+  document.querySelectorAll('#areas .tab').forEach(t=>t.onclick=()=>enterArea(t.dataset.area));
+  function railSheet(open){document.body.classList.toggle('rail-open',open);$('#btn-rail').setAttribute('aria-expanded',open?'true':'false');}
+  $('#btn-rail').onclick=()=>railSheet(!document.body.classList.contains('rail-open'));
+  $('#rail-back').onclick=()=>railSheet(false);
+  function railFold(fold){document.body.classList.toggle('rail-fold',fold);writeLS('xh-rail',fold?'fold':'');
+    $('#rail-fold').title=fold?'展開左側步驟':'收合左側步驟';$('#rail-fold').setAttribute('aria-label',$('#rail-fold').title);}
+  $('#rail-fold').onclick=()=>railFold(!document.body.classList.contains('rail-fold'));
+  railFold(readLS('xh-rail')==='fold');
+
   // ---- views --------------------------------------------------------------------------
   let fleetTimer=null;
   function showView(name){
-    view=name;['desk','chat','fleet','admin','agent','team','group','rules'].forEach(k=>{document.body.classList.toggle('view-'+k,k===name);const n=$('#nav-'+k);if(n)n.classList.toggle('on',k===name||(k==='team'&&name==='group'));});
-    const onTab=document.querySelector('.tabs .tab.on');if(onTab)onTab.scrollIntoView({block:'nearest',inline:'nearest'});
+    const moved=view!==name;
+    view=name;['desk','chat','fleet','admin','agent','team','group','rules'].forEach(k=>document.body.classList.toggle('view-'+k,k===name));
+    const a=VIEW_AREA[name];if(name!=='admin')lastIn[a]=name;
+    document.querySelectorAll('#areas .tab').forEach(t=>t.classList.toggle('on',t.dataset.area===a));
+    if(a!==area){area=a;buildRail();}else paintRail();
+    if(moved){const page=name==='chat'?null:document.getElementById(name==='group'?'groupnew':name);
+      if(page){page.scrollTop=0;page.classList.remove('enter');void page.offsetWidth;page.classList.add('enter');setTimeout(()=>page.classList.remove('enter'),900);}}
+    if(a==='admin')loadAdminFacts(false);
+    if(a==='team'){loadRules().then(r=>setFacts({rules:r.items.length}));}
     if(name==='team')renderMates();
     if(name==='group')renderGroupForm();
     if(deskTimer){clearInterval(deskTimer);deskTimer=null;}
@@ -5413,17 +5642,9 @@ body.work-on .conv-head{max-width:1180px}
     if(name==='rules'){$('#rule-form').textContent='';renderRules();}
     if(fleetTimer){clearInterval(fleetTimer);fleetTimer=null;}
     if(name==='fleet'){renderFleet();loadUsage();fleetTimer=setInterval(()=>{if(!document.hidden&&!gateOn)renderFleet();},2500);}
-    if(name==='admin')admShow('mdl');
     if(agTimer){clearInterval(agTimer);agTimer=null;}
     if(name==='agent'){agShow(agTab,true);agTimer=setInterval(()=>{if(!document.hidden&&!gateOn&&(agTab==='inbox'||agTab==='tickets'))agRefresh();},5000);}
   }
-  $('#nav-chat').onclick=()=>showView('chat');
-  $('#nav-desk').onclick=()=>showView('desk');
-  $('#nav-rules').onclick=()=>showView('rules');
-  $('#nav-fleet').onclick=()=>showView('fleet');
-  $('#nav-admin').onclick=()=>showView('admin');
-  $('#nav-agent').onclick=()=>showView('agent');
-  $('#nav-team').onclick=()=>{loadMates();showView('team');};
   $('#logo').onclick=e=>{e.preventDefault();showView(HOME());};
 
   // ---- fleet --------------------------------------------------------------------------
@@ -5440,7 +5661,7 @@ body.work-on .conv-head{max-width:1180px}
       if(kp.children.length!==tiles.length){kp.textContent='';tiles.forEach(()=>{const d=enter(h('div','kpi'));d.append(h('div','n'),h('div','l'));kp.appendChild(d);});}
       tiles.forEach(([l,n,hot],i)=>{const d=kp.children[i];d.classList.toggle('hot',!!hot);
         const v=String(n==null?0:n);if(d.firstChild.textContent!==v)d.firstChild.textContent=v;if(d.lastChild.textContent!==l)d.lastChild.textContent=l;});
-      const fc=$('#fleet-cnt');fc.hidden=!k.waiting;fc.textContent=k.waiting||'';
+      const fc=$('#fleet-cnt');fc.hidden=!k.waiting;fc.textContent=k.waiting||'';setFacts({fleet:{running:k.running||0,waiting:k.waiting||0}});
       const lh=$('#local-head'),head='本機：'+f.node+'|v'+f.version+'・'+f.model;
       if(lh.dataset.sig!==head){lh.dataset.sig=head;lh.textContent='';lh.append(h('h2',null,'本機：'+f.node),h('span','m','v'+f.version+'・'+f.model));}
       syncCards($('#fleet-grid'),f.items,null,'本機還沒有任務。到「調度台」或「交談」交代第一件事。');
@@ -5647,7 +5868,8 @@ body.work-on .conv-head{max-width:1180px}
       $('#btn-logout').hidden=false;
     }
     $('#nav-admin').hidden=!admin;
-    if(admin)api('/api/superagent').then(d=>{$('#nav-agent').hidden=false;agBadge(d);}).catch(()=>{});
+    if(admin)api('/api/superagent').then(agBadge).catch(()=>{});
+    buildRail();
     refreshQuota();
   }
   async function refreshQuota(){
@@ -5673,7 +5895,7 @@ body.work-on .conv-head{max-width:1180px}
   const AG_WHERE={filtered:'篩掉',ignore:'忽略',accept:'接成工單',stop:'停止',unavailable:'未完成評估',ticket:'送到工單',evaluating:'評估中',queued:'排隊中'};
   const AG_OUT={completed:'完成',merged:'PR已合併',closed:'PR已關閉',dropped:'不需處理',stopped:'被停止'};
   const tpe=t=>t?new Date(t).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'';
-  function agBadge(d){const n=(d.person||[]).length+(d.problems||[]).length;const c=$('#agent-cnt');c.hidden=!n;c.textContent=n;}
+  function agBadge(d){setFacts({agentOn:true,agent:(d.person||[]).length+(d.problems||[]).length});}
   function agShow(which,fresh){
     agTab=which;['inbox','tickets','events','settings'].forEach(k=>{$('#ag-'+k).hidden=(k!==which);});
     document.querySelectorAll('[data-ag]').forEach(b=>b.classList.toggle('on',b.dataset.ag===which));
@@ -5846,8 +6068,10 @@ body.work-on .conv-head{max-width:1180px}
     f.appendChild(form);
   }
   function admShow(which){
-    ['mdl','sec','tls','rep','usr','ch'].forEach(k=>{$('#adm-'+k).hidden=(k!==which);});
-    document.querySelectorAll('[data-adm]').forEach(b=>b.classList.toggle('on',b.dataset.adm===which));
+    admTab=which;ADM.forEach(k=>{$('#adm-'+k).hidden=(k!==which);});
+    const r=resolve('admin').find(x=>x.it.id===which);
+    if(r){$('#adm-eb').textContent=r.n?'管理・第'+r.n+'步':'管理';$('#adm-h1').textContent=r.it.title;$('#adm-p').textContent=r.it.why;}
+    paintRail();
     if(which==='mdl')loadModelAdmin();
     if(which==='sec')loadSecurity();
     if(which==='tls')loadTls();
@@ -5855,8 +6079,6 @@ body.work-on .conv-head{max-width:1180px}
     if(which==='usr')loadUsers();
     if(which==='ch')loadChannels();
   }
-  document.querySelectorAll('[data-adm]').forEach(b=>{b.onclick=()=>admShow(b.dataset.adm);});
-  const VERDICT={pass:'通過',warn:'有建議事項',fail:'有必須修正的項目'};
   function checkRow(state,label,title,detail,fix){
     const row=h('div','chk');row.append(h('span','st '+state,label));
     const bd=h('div','bd');bd.append(h('div','ti',title),h('div','de',detail));if(fix)bd.appendChild(h('div','fx',fix));row.appendChild(bd);return row;
@@ -5869,8 +6091,8 @@ body.work-on .conv-head{max-width:1180px}
     bar.textContent='';bar.className='tlsbar'+(t.level==='expired'?' bad':'');
     bar.append(h('b',null,t.level==='expired'?'HTTPS憑證已過期':'HTTPS憑證剩'+t.daysLeft+'天'),
       h('span',null,t.level==='expired'?t.validToTaipei+'（台北時間）過期，使用者連線會看到憑證錯誤。':t.validToTaipei+'（台北時間）到期，請向憑證廠商續約後上傳。'));
-    const go=h('button','btn sm primary','去換憑證');go.onclick=()=>{showView('admin');admShow('tls');};
-    bar.appendChild(go);bar.hidden=false;
+    const fix=h('button','btn sm primary','去換憑證');fix.onclick=()=>go('tls');
+    bar.appendChild(fix);bar.hidden=false;
   }
   function tlsSteps(d){
     const c=d.current||{},imported=c.source==='imported';
@@ -6569,6 +6791,7 @@ body.work-on .conv-head{max-width:1180px}
     if(whoMenu.classList.contains('open')){whoMenu.classList.remove('open');return;}
     if(document.body.classList.contains('review-open')){closeReview();return;}
     if(document.body.classList.contains('drawer-open')){closeDrawer();return;}
+    if(document.body.classList.contains('rail-open'))railSheet(false);
   });
   setInterval(()=>{if(!document.hidden&&!gateOn)refreshTasks();},5000);
 
