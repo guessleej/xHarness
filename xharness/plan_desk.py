@@ -26,6 +26,12 @@ def _now() -> str:
     return datetime.now(plans.TAIPEI).strftime("%Y-%m-%d %H:%M")
 
 
+def meeting_minutes(report: str) -> str:
+    """The discussion tool's report as the meeting's conversation shows it: its first line is for a model."""
+    body = report.partition("\n\n")[2] or report
+    return body.replace("## Summary", "## 會議結論", 1).replace("## Transcript", "## 發言紀錄", 1)
+
+
 def _changes(method: Any) -> Any:
     """Load, change and save as one step: two people reporting at once must not overwrite each other."""
     @functools.wraps(method)
@@ -257,7 +263,7 @@ class PlanDesk:
             result = tool.execute(args, tool_ctx)
             if result.is_error:
                 raise RuntimeError(result.output[:300])
-            return result.output
+            return meeting_minutes(result.output)
 
         shown = f"開會：{topic}\n與會：{'、'.join(participants)}" + (f"\n目標：{setup['goal']}" if setup.get("goal") else "")
         self.live.add(conv.id)

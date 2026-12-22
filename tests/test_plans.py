@@ -543,3 +543,10 @@ def test_the_chat_poll_carries_the_plan_items_the_badge_counts(desk):
     assert app.chat_list(ALICE)["plan_waiting"] == 1 and app.chat_list(BOB)["plan_waiting"] == 0
     app.plan_desk.issue(plan_id, "alice")
     assert app.chat_list(ALICE)["plan_waiting"] == len(app.plan_desk.waiting("alice")) == 1
+
+
+def test_a_meeting_conversation_shows_minutes_not_the_tool_header():
+    from xharness.plan_desk import meeting_minutes
+    report = "Discussion ab12 (圓桌討論): 2 turns, ended because 輪數用完, 5,800 tokens.\n\n## Summary\n先備份\n\n## Transcript\n甲：好"
+    shown = meeting_minutes(report)
+    assert shown.startswith("## 會議結論\n先備份") and "## 發言紀錄" in shown and "Discussion" not in shown
