@@ -3493,8 +3493,10 @@ body:not(.view-plans) #plans{display:none}
 #plans .gpick label{display:flex;gap:6px;align-items:center}
 .pnotify .field{max-width:280px}
 @media (max-width:1023px){
-  .plangrid{grid-template-columns:1fr}
-  .plan-side{position:static}
+  .plangrid{grid-template-columns:minmax(0,1fr)}
+  .plan-side{display:contents}
+  #plan-notify{order:2}
+  #plan-notify .pcard{margin-top:0}
   .plan-list{max-height:300px}
   .pbody{padding-left:4px}
   .proster .pr-row{grid-template-columns:auto minmax(0,1fr)}
