@@ -22,8 +22,8 @@ import threading
 import time
 import zipfile
 from datetime import date, datetime, timedelta, timezone
+from html import escape
 from typing import Any, Callable
-from xml.sax.saxutils import escape
 
 from .session import harness_home
 

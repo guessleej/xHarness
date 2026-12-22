@@ -4,6 +4,7 @@ import time
 import json
 import zipfile
 from datetime import date
+from xml.etree import ElementTree
 
 import pytest
 
@@ -201,6 +202,10 @@ def test_exports():
     with zipfile.ZipFile(io.BytesIO(plans.docx(plan))) as archive:
         body = archive.read("word/document.xml").decode()
     assert "招生分析" in body and "Microsoft JhengHei" in body
+    plan["title"] = 'A&B <草案> "v2" 的\'計畫\''
+    with zipfile.ZipFile(io.BytesIO(plans.docx(plan))) as archive:
+        for name in ("word/document.xml", "docProps/core.xml"):
+            assert plan["title"] in "".join(ElementTree.fromstring(archive.read(name)).itertext())
 
 
 def test_usage_counts_completion(tmp_path):
