@@ -440,6 +440,12 @@ def test_dark_page_heads_cannot_be_scrolled_sideways():
         assert "overflow:clip" in rule
 
 
+def test_a_long_request_cannot_push_the_desk_wider_than_the_page():
+    from xharness.web import INDEX_HTML
+    # The work card's title does not wrap; without a shrinkable column it widens the whole grid.
+    assert ".wlist{display:grid;grid-template-columns:minmax(0,1fr)" in INDEX_HTML
+
+
 def test_two_people_reporting_at_once_both_land(desk):
     app, _, _ = desk
     plan_id = meet(app)

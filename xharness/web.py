@@ -3539,7 +3539,7 @@ body:not(.view-plans) #plans{display:none}
 .chipsel{display:inline-flex;gap:2px;background:var(--surface);border-radius:10px;padding:3px}
 .chipsel button{border:0;background:transparent;font:inherit;font-size:14px;font-weight:600;padding:4px 10px;border-radius:8px;cursor:pointer;color:var(--ink-2)}
 .chipsel button.on{background:var(--tint);color:var(--brand)}
-.wlist{display:grid;gap:12px}
+.wlist{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
 .wcard{background:var(--surface);border-radius:16px;box-shadow:var(--shadow-sm);padding:16px 18px;cursor:pointer;transition:transform .2s var(--ease),box-shadow .2s var(--ease)}
 .wcard:hover{transform:translateY(-2px);box-shadow:var(--shadow)}
 .wcard .wt{display:flex;align-items:center;gap:12px;min-width:0}
@@ -3555,7 +3555,7 @@ body:not(.view-plans) #plans{display:none}
 .wbar .r,.wsq.running{background:#2563eb}
 .wbar .w,.wsq.waiting{background:var(--brand)}
 .wbar .f,.wsq.failed{background:#d97706}
-.wnow{margin-top:10px;display:grid;gap:4px}
+.wnow{margin-top:10px;display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
 .wnow div{font-size:14px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wnow b{color:var(--ink)}
 .sp{font-size:14px;font-weight:700;padding:1px 10px;border-radius:99px;white-space:nowrap;background:var(--surface-2);color:var(--ink-2)}
@@ -5736,7 +5736,7 @@ body{--rail-w:256px}
     syncSig(box,shown,p=>p.id,p=>JSON.stringify([p,p.id===planSel]),planItem);
   }
   async function renderPlans(){
-    await loadPlans();if(view!=='plans')return;renderPlanList();
+    await Promise.all([loadPlans(),loadPlanPeople()]);if(view!=='plans')return;renderPlanList();
     const nb=$('#plan-notify');if(!nb.firstChild)nb.appendChild(notifyCard());
     if(!planSel&&planShown().length)planSel=planShown()[0].id;
     if(planSel)await openPlan(planSel,true);else{$('#plan-detail').textContent='';}
@@ -5858,6 +5858,11 @@ body{--rail-w:256px}
   }
   function stepBody(s){
     const p=planCur,b=h('div','pbody'),issued=p.status==='issued',canAct=issued&&(s.mine||p.convener_view)&&s.status!=='done';
+    if(canAct&&!s.mine){
+      const who=(p.roster||[]).find(x=>x.name===s.owner),accounts=(planPeople&&planPeople.people)||[];
+      if(who&&who.kind==='agent')b.appendChild(h('p','pm',(who.display||who.name)+'是同事（AI）：按上面的「交給組員」讓群組去做，或由你代為回報。'));
+      else if(who&&accounts.length&&!accounts.some(a=>a.name===s.owner))b.appendChild(h('p','pm',(who.display||who.name)+'沒有帳號，看不到這份計畫；這一步的進度由你代為回報。'));
+    }
     if(s.done_when.length){
       b.appendChild(h('h4',null,'完成標準'+(canAct?'（全部勾選才能按完成）':'')));
       const ul=h('div','pcrit');
