@@ -2,6 +2,15 @@
 
 中文 | English below
 
+## 2.5.1 — 2026-12-23
+
+- 群組切到「過程紀錄」時，頂列不再變窄，「工作／過程紀錄」不會被擠成兩行。
+- 群組的工作畫面在組員回報時不再自己往下捲，深色頁首的數字一直看得到。
+
+**English**
+
+- Group header keeps full width in the log view; the work view no longer auto-scrolls while members report.
+
 ## 2.5.0 — 2026-12-23
 
 開會可以直接產出給人執行的行動計畫。

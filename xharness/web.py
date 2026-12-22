@@ -3577,8 +3577,8 @@ body:not(.view-plans) #plans{display:none}
 .dempty ol{margin:8px 0 14px;padding-left:22px}
 .dempty .acts{display:flex;gap:8px;flex-wrap:wrap}
 /* a group's own work, in place of the thread */
-.convseg{display:inline-flex;gap:2px;background:var(--surface-2);border-radius:11px;padding:3px}
-.convseg button{border:0;background:transparent;font:inherit;font-size:15px;font-weight:600;padding:5px 12px;border-radius:9px;cursor:pointer;color:var(--ink-2)}
+.convseg{display:inline-flex;flex:none;gap:2px;background:var(--surface-2);border-radius:11px;padding:3px}
+.convseg button{border:0;background:transparent;font:inherit;font-size:15px;font-weight:600;white-space:nowrap;padding:5px 12px;border-radius:9px;cursor:pointer;color:var(--ink-2)}
 .convseg button.on{background:var(--surface);color:var(--ink);box-shadow:var(--shadow-xs)}
 body.work-on .thread,body.work-on .goalwrap{display:none}
 body:not(.work-on) .workview,body.landing .workview{display:none}
@@ -3589,7 +3589,7 @@ body:not(.work-on) .workview,body.landing .workview{display:none}
 .wv-head .row{position:relative;display:flex;gap:18px;align-items:flex-end;flex-wrap:wrap}
 .wv-head .eyebrow{color:#ffb3b6;font-size:15px;font-weight:700}
 .wv-head h2{margin:2px 0 0;font-size:22px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-body.work-on .conv-head{max-width:none}
+body.work-on .conv-head,.conv-head:has(#conv-seg:not([hidden])){max-width:none}
 .wv-head .lead{font-size:16px;color:#c3ccd5;margin-top:2px}
 .wv-kpi{display:flex;gap:8px;flex-wrap:wrap}
 .wv-kpi div{background:rgba(255,255,255,.08);border-radius:12px;padding:6px 14px;min-width:88px}
@@ -3742,8 +3742,7 @@ body{--rail-w:280px}
   .whobtn{padding:4px}
   .conv-head{padding:8px 12px}
   .conv-head .use{display:none}
-  .convseg{flex:none}
-  .convseg button{white-space:nowrap;padding:5px 9px}
+  .convseg button{padding:5px 9px}
   .conv-head .pill,#btn-export,#btn-del{display:none}
   .wv-head{padding:16px}
   .wv-kpi{flex-wrap:nowrap;width:100%;gap:6px}
@@ -4278,7 +4277,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     if(s<60)return '剛剛';if(s<3600)return Math.floor(s/60)+'分鐘前';if(s<86400)return Math.floor(s/3600)+'小時前';
     const d=new Date(ts*1000);return (d.getMonth()+1)+'/'+d.getDate();}
   function stickBottom(){const near=scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight<160;return near;}
-  function toBottom(force){if(force||stickBottom())scroller.scrollTop=scroller.scrollHeight;}
+  function toBottom(force){if(force||(stickBottom()&&!document.body.classList.contains('work-on')))scroller.scrollTop=scroller.scrollHeight;}
 
   // ---- theme and the glass top bar -------------------------------------------
   const root=document.documentElement;
