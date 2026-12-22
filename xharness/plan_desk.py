@@ -217,6 +217,14 @@ class PlanDesk:
         self.store.save(plan, user or "召集人", "結案")
         return plans.public(plan, user)
 
+    def delete(self, plan_id: str, user: str | None) -> dict[str, Any]:
+        plan = self.load(plan_id, user)
+        self._convener(plan, user)
+        if plan.get("status") == "issued":
+            raise PlanError("執行中的計畫不能刪除；先結案，或重開會議修訂。")
+        self.store.delete(plan_id)
+        return {"deleted": plan_id}
+
     def reopen(self, plan_id: str, principal: Any, body: dict[str, Any]) -> dict[str, Any]:
         user = getattr(principal, "name", None)
         plan = self.load(plan_id, user)

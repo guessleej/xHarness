@@ -2270,7 +2270,7 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                             raise PlanError("沒有帳號時，通知照頻道的設定送出。")
                         app.channels.bind_person(user, str(body.get("channel") or ""), str(body.get("target") or "").strip()[:80])
                         result = app.channels.person_options(user)
-                    elif len(rest) == 2 and rest[1] in ("edit", "issue", "close"):
+                    elif len(rest) == 2 and rest[1] in ("edit", "issue", "close", "delete"):
                         result = getattr(desk, rest[1])(rest[0], user, body) if rest[1] == "edit" else \
                             getattr(desk, rest[1])(rest[0], user)
                     elif len(rest) == 2 and rest[1] in ("reopen", "delegate"):
@@ -5776,6 +5776,9 @@ body{--rail-w:256px}
         if(await planAct('/'+p.id+'/close',{},b,'已結案'))renderPlans();});
     }
     btn('匯出Markdown','quiet',()=>planDownload('md'));btn('匯出Word','quiet',()=>planDownload('docx'));
+    if(conv&&p.status!=='issued')btn('刪除','quiet',async b=>{
+      if(!await askConfirm('刪除「'+p.title+'」？','計畫、舊版本與附件會一起刪掉，不能復原。','刪除'))return;
+      if(await planAct('/'+p.id+'/delete',{},b,'已刪除')){planSel='';planCur=null;renderPlans();}});
     head.appendChild(acts);
     const slot=h('div');slot.id='plan-slot';head.appendChild(slot);
     box.appendChild(head);

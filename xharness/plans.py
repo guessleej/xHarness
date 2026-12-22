@@ -17,6 +17,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import threading
 import time
 import zipfile
@@ -498,6 +499,12 @@ class PlanStore:
             except (OSError, ValueError):
                 continue
         return out
+
+    def delete(self, plan_id: str) -> None:
+        """The plan, its earlier versions and its attachments."""
+        with self.lock:
+            os.remove(self._path(plan_id))
+            shutil.rmtree(os.path.join(self.root, plan_id), ignore_errors=True)
 
     def attach(self, plan_id: str, step_id: str, filename: str, data: bytes) -> dict[str, Any]:
         safe = re.sub(r"[^\w.\-\u4e00-\u9fff]", "_", os.path.basename(filename))[:80] or "file"

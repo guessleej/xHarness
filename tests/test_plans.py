@@ -335,3 +335,16 @@ def test_routes_export_and_refuse(desk, tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_only_drafts_and_closed_plans_can_be_deleted(desk):
+    app, _, _ = desk
+    plan_id = meet(app)
+    app.plan_desk.issue(plan_id, "alice")
+    with pytest.raises(PlanError, match="不能刪除"):
+        app.plan_desk.delete(plan_id, "alice")
+    with pytest.raises(PermissionError):
+        app.plan_desk.delete(plan_id, "bob")
+    app.plan_desk.close(plan_id, "alice")
+    app.plan_desk.delete(plan_id, "alice")
+    assert app.plan_desk.listing("alice")["items"] == []
