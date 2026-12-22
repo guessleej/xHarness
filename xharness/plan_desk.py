@@ -104,7 +104,7 @@ class PlanDesk:
         else:
             plan = self.store.create(draft, conv.user or "", {"conv": conv.id, "session": conv.session_id,
                                                                "room": draft.get("room", "")})
-        conv.push({"type": "plan", "id": plan["id"], "title": plan.get("title", ""), "steps": len(plan["steps"]),
+        conv.push({"type": "action_plan", "id": plan["id"], "title": plan.get("title", ""), "steps": len(plan["steps"]),
                    "problems": len(plans.check(plan)), "revised": current is not None})
         if conv.user:
             self.notify([conv.user], "行動計畫草稿待確認", f"會議產出「{plan.get('title')}」的草稿（{len(plan['steps'])}步），"

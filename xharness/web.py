@@ -4607,7 +4607,7 @@ body{--rail-w:256px}
     else if(t==='goal')goalEvent(ev);
     else if(t==='job')jobEvent(ev);
     else if(t==='attached')addNote('已附加：'+ev.files.join('、'),'file');
-    else if(t==='plan')addNote((ev.revised?'修訂後的':'')+'行動計畫草稿已產出（'+ev.steps+'步'+(ev.problems?'，程式核對出'+ev.problems+'個問題要先修正':'，程式核對通過')+'），到「工作」的「行動計畫」確認後發出。','file');
+    else if(t==='action_plan'){loadPlans();addNote((ev.revised?'修訂後的':'')+'行動計畫草稿已產出（'+ev.steps+'步'+(ev.problems?'，程式核對出'+ev.problems+'個問題要先修正':'，程式核對通過')+'），到「工作」的「行動計畫」確認後發出。','file');}
     else if(t==='reminders'){reminders=ev.items||[];renderJobs();}
     else if(t==='agents'){agents=ev.items||[];renderAgents();}
     else if(t==='route'){
@@ -6441,6 +6441,7 @@ body{--rail-w:256px}
     }
     $('#nav-admin').hidden=!admin;
     if(admin)api('/api/superagent').then(agBadge).catch(()=>{});
+    loadPlans();
     buildRail();
     refreshQuota();
   }

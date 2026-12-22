@@ -231,7 +231,10 @@ def desk(tmp_path, monkeypatch):
 def meet(app):
     opened = app.plan_desk.meet(ALICE, {"topic": "招生分析怎麼做", "roster": [{"name": "alice"}, {"name": "bob"}],
                                         "participants": ["a", "b"], "rounds": 1})
-    wait_idle(app.get(opened["conv"]))
+    conv = app.get(opened["conv"])
+    wait_idle(conv)
+    # "plan" is taken: it switches plan mode on and off in the page.
+    assert [e["type"] for e in conv.events if "plan" in e["type"]] == ["action_plan"]
     return app.plan_desk.listing("alice")["items"][0]["id"]
 
 
