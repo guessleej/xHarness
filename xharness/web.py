@@ -5888,7 +5888,7 @@ body{--rail-w:256px}
     const form=document.createElement('form');form.autocomplete='off';
     const act=formRow(form,'要做什麼',Object.assign(h('input','field'),{value:s?s.action:'',maxLength:300,placeholder:'例：整理近三年各系招生資料'}));
     const own=Object.assign(h('select','field'));[{name:'待指派'}].concat(p.roster||[]).forEach(r=>{const o=h('option',null,(r.display||r.name)+(r.role?'・'+r.role:''));o.value=r.name;own.appendChild(o);});
-    own.value=s?s.owner:'待指派';formRow(form,'負責人',own,(p.roster||[]).length?'只能從人員名單挑；名單在「修改計畫資訊」裡改。':'這份計畫沒有人員名單，負責人先寫待指派。');
+    own.value=s?s.owner:'待指派';formRow(form,'負責人',own,(p.roster||[]).length?'只能從人員名單挑；名單在「修改計畫資訊」裡改。':'這份計畫還沒有人員名單；先到「修改計畫資訊」加上執行的人，才能指派。');
     const after=h('div','gpick'),others=p.steps.filter(x=>!s||x.id!==s.id);
     others.forEach(x=>{const l=h('label'),c=h('input');c.type='checkbox';c.value=x.id;c.checked=!!(s&&s.after.includes(x.id));l.append(c,document.createTextNode('第'+x.n+'步'));after.appendChild(l);});
     if(others.length)formRow(form,'要先完成',after);

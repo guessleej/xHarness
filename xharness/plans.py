@@ -143,7 +143,9 @@ def check(plan: dict[str, Any]) -> list[dict[str, str]]:
     for step in steps:
         if not step["action"]:
             add(step, "action", "沒有寫要做什麼。")
-        if step["owner"] != UNASSIGNED and step["owner"] not in names:
+        if step["owner"] == UNASSIGNED and step["state"] != "done":
+            add(step, "unassigned", "還沒有負責人。" if names else "還沒有負責人；先到「修改計畫資訊」加上執行的人。")
+        elif step["owner"] != UNASSIGNED and step["owner"] not in names:
             add(step, "owner", f"負責人「{step['owner']}」不在人員名單裡。")
         if not step["done_when"]:
             add(step, "done_when", "沒有寫完成標準（做到什麼程度算完成）。")
@@ -330,7 +332,7 @@ def draft_from_meeting(setup: dict[str, Any], transcript: list[dict[str, Any]], 
                f"沒做完的步驟可以改、拆、刪或新增，沿用原id表示同一步）：\n{progress_brief(current)}\n\n" if current else "")
             + f"會議結論：\n{summary}\n\n逐字紀錄：\n" + "\n".join(line(e) for e in transcript))
     ask = (base + "\n\n把這場會議的結論寫成一份給人執行的行動計畫。只回JSON，格式：\n" + PLAN_SHAPE +
-           "\n規則：每一步的動作動詞開頭；負責人只能寫名單上的代號，或「待指派」；期限在期限範圍內，"
+           "\n規則：每一步的動作動詞開頭；" + ("每一步都要照角色從名單挑一位負責人，只能寫名單上的代號；" if roster else "負責人一律寫「待指派」；") + "期限在期限範圍內，"
            "而且不早於前置步驟；完成標準要能檢查；proposed_by寫逐字紀錄裡實際提出這一步的發言者與輪次。"
            "不要加入會議裡沒有人提過的步驟或數字；查不到出處的數字放進open。")
     system = "You turn a meeting into an action plan. Reply with JSON only. Be faithful to the transcript."
@@ -343,7 +345,8 @@ def draft_from_meeting(setup: dict[str, Any], transcript: list[dict[str, Any]], 
     data = _parse(moderator(system, ask))
     plan = assemble(data)
     problems = check(plan)
-    if problems and data:
+    # With no roster the moderator cannot name anyone: that one is for the convener, not a rewrite.
+    if data and any(roster or p["kind"] != "unassigned" for p in problems):
         retry = (ask + "\n\n你上一版有這些問題，請修正後重寫整份JSON：\n" +
                  "\n".join(f"- {p['text']}" for p in problems) +
                  "\n\n上一版：\n" + json.dumps(_encode(data, back), ensure_ascii=False))

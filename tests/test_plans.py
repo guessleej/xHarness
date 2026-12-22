@@ -40,8 +40,12 @@ def test_owner_off_roster_and_missing_criteria_are_caught():
     assert "陌生人" in plans.check(plan)[0]["text"]
 
 
-def test_unassigned_owner_is_allowed():
-    assert plans.check(plan_of(step("S1", owner=plans.UNASSIGNED))) == []
+def test_a_step_nobody_owns_cannot_be_issued():
+    problems = plans.check(plan_of(step("S1", owner=plans.UNASSIGNED)))
+    assert [p["kind"] for p in problems] == ["unassigned"]
+    done = step("S1", owner=plans.UNASSIGNED)
+    done["state"] = "done"
+    assert plans.check(plan_of(done)) == []
 
 
 def test_cycle_is_named_once():
@@ -129,8 +133,22 @@ def test_made_up_owner_is_kept_so_the_check_flags_it():
 
 def test_no_roster_means_unassigned():
     reply = json.dumps({"steps": [{"id": "S1", "action": "a", "owner": "張三", "done_when": ["x"]}]})
-    draft = plans.draft_from_meeting({}, [], "", lambda s, p: reply, lambda t: [], str)
-    assert draft["steps"][0]["owner"] == plans.UNASSIGNED and draft["problems"] == []
+    asked = []
+    draft = plans.draft_from_meeting({}, [], "", lambda s, p: asked.append(p) or reply, lambda t: [], str)
+    assert draft["steps"][0]["owner"] == plans.UNASSIGNED
+    # Nobody to pick from: the convener assigns, the moderator is not asked to rewrite.
+    assert [p["kind"] for p in draft["problems"]] == ["unassigned"] and len(asked) == 1
+
+
+def test_with_a_roster_the_moderator_is_sent_back_to_assign():
+    replies = [{"steps": [{"id": "S1", "action": "a", "owner": "待指派", "done_when": ["x"]}]},
+               {"steps": [{"id": "S1", "action": "a", "owner": "成員1", "done_when": ["x"]}]}]
+    asked = []
+    draft = plans.draft_from_meeting({"roster": [{"name": "王小明", "role": "分析"}]}, [], "",
+                                     lambda s, p: asked.append(p) or json.dumps(replies[len(asked) - 1]),
+                                     lambda t: [], str)
+    assert draft["steps"][0]["owner"] == "王小明" and draft["problems"] == []
+    assert "還沒有負責人" in asked[1] and "王小明" not in asked[1]
 
 
 def test_unsourced_numbers_go_to_open():
