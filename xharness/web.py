@@ -5565,7 +5565,7 @@ body{--rail-w:256px}
     rs.forEach(r=>{const li=$('#rail-list').querySelector('.ri[data-id="'+r.it.id+'"]');if(!li)return;
       const cls='ri'+(r.state?' '+r.state:'')+(isOn(r.it.id)?' on':'');if(li.className!==cls)li.className=cls;
       const s=li.querySelector('.rl-s');if(s.textContent!==r.label)s.textContent=r.label;
-      if(setup&&!r.it.extra&&r.state!=='skip'){total++;if(r.state==='done')done++;else if(!next&&r.state==='now')next=r;}});
+      if(setup&&!r.it.extra&&!r.it.optional&&r.state!=='skip'){total++;if(r.state==='done')done++;else if(!next&&r.state==='now')next=r;}});
     const sum=setup&&total?done+'/'+total+'步完成':'';if($('#rail-sum').textContent!==sum)$('#rail-sum').textContent=sum;
     paintNext(rs,setup,done,total,next);
   }
