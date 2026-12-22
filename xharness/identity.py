@@ -128,6 +128,7 @@ class UserStore:
     settings: dict[str, Any] = field(default_factory=dict)
     path: str | None = None
     _tokens: dict[str, tuple[str, float]] = field(default_factory=dict, init=False)
+    _tokens_loaded: bool = field(default=False, init=False)
     _attempts: dict[str, _Attempts] = field(default_factory=dict, init=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
 
@@ -216,8 +217,8 @@ class UserStore:
             return {}
         return data if isinstance(data, dict) else {}
 
-    def _write(self, data: dict[str, dict[str, Any]]) -> None:
-        path = self._file()
+    def _write(self, data: dict[str, Any], path: str | None = None) -> None:
+        path = path or self._file()
         os.makedirs(os.path.dirname(path), exist_ok=True)
         temporary = f"{path}.tmp"
         # Create with 0600 from the start: the hash file must never exist
@@ -361,11 +362,42 @@ class UserStore:
             return False, "the directory could not be reached"
 
     # --- session tokens ---------------------------------------------------
+    # Sessions outlive a restart, so a redeploy does not sign everyone out. Only a
+    # SHA-256 of each token is kept, in a 0600 file: reading it does not let anyone
+    # sign in.
+    def _sessions_file(self) -> str:
+        return self._file() + ".sessions"
+
+    @staticmethod
+    def _digest(token: str) -> str:
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    def _load_tokens(self) -> None:
+        if self._tokens_loaded:
+            return
+        self._tokens_loaded = True
+        try:
+            with open(self._sessions_file(), encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, json.JSONDecodeError):
+            return
+        if isinstance(data, dict):
+            for key, value in data.items():
+                if isinstance(value, list) and len(value) == 2:
+                    self._tokens[key] = (str(value[0]), float(value[1]))
+
+    def _save_tokens(self) -> None:
+        try:
+            self._write({key: list(value) for key, value in self._tokens.items()}, self._sessions_file())
+        except OSError as error:
+            print(f"[xharness] could not save sign-in sessions: {error}", file=sys.stderr)
+
     def issue(self, user: User) -> str:
         token = secrets.token_urlsafe(TOKEN_BYTES)
         with self._lock:
             self._expire()
-            self._tokens[token] = (user.name, time.time() + self.session_seconds)
+            self._tokens[self._digest(token)] = (user.name, time.time() + self.session_seconds)
+            self._save_tokens()
         return token
 
     def resolve(self, token: str) -> User | None:
@@ -373,7 +405,7 @@ class UserStore:
             return None
         with self._lock:
             self._expire()
-            entry = self._tokens.get(token)
+            entry = self._tokens.get(self._digest(token))
         if entry is None:
             return None
         stored = self._read().get(entry[0], {})
@@ -384,14 +416,21 @@ class UserStore:
 
     def revoke(self, token: str) -> None:
         with self._lock:
-            self._tokens.pop(token, None)
+            self._load_tokens()
+            if self._tokens.pop(self._digest(token), None):
+                self._save_tokens()
 
     def revoke_user(self, name: str) -> None:
         with self._lock:
-            for token in [key for key, (owner, _) in self._tokens.items() if owner == name]:
-                self._tokens.pop(token, None)
+            self._load_tokens()
+            gone = [key for key, (owner, _) in self._tokens.items() if owner == name]
+            for key in gone:
+                self._tokens.pop(key, None)
+            if gone:
+                self._save_tokens()
 
     def _expire(self) -> None:
+        self._load_tokens()
         now = time.time()
         for token in [key for key, (_, expiry) in self._tokens.items() if expiry <= now]:
             self._tokens.pop(token, None)

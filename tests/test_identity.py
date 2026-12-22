@@ -128,3 +128,16 @@ def test_audit_records_outcomes_without_secrets(store):
 def test_disabled_store_is_inert(tmp_path, monkeypatch):
     monkeypatch.setenv("XHARNESS_HOME", str(tmp_path))
     assert UserStore({}).enabled is False
+
+
+def test_session_survives_restart_and_token_is_not_on_disk(store, tmp_path):
+    store.add("alice", "a-long-password")
+    user, _ = store.authenticate("alice", "a-long-password")
+    token = store.issue(user)
+    sessions = tmp_path / "users.json.sessions"
+    assert token not in sessions.read_text()
+    assert os.stat(sessions).st_mode & 0o777 == 0o600
+    again = UserStore(store.settings)
+    assert again.resolve(token).name == "alice"
+    again.revoke(token)
+    assert UserStore(store.settings).resolve(token) is None
