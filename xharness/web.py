@@ -5599,10 +5599,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     let d;try{d=await api('/api/desk');}catch(e){return;}
     if(view!=='desk')return;
     setDeskBadge(d.waiting.length);
-    heroTiles($('#desk-tiles'),[{icon:'bell',hue:'red',n:d.waiting.length,label:'件事等你判斷',hot:d.waiting.length>0},
-      {icon:'work',hue:'blue',n:d.work.length,label:'件工作進行中'},
-      {icon:'plan',hue:'green',n:railFacts.plans,label:'份計畫進行中',go:()=>go('plans')},
-      {icon:'group',hue:'violet',n:railFacts.groups,label:'個群組',go:()=>go('chat')}]);
+    deskSeen=d;deskTiles();
     syncKeyed($('#desk-wait'),d.waiting,x=>x.kind+':'+x.conv+':'+x.id,x=>PKIND[x.kind]?planTodo(x):decideCard(x,x.conv,()=>setTimeout(renderDesk,250)),
       ()=>h('div','dq-empty','現在沒有要你判斷的事。組員遇到規則沒寫到的狀況，會在這裡等你。'));
     const box=$('#desk-work');
@@ -6217,7 +6214,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   const ADM=['mdl','usr','ch','tls','sec','rep'];
   const VERDICT={pass:'通過',warn:'有建議事項',fail:'有必須修正的項目'};
   const lastIn={};
-  let area='',admTab='mdl',railFacts={},adminFactsAt=0;
+  let area='',admTab='mdl',railFacts={},adminFactsAt=0,deskSeen=null;
   function factOf(id){
     const f=railFacts;
     switch(id){
@@ -6333,7 +6330,15 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       el.style.setProperty('--c',HUE[t.hue]);el.classList.toggle('hot',!!t.hot);el.onclick=t.go||null;
       if(n.textContent!==v)n.textContent=v;if(l.textContent!==t.label)l.textContent=t.label;});
   }
-  function setFacts(part){let changed=false;for(const k in part){if(railFacts[k]!==part[k]){railFacts[k]=part[k];changed=true;}}if(changed)paintRail();}
+  // Plans and groups come from other polls; the desk tiles follow them as they arrive.
+  function deskTiles(){
+    if(!deskSeen)return;const d=deskSeen,f=railFacts;
+    heroTiles($('#desk-tiles'),[{icon:'bell',hue:'red',n:d.waiting.length,label:'件事等你判斷',hot:d.waiting.length>0},
+      {icon:'work',hue:'blue',n:d.work.length,label:'件工作進行中'},
+      {icon:'plan',hue:'green',n:f.plans==null?'—':f.plans,label:'份計畫進行中',go:()=>go('plans')},
+      {icon:'group',hue:'violet',n:f.groups==null?'—':f.groups,label:'個群組',go:()=>go('chat')}]);
+  }
+  function setFacts(part){let changed=false;for(const k in part){if(railFacts[k]!==part[k]){railFacts[k]=part[k];changed=true;}}if(changed){paintRail();deskTiles();}}
   async function loadAdminFacts(force){
     if(!admin||(!force&&Date.now()-adminFactsAt<30000))return;adminFactsAt=Date.now();
     const [m,u,c,t,x]=await Promise.allSettled(['/api/model-providers','/api/users','/api/channels','/api/tls','/api/security-check'].map(p=>api(p)));
