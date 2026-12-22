@@ -6,6 +6,7 @@ from __future__ import annotations
 import sys
 import threading
 import time
+from datetime import datetime
 from typing import Any
 
 from . import plans
@@ -15,6 +16,10 @@ from .tools import ToolContext
 PLAN_TICK_SECONDS = 600
 RESULT_CHARS = 4000
 RUNTIME = ("state", "result", "checked", "files", "stuck_reason", "done_at", "done_by", "task", "sent")
+
+
+def _now() -> str:
+    return datetime.now(plans.TAIPEI).strftime("%Y-%m-%d %H:%M")
 
 
 class PlanError(ValueError):
@@ -329,7 +334,7 @@ class PlanDesk:
             ticked = step["checked"] + [False] * (len(step["done_when"]) - len(step["checked"]))
             if not all(ticked):
                 raise PlanError("完成標準還沒全部勾選。")
-            step.update(state="done", done_at=time.strftime("%Y-%m-%d %H:%M"), done_by=user or "", stuck_reason="")
+            step.update(state="done", done_at=_now(), done_by=user or "", stuck_reason="")
             if step.get("task"):
                 step["task"]["state"] = "accepted"
             why = "完成"
@@ -364,7 +369,7 @@ class PlanDesk:
         if len(step["files"]) >= 10:
             raise PlanError("一個步驟最多10個附件。")
         info = self.store.attach(plan_id, step_id, filename, data)
-        step["files"].append({**info, "by": user or "", "at": time.strftime("%Y-%m-%d %H:%M")})
+        step["files"].append({**info, "by": user or "", "at": _now()})
         self.store.save(plan, user or "負責人", "附加檔案")
         return plans.public(plan, user)
 

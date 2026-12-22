@@ -3467,6 +3467,7 @@ body:not(.view-plans) #plans{display:none}
 .ptag{font-size:14px;background:var(--surface-2);border-radius:99px;padding:0 9px;color:var(--ink-2)}
 .ptag.hot{background:var(--tint-2);color:var(--brand-dk)}
 .pbody{padding:2px 4px 14px 48px;font-size:15px}
+.pbody textarea.field{width:100%;box-sizing:border-box}
 .pbody h4{margin:12px 0 4px;font-size:15px;color:var(--ink-2)}
 .pbody p{margin:0}
 .pres{white-space:pre-wrap;word-break:break-word;background:var(--surface-2);border-radius:10px;padding:8px 12px;max-height:240px;overflow:auto}
@@ -5729,7 +5730,7 @@ body{--rail-w:256px}
   }
   async function planAct(path,body,btn,okText){
     if(btn)btn.disabled=true;planBusy=true;
-    try{const r=await planReq(path,body||{});if(okText)toast(okText);return r;}
+    try{const r=await planReq(path,body||{});if(okText)toast(okText);loadPlans().then(()=>{if(view==='plans')renderPlanList();});return r;}
     catch(e){toast(e.message,true);return null;}
     finally{planBusy=false;if(btn)btn.disabled=false;}
   }
@@ -5839,7 +5840,7 @@ body{--rail-w:256px}
     let res=null;
     if(canAct||(issued&&s.status==='done'&&(s.mine||p.convener_view))){res=h('textarea','field');res.rows=3;res.maxLength=4000;res.value=s.result||'';res.placeholder='做了什麼、成果放在哪裡';res.setAttribute('aria-label','這一步的結果');b.appendChild(res);}
     else b.appendChild(h('div','pres',s.result||(p.status==='draft'?'計畫發出之後，負責人在這裡回報。':'還沒有回報。')));
-    if(s.done_at)b.appendChild(h('div','pm',(s.done_by||'')+'於'+s.done_at+'完成'));
+    if(s.done_at)b.appendChild(h('div','pm',whoName(s.done_by||'')+'於'+s.done_at+'完成'));
     if(s.files.length){const fl=h('div','pfiles');s.files.forEach(f=>{const a=h('button','linkbtn',f.name);a.type='button';a.onclick=()=>planFile(f);fl.appendChild(a);});b.append(h('h4',null,'附件'),fl);}
     const err=h('div','err'),acts=h('div','acts');
     const btn=(text,cls,fn)=>{const x=h('button','btn sm'+(cls?' '+cls:''),text);x.type='button';x.onclick=()=>fn(x);acts.appendChild(x);return x;};
@@ -5895,7 +5896,8 @@ body{--rail-w:256px}
       const r=await planAct('/'+p.id+'/edit',{steps,why:s?'修改第'+s.n+'步':'新增步驟'},go,'已儲存');
       if(r){planCur=Object.assign({},planCur,r);if(!s)planOpen='';drawPlan();}};
     imeGuard([act,needs]);
-    (anchor.closest('.pbody')||anchor).after(f);act.focus();
+    document.querySelectorAll('#plans .pform.editing').forEach(x=>x.remove());
+    (anchor.closest('.plist-steps')||anchor).after(f);f.scrollIntoView({block:'nearest'});act.focus({preventScroll:true});
   }
   function rosterPicker(initial,people){
     const box=h('div','proster'),rows=[];

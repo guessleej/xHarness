@@ -353,6 +353,13 @@ def test_routes_export_and_refuse(desk, tmp_path):
         server.server_close()
 
 
+def test_nobody_is_up_before_the_plan_is_issued():
+    plan = {**plan_of(step("S1", owner="alice"), roster=("alice",)), "id": "p1", "status": "draft"}
+    assert plans.summary_row(plan, "alice")["my_now"] == 0
+    plan["status"] = "issued"
+    assert plans.summary_row(plan, "alice")["my_now"] == 1
+
+
 def test_only_drafts_and_closed_plans_can_be_deleted(desk):
     app, _, _ = desk
     plan_id = meet(app)

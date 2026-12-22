@@ -568,7 +568,7 @@ def summary_row(plan: dict[str, Any], user: str | None) -> dict[str, Any]:
             "status_label": STATUS_NAMES.get(plan.get("status", ""), ""), "version": plan.get("version", 1),
             "convener": plan.get("convener") or "", "updated": plan.get("updated", 0),
             "progress": progress(plan), "is_convener": is_convener(plan, user),
-            "my_now": sum(1 for s in mine if view[s["id"]]["status"] == "now"),
+            "my_now": sum(1 for s in mine if view[s["id"]]["status"] == "now") if plan.get("status") == "issued" else 0,
             "my_total": len(mine)}
 
 
