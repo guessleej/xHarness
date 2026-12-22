@@ -2,7 +2,7 @@
 
 中文 | English below
 
-## 未發布
+## 2.5.0 — 2026-12-23
 
 開會可以直接產出給人執行的行動計畫。
 
@@ -24,9 +24,17 @@
 - **草稿與已結案的計畫可以刪除**，執行中的要先結案。
 - **匯出Markdown與Word**，服務使用報告多一段「會議與行動計畫」：產出幾份、發出幾份、完成率、逾期與卡住的步驟。計畫存在`~/.xharness/plans/`，一份計畫一個檔，舊版本另存。
 
+介面重新排版：
+
+- **寬螢幕撐滿**：白色頂列與左側目錄，內容不再只占中間一千多像素；每頁頂端是深色頁首，放這一頁的實際數字（調度台：等你判斷、進行中、計畫、群組；交談、行動計畫、機器頁各自的統計）。數字隨資料更新，還沒載到時顯示「—」，不會先閃0。
+- **調度台先列「等你判斷」**，沒有工作在跑時改成四步起步說明。
+- **交談清單分區成卡**，寬螢幕並排；頭像換成較鮮明、彼此分得開的顏色。會議交談改顯示中文的「會議結論」與「發言紀錄」，不再出現英文的工具開頭。
+- **字放大一級**；機密防護檢查寬螢幕排兩欄，機器頁的任務清單在區塊內捲動，筆電寬度每頁在2.1屏以內。
+
 **English**
 
 - **Action plans**: a meeting opened from the new 行動計畫 page (or the `discussion` tool's `plan` argument) ends in a draft plan with numbered steps, owners from the roster, predecessors, due dates and completion criteria. The program checks owners, cycles, dates and criteria; roster names never reach the model. The convener issues it; owners report done or stuck; a stuck plan goes back to a meeting that may change only unfinished steps. Steps can be handed to a group. Per-person notifications, Markdown and Word export, and a usage-report section.
+- **Layout**: white top bar and directory, content fills wide screens, a dark page header with live stat tiles on every page; the desk lists decisions first; conversation sections are cards; meeting conversations show Chinese minutes; type one step larger.
 
 ## 2.4.0 — 2026-12-13
 
