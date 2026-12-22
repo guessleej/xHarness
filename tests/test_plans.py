@@ -334,6 +334,11 @@ def test_work_handed_to_a_group_comes_back_for_the_convener(desk):
     step = app.plan_desk.store.get(plan_id)["steps"][0]
     assert step["result"] == "整理好了" and step["state"] == "todo" and step["task"]["state"] == "returned"
     assert [w["kind"] for w in app.plan_desk.waiting("alice")] == ["returned"]
+    told = []
+    app.send = lambda conv, text, **kw: told.append(text) or setattr(conv, "requests", conv.requests + 1) or True
+    app.plan_desk.delegate(plan_id, ALICE, {"steps": ["S1"], "conv": "g1", "note": "表裡少了112學年"})
+    assert "被召集人退回，原因：表裡少了112學年" in told[0]
+    assert app.plan_desk.store.get(plan_id)["steps"][0]["task"]["state"] == "running"
 
 
 def test_a_saved_group_is_opened_again_and_someone_elses_is_refused(desk):
@@ -524,3 +529,12 @@ def test_a_reopened_meeting_sees_no_names_even_where_a_step_mentions_one():
     plan["steps"][0].update(state="stuck", stuck_reason="李大華請假")
     brief = plans.progress_brief({**plan, "steps": plans.normalize_steps(plan["steps"])})
     assert "王小明" not in brief and "李大華" not in brief and "成員2" in brief
+
+
+def test_the_chat_poll_carries_the_plan_items_the_badge_counts(desk):
+    app, _, _ = desk
+    assert app.chat_list(ALICE)["plan_waiting"] == 0
+    plan_id = meet(app)
+    assert app.chat_list(ALICE)["plan_waiting"] == 1 and app.chat_list(BOB)["plan_waiting"] == 0
+    app.plan_desk.issue(plan_id, "alice")
+    assert app.chat_list(ALICE)["plan_waiting"] == len(app.plan_desk.waiting("alice")) == 1

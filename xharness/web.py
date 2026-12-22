@@ -1146,7 +1146,9 @@ class WebApp:
                               "title": "", "last": "", "time": None, "since": since, "state": "idle", "pending": 0,
                               "unread": False})
         sections = list(dict.fromkeys(["助手", "群組"] + [i["section"] for i in items] + ["外部頻道"]))
-        return {"sections": sections, "items": items, "limits": {"members": [chats.MIN_MEMBERS, chats.MAX_MEMBERS]}}
+        # The desk badge is drawn from this poll, so plan items count here too and it has one source.
+        return {"sections": sections, "items": items, "limits": {"members": [chats.MIN_MEMBERS, chats.MAX_MEMBERS]},
+                "plan_waiting": len(self.plan_desk.waiting(owner))}
 
     def delete_chats(self, viewer: Any, sessions: Any) -> int:
         """Remove the viewer's own chats; a chat still at work is refused so its log is not rewritten."""
@@ -3477,6 +3479,8 @@ body:not(.view-plans) #plans{display:none}
 .pbody h4{margin:12px 0 4px;font-size:15px;color:var(--ink-2)}
 .pbody p{margin:0}
 .pres{white-space:pre-wrap;word-break:break-word;background:var(--surface-2);border-radius:10px;padding:8px 12px;max-height:240px;overflow:auto}
+.pres.pback{white-space:normal;max-height:340px;padding:12px 16px;margin:0 0 6px;font-size:16px;animation:none}
+.pres.pback>:first-child{margin-top:0}
 .pstuck{color:var(--warn)}
 .pcrit{display:flex;flex-direction:column;gap:4px}
 .pcrit label{display:flex;gap:8px;align-items:flex-start}
@@ -5024,7 +5028,7 @@ body{--rail-w:256px}
   async function refreshTasks(){
     try{const [l,c]=await Promise.all([api('/api/conversations'),api('/api/chats')]);liveConvs=l;chatData=c;}catch(e){return;}
     const waiting=chatData.items.filter(it=>it.pending).length,unread=chatData.items.filter(it=>it.unread).length;
-    setDeskBadge(chatData.items.reduce((n,it)=>n+(it.pending||0),0)+planWaitN);
+    planWaitN=chatData.plan_waiting||0;setDeskBadge(chatData.items.reduce((n,it)=>n+(it.pending||0),0)+planWaitN);
     setFacts({chats:chatData.items.length,groups:chatData.items.filter(it=>it.section==='群組').length});
     const badge=$('#drawer-badge');badge.hidden=!(waiting+unread);badge.textContent=waiting+unread;
     const open=convSession&&chatData.items.find(it=>it.session===convSession);
@@ -5876,7 +5880,13 @@ body{--rail-w:256px}
     if(s.status==='stuck'&&s.stuck_reason)b.append(h('h4',null,'卡在哪裡'),h('p','pstuck',s.stuck_reason));
     b.appendChild(h('h4',null,'結果'));
     let res=null;
-    if(canAct||(issued&&s.status==='done'&&(s.mine||p.convener_view))){res=h('textarea','field');res.rows=3;res.maxLength=4000;res.value=s.result||'';res.placeholder='做了什麼、成果放在哪裡';res.setAttribute('aria-label','這一步的結果');b.appendChild(res);}
+    // What a group handed back is read before it is edited: rendered, with the text box one click away.
+    const back=canAct&&p.convener_view&&s.task&&s.task.state==='returned'&&!!s.result;
+    if(canAct||(issued&&s.status==='done'&&(s.mine||p.convener_view))){res=h('textarea','field');res.rows=3;res.maxLength=4000;res.value=s.result||'';res.placeholder='做了什麼、成果放在哪裡';res.setAttribute('aria-label','這一步的結果');
+      if(back){const shown=h('div','pres pback m-ai'),edit=h('button','linkbtn','改寫結果');shown.appendChild(md(s.result));edit.type='button';res.hidden=true;
+        edit.onclick=()=>{res.hidden=false;res.rows=10;shown.hidden=edit.hidden=true;res.focus();};
+        b.append(h('p','pm','「'+s.task.group+'」交回的結果。看過後勾選完成標準、按「完成這一步」；不能接受就按「退回重做」。'),shown,edit);}
+      b.appendChild(res);}
     else b.appendChild(h('div','pres',s.result||(p.status==='draft'?'計畫發出之後，負責人在這裡回報。':'還沒有回報。')));
     if(s.done_at)b.appendChild(h('div','pm',whoName(s.done_by||'')+'於'+s.done_at+'完成'));
     if(s.files.length){const fl=h('div','pfiles');s.files.forEach(f=>{const a=h('button','linkbtn',f.name);a.type='button';a.onclick=()=>planFile(f);fl.appendChild(a);});b.append(h('h4',null,'附件'),fl);}
@@ -5888,6 +5898,11 @@ body{--rail-w:256px}
       btn('儲存','',x=>send({action:'save',result:res.value,checked:checked()},x,'已儲存'));
       const done=btn('完成這一步','primary',x=>send({action:'done',result:res.value,checked:checked()},x,'這一步完成了'));
       if(s.status==='blocked')done.disabled=true;
+      if(back)btn('退回重做','',()=>{const f=h('div','pform editing'),t=h('textarea','field'),a=h('div','acts'),c=h('button','btn sm quiet','取消'),go=h('button','btn sm primary','退回');
+        t.rows=2;t.maxLength=600;t.placeholder='哪裡不行、要怎麼改；「'+s.task.group+'」會照這段重做';t.setAttribute('aria-label','退回的原因');c.type=go.type='button';
+        c.onclick=()=>f.remove();go.onclick=async()=>{if(!t.value.trim()){err.textContent='請寫退回的原因';return;}
+          const r=await planAct('/'+p.id+'/delegate',{steps:[s.id],conv:s.task.conv,session:s.task.session,note:t.value.trim()},go,'已退回給「'+s.task.group+'」');if(r)openPlan(p.id,true);};
+        imeGuard([t]);a.append(c,go);f.append(t,a);acts.after(f);t.focus();});
       btn('卡住了','',()=>{const f=h('div','pform editing'),t=h('textarea','field'),a=h('div','acts'),c=h('button','btn sm quiet','取消'),go=h('button','btn sm primary','送出');
         t.rows=2;t.maxLength=600;t.placeholder='卡在哪裡、缺什麼；召集人會看到，可能重開會議改計畫';t.setAttribute('aria-label','卡在哪裡');c.type=go.type='button';
         c.onclick=()=>f.remove();go.onclick=()=>send({action:'stuck',reason:t.value,result:res.value,checked:checked()},go,'已通知召集人');
