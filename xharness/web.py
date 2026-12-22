@@ -445,6 +445,7 @@ class WebApp:
             while not self._closing:
                 try:
                     self.tick_reminders()
+                    self.plan_desk.recover()
                     self.plan_desk.tick()
                 except Exception as error:  # noqa: BLE001 - the ticker must outlive a bad reminder
                     print(f"[xharness] reminders: {scrub(error)}", file=sys.stderr)
@@ -2275,6 +2276,9 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                             getattr(desk, rest[1])(rest[0], user)
                     elif len(rest) == 2 and rest[1] in ("reopen", "delegate"):
                         result = getattr(desk, rest[1])(rest[0], self.principal, body)
+                    elif len(rest) == 3 and rest[0] == "meetings" and rest[2] in ("retry", "dismiss"):
+                        action = f"meeting-{rest[2]}"
+                        result = desk.meeting_action(rest[1], self.principal, rest[2])
                     elif len(rest) == 3 and rest[1] == "steps":
                         result = desk.update_step(rest[0], rest[2], user, body)
                     else:
@@ -3093,7 +3097,7 @@ body.plan-on .composer{box-shadow:0 0 0 3px var(--warn-tint),var(--shadow)}
 
 /* ---- landing: what to do when nothing has happened yet ---------------------- */
 .landing{max-width:var(--col);margin:0 auto;padding:22px 24px 16px}
-.hero{position:relative;overflow:hidden;border-radius:22px;background:var(--hero);color:#e8eef3;padding:28px 30px 24px;isolation:isolate;animation:rise .5s var(--ease)}
+.hero{position:relative;overflow:hidden;overflow:clip;border-radius:22px;background:var(--hero);color:#e8eef3;padding:28px 30px 24px;isolation:isolate;animation:rise .5s var(--ease)}
 .hero .glow{position:absolute;inset:-60% -30% auto auto;width:520px;height:520px;border-radius:50%;z-index:-1;pointer-events:none;
   background:radial-gradient(closest-side,rgba(224,72,79,.26),transparent 70%);animation:drift 26s ease-in-out infinite}
 .hero .glow.b{inset:auto auto -70% -20%;background:radial-gradient(closest-side,rgba(57,135,229,.16),transparent 70%);animation-duration:32s;animation-direction:reverse}
@@ -3487,6 +3491,10 @@ body:not(.view-plans) #plans{display:none}
 .proster .pr-row{display:grid;grid-template-columns:auto 160px minmax(0,1fr);gap:8px;align-items:center;font-size:15px}
 .proster .pr-row .pn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pnote p{margin:0 0 8px}
+.pnote b{display:block;margin-bottom:4px;font-size:16px}
+#plan-meetings{max-height:none;overflow:visible;margin-bottom:8px}
+#plan-meetings:empty{display:none}
+#plan-meetings .pcard{margin:0}
 .pnote .acts,#plans .own{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 #plans .own .field{flex:1;min-width:140px}
 #plans .gpick{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:15px}
@@ -3693,7 +3701,7 @@ body{--rail-w:256px}
 }
 
 /* ---- page heads are the dark band: depth rhythm against the light content ----- */
-.page-head{position:relative;overflow:hidden;isolation:isolate;background:var(--hero);color:#e8eef3;border-radius:22px;
+.page-head{position:relative;overflow:hidden;overflow:clip;isolation:isolate;background:var(--hero);color:#e8eef3;border-radius:22px;
   padding:24px 28px 22px;margin-bottom:18px;box-shadow:var(--shadow-sm)}
 .page-head::before,.page-head::after{content:'';position:absolute;border-radius:50%;z-index:-1;pointer-events:none;animation:drift 26s ease-in-out infinite}
 .page-head::before{width:460px;height:460px;top:-70%;right:-8%;background:radial-gradient(closest-side,rgba(224,72,79,.24),transparent 70%)}
@@ -3952,6 +3960,7 @@ body{--rail-w:256px}
         <div class="plangrid">
           <aside class="plan-side">
             <div class="rbar"><span class="chipsel" id="plan-seg"><button class="on" data-pf="open">進行中</button><button data-pf="mine">我負責</button><button data-pf="closed">已結案</button></span></div>
+            <div class="plan-list" id="plan-meetings"></div>
             <div class="plan-list" id="plan-list"></div>
             <div id="plan-notify"></div>
           </aside>
@@ -5683,15 +5692,15 @@ body{--rail-w:256px}
   // ---- action plans -----------------------------------------------------------------------------
   // A meeting ends in a draft; the convener fixes what the program flagged and issues it. Each owner
   // works their steps in order, ticks the completion criteria, or says where they are stuck.
-  const PKIND={plan:'會議產出的計畫草稿，確認後發出',step:'輪到你做的步驟',returned:'組員交回結果，等你確認',stuck:'有步驟卡住了'};
+  const PKIND={plan:'會議產出的計畫草稿，確認後發出',step:'輪到你做的步驟',returned:'組員交回結果，等你確認',stuck:'有步驟卡住了',lost:'交給組員的步驟中斷了，要重新交辦',meeting:'會議沒有產出計畫'};
   const PMODES=[['roundtable','圓桌討論：每人輪流發言'],['review','審查：第一位寫，其他人審'],['debate','辯論：正反兩方'],['free','自由討論：主持人點名']];
-  let planWaitN=0,planList=null,planSel='',planCur=null,planFilter='open',planOpen='',planPeople=null,planTimer=null,planBusy=false;
+  let planWaitN=0,planMeetings=[],planList=null,planSel='',planCur=null,planFilter='open',planOpen='',planPeople=null,planTimer=null,planBusy=false;
   const STEP_KEYS=['id','action','owner','after','due','done_when','needs','proposed_by','round','one_sided','agent'];
   function planReq(path,body){return api('/api/plans'+path,body?{method:'POST',body}:undefined);}
   async function loadPlans(){
-    try{planList=(await planReq('')).items;}catch(e){planList=planList||[];}
+    try{const r=await planReq('');planList=r.items;planMeetings=r.meetings||[];}catch(e){planList=planList||[];}
     setFacts({plans:planList.filter(p=>p.status!=='closed').length,planNow:planList.reduce((n,p)=>n+(p.my_now||0),0)});
-    const n=planList.reduce((t,p)=>t+(p.waiting||0),0);
+    const n=planList.reduce((t,p)=>t+(p.waiting||0),0)+planMeetings.filter(m=>m.state==='failed').length;
     if(n!==planWaitN){planWaitN=n;if(view!=='desk')setDeskBadge(((chatData&&chatData.items)||[]).reduce((t,it)=>t+(it.pending||0),0)+n);}
     return planList;
   }
@@ -5709,8 +5718,18 @@ body{--rail-w:256px}
     b.append(top,progressBar(pr),h('div','pm',[pr.done+'/'+pr.total+'步完成',pr.overdue?pr.overdue+'步逾期':'',pr.stuck?pr.stuck+'步卡住':'',p.my_now?p.my_now+'步輪到你':'',p.is_convener?'我召集':''].filter(Boolean).join('・')));
     b.onclick=()=>openPlan(p.id);return b;
   }
+  function meetingCard(m){
+    const n=h('div','pcard pnote'),a=h('div','acts'),running=m.state==='running';
+    n.append(h('b',null,m.title),h('p',null,running?fmtTime(m.started)+'開始，還在開。散會後'+(m.revise?'修訂的':'')+'草稿會出現在這裡與調度台。':'沒有產出計畫：'+m.why));
+    if(running){const w=h('button','btn sm','旁聽會議');w.type='button';w.onclick=()=>{showView('chat');openById(m.id,m.session);};a.appendChild(w);}
+    else{const x=h('button','btn sm quiet','不用了'),r=h('button','btn sm primary','重新開會');x.type=r.type='button';
+      x.onclick=()=>planAct('/meetings/'+m.id+'/dismiss',{},x);r.onclick=()=>planAct('/meetings/'+m.id+'/retry',{},r,'會議重新開始了');a.append(x,r);}
+    n.appendChild(a);return n;
+  }
   function renderPlanList(){
     const box=$('#plan-list'),shown=planShown();
+    syncSig($('#plan-meetings'),planMeetings,m=>m.id,m=>JSON.stringify(m),meetingCard);
+    if(!shown.length&&planMeetings.length&&!(planList&&planList.length)){box.textContent='';return;}
     if(!shown.length){if(!box.querySelector('.dempty')){box.textContent='';
       box.appendChild(h('div','dempty',planList&&planList.length?'這個篩選下沒有計畫。':'還沒有行動計畫。按「開會訂計畫」，挑幾位同事討論；散會後主持人把結論寫成步驟，你確認後發出。'));}return;}
     const empty=box.querySelector('.dempty');if(empty)empty.remove();
@@ -5731,6 +5750,7 @@ body{--rail-w:256px}
   // Polling only replaces the list and, when nobody is typing in it, the plan itself.
   async function refreshPlans(){
     if(planBusy)return;await loadPlans();if(view!=='plans')return;renderPlanList();
+    if(!planSel&&planShown().length){await openPlan(planShown()[0].id,true);return;}
     const d=$('#plan-detail');if(!planSel||d.contains(document.activeElement)||d.querySelector('.editing'))return;
     let fresh;try{fresh=await planReq('/'+encodeURIComponent(planSel));}catch(e){return;}
     if(JSON.stringify(fresh)!==JSON.stringify(planCur)){planCur=fresh;drawPlan();}
@@ -5827,6 +5847,7 @@ body{--rail-w:256px}
     if(s.one_sided&&s.proposed_by)tags.appendChild(h('span','ptag','僅'+s.proposed_by+'提出'));
     if(s.task&&s.task.state==='running')tags.appendChild(h('span','ptag','「'+s.task.group+'」處理中'));
     if(s.task&&s.task.state==='returned')tags.appendChild(h('span','ptag hot','組員已交回，等確認'));
+    if(s.task&&s.task.state==='lost'&&s.status==='now')tags.appendChild(h('span','ptag hot','交辦中斷，請重新交給組員'));
     if(s.mine)tags.appendChild(h('span','ptag','我負責'));
     if(tags.children.length)main.appendChild(tags);
     row.append(num,main,h('span','sp '+({done:'done',now:'running',stuck:'failed',blocked:''}[s.status]||''),s.label));
@@ -5971,12 +5992,8 @@ body{--rail-w:256px}
       go.disabled=true;
       try{const r=await planReq('/meet',{topic:topic.value.trim(),goal:goal.value.trim(),roster:roster.value(),deadline:{from:from.value,to:to.value},
           constraints:cons.value.trim(),participants:mates.value(),mode:mode.value,rounds:Number(rounds.value)});
-        box.textContent='';box.appendChild(meetingNote(r,'會議開始了。散會後計畫草稿會出現在這裡與調度台，可以先去旁聽。'));}
+        box.textContent='';toast('會議開始了，散會後草稿會出現在這裡與調度台');await loadPlans();renderPlanList();}
       catch(x){err.textContent=x.message;}finally{go.disabled=false;}};
-  }
-  function meetingNote(r,text){
-    const n=h('div','pcard pnote'),a=h('div','acts'),watch=h('button','btn sm primary','旁聽會議'),x=h('button','btn sm quiet','知道了');watch.type=x.type='button';
-    watch.onclick=()=>{showView('chat');openById(r.conv,r.session);};x.onclick=()=>n.remove();a.append(x,watch);n.append(h('p',null,text),a);return n;
   }
   async function planInfoForm(){
     await Promise.all([loadMates(),loadPlanPeople()]);
@@ -5999,16 +6016,18 @@ body{--rail-w:256px}
   }
   async function planDelegateForm(){
     const p=planCur,ready=p.steps.filter(s=>s.status==='now'&&!(s.task&&s.task.state==='running'));
-    let groups=[];try{const c=await api('/api/chats');groups=c.items.filter(x=>x.chat&&x.chat.kind==='group'&&x.conv);}catch(e){}
+    let groups=[];try{const c=await api('/api/chats');groups=c.items.filter(x=>x.chat&&x.chat.kind==='group'&&(x.conv||x.session));}catch(e){}
     const {rows,form,go,err}=slotForm('交給組員','勾選的步驟交給一個群組去做；做完的結果回到這裡，由你確認後才算完成');
     if(!ready.length){rows.appendChild(h('div','note','現在沒有可以交辦的步驟：前置步驟還沒完成，或都已經交出去了。'));go.disabled=true;return;}
     const pick=h('div','gpick');ready.forEach(s=>{const l=h('label'),c=h('input');c.type='checkbox';c.value=s.id;c.checked=true;l.append(c,document.createTextNode('第'+s.n+'步 '+s.action));pick.appendChild(l);});
     formRow(rows,'步驟',pick);
-    if(!groups.length){rows.appendChild(h('div','note','你現在沒有開著的群組交談。先到「交談」打開一個群組，再回來交辦。'));go.disabled=true;return;}
-    const sel=h('select','field');groups.forEach(g=>{const o=h('option',null,g.chat.name||g.title);o.value=g.conv;sel.appendChild(o);});formRow(rows,'交給哪個群組',sel);
+    if(!groups.length){
+      const n=h('div','note','你還沒有群組。先開一個群組（一位組長帶幾位組員），再回來交辦。'),b=h('button','btn sm','開群組');
+      b.type='button';b.onclick=()=>openGroupForm();n.append(' ',b);rows.appendChild(n);go.disabled=true;return;}
+    const sel=h('select','field');groups.forEach((g,i)=>{const o=h('option',null,g.chat.name||g.title);o.value=i;sel.appendChild(o);});formRow(rows,'交給哪個群組',sel);
     form.onsubmit=async e=>{e.preventDefault();err.textContent='';
       const steps=[...pick.querySelectorAll('input:checked')].map(x=>x.value);if(!steps.length){err.textContent='請勾選步驟';return;}
-      const r=await planAct('/'+p.id+'/delegate',{steps,conv:sel.value},go,'已交給組員');if(r)openPlan(p.id,true);};
+      const g=groups[+sel.value],r=await planAct('/'+p.id+'/delegate',{steps,conv:g.conv||'',session:g.session||''},go,'已交給組員');if(r)openPlan(p.id,true);};
   }
   async function planReopenForm(){
     await loadMates();
@@ -6021,7 +6040,7 @@ body{--rail-w:256px}
     form.onsubmit=async e=>{e.preventDefault();err.textContent='';
       if(mates.value().length<2){err.textContent='至少選兩位與會同事';return;}
       const r=await planAct('/'+p.id+'/reopen',{note:note.value.trim(),participants:mates.value(),rounds:2},go,null);
-      if(r){slot.textContent='';slot.appendChild(meetingNote(r,'重開的會議開始了，散會後修訂的草稿會出現在這裡。'));}};
+      if(r){slot.textContent='';toast('重開的會議開始了，散會後修訂的草稿會出現在這裡');}};
   }
   function notifyCard(){
     const card=h('div','pcard pnotify'),sec=h('div','sect');
@@ -6048,10 +6067,10 @@ body{--rail-w:256px}
   function planTodo(x,onDone){
     const card=h('div','dcard'),from=h('div','from');
     from.append(h('b',null,x.title),h('span',null,PKIND[x.kind]||''));
-    const text=x.kind==='plan'?x.steps+'個步驟'+(x.problems?'，程式核對出'+x.problems+'個問題要先修正':'，程式核對通過'):
+    const text=x.kind==='meeting'?x.why:x.kind==='plan'?x.steps+'個步驟'+(x.problems?'，程式核對出'+x.problems+'個問題要先修正':'，程式核對通過'):
       '第'+x.n+'步：'+x.text+(x.due?'（期限'+x.due+(x.overdue?'，已逾期':'')+'）':'')+(x.why?'；'+x.why:'');
-    const o=h('div','opts'),go=h('button','opt pick',x.kind==='plan'?'去確認':'去看這一步');go.type='button';
-    go.onclick=()=>{planSel=x.plan;planOpen=x.kind==='plan'?'':x.id;showView('plans');if(onDone)onDone();};
+    const o=h('div','opts'),go=h('button','opt pick',x.kind==='meeting'?'去重新開會':x.kind==='plan'?'去確認':'去看這一步');go.type='button';
+    go.onclick=()=>{if(x.plan)planSel=x.plan;planOpen=x.kind==='plan'?'':x.id;showView('plans');if(onDone)onDone();};
     o.appendChild(go);card.append(from,h('div','q',text),o);return card;
   }
   $('#plan-meet').onclick=()=>planMeetForm();

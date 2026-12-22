@@ -1,5 +1,6 @@
 import io
 import threading
+import time
 import json
 import zipfile
 from datetime import date
@@ -335,6 +336,46 @@ def test_work_handed_to_a_group_comes_back_for_the_convener(desk):
     assert [w["kind"] for w in app.plan_desk.waiting("alice")] == ["returned"]
 
 
+def test_a_saved_group_is_opened_again_and_someone_elses_is_refused(desk):
+    app, _, _ = desk
+    plan_id = meet(app)
+    app.plan_desk.issue(plan_id, "alice")
+
+    class Conv:
+        id, session_id, user, chat, title, requests = "g9", "s9", "alice", {"kind": "group", "name": "分析組"}, "", 0
+
+    opened = []
+    app.get = lambda conv_id: None
+    app.chat_list = lambda who: {"items": [{"session": "s9", "conv": None, "chat": {"kind": "group"}}]}
+    app.create = lambda resume=None, user=None, **kw: opened.append(resume) or Conv()
+    app.send = lambda conv, text, **kw: setattr(conv, "requests", conv.requests + 1) or True
+    with pytest.raises(PlanError, match="找不到這個群組"):
+        app.plan_desk.delegate(plan_id, ALICE, {"steps": ["S1"], "session": "not-mine"})
+    assert opened == []
+    app.plan_desk.delegate(plan_id, ALICE, {"steps": ["S1"], "session": "s9"})
+    assert opened == ["s9"]
+
+
+def test_work_cut_off_by_a_restart_can_be_handed_out_again(desk):
+    app, _, _ = desk
+    plan_id = meet(app)
+    app.plan_desk.issue(plan_id, "alice")
+
+    class Conv:
+        id, session_id, user, chat, title, requests = "g1", "s1", "alice", {"kind": "group", "name": "分析組"}, "", 0
+
+    group = Conv()
+    app.get = lambda conv_id: group
+    app.send = lambda conv, text, **kw: setattr(conv, "requests", conv.requests + 1) or True
+    app.plan_desk.delegate(plan_id, ALICE, {"steps": ["S1"], "conv": "g1"})
+    app.plan_desk.tasks.clear()    # the server stopped: nobody is working on it any more
+    app.plan_desk.recover()
+    assert app.plan_desk.store.get(plan_id)["steps"][0]["task"]["state"] == "lost"
+    assert [w["kind"] for w in app.plan_desk.waiting("alice")] == ["lost"]
+    app.plan_desk.delegate(plan_id, ALICE, {"steps": ["S1"], "conv": "g1"})
+    assert app.plan_desk.store.get(plan_id)["steps"][0]["task"]["state"] == "running"
+
+
 def test_routes_export_and_refuse(desk, tmp_path):
     import http.client
     from http.server import ThreadingHTTPServer
@@ -389,3 +430,91 @@ def test_only_drafts_and_closed_plans_can_be_deleted(desk):
     app.plan_desk.close(plan_id, "alice")
     app.plan_desk.delete(plan_id, "alice")
     assert app.plan_desk.listing("alice")["items"] == []
+
+
+def test_dark_page_heads_cannot_be_scrolled_sideways():
+    from xharness.web import INDEX_HTML
+    for selector in (".page-head{position:relative", ".hero{position:relative"):
+        rule = INDEX_HTML[INDEX_HTML.index(selector):].split("}", 1)[0]
+        # The drifting glow is wider than the band; overflow:hidden alone still scrolls on focus.
+        assert "overflow:clip" in rule
+
+
+def test_two_people_reporting_at_once_both_land(desk):
+    app, _, _ = desk
+    plan_id = meet(app)
+    app.plan_desk.issue(plan_id, "alice")
+    store, save = app.plan_desk.store, app.plan_desk.store.save
+    entered = threading.Event()
+
+    def slow_save(plan, *args, **kwargs):
+        entered.set()
+        time.sleep(0.2)    # long enough for the other report to load the plan, if nothing held it back
+        return save(plan, *args, **kwargs)
+
+    store.save = slow_save
+    first = threading.Thread(target=app.plan_desk.update_step, args=(plan_id, "S1", "alice", {"result": "甲的結果"}))
+    first.start()
+    entered.wait(2)
+    app.plan_desk.update_step(plan_id, "S2", "bob", {"action": "save", "result": "乙的結果"})
+    first.join()
+    assert [s["result"] for s in store.get(plan_id)["steps"]] == ["甲的結果", "乙的結果"]
+
+
+def test_a_meeting_shows_while_it_runs_and_leaves_when_the_draft_arrives(desk):
+    app, _, _ = desk
+    seen = []
+    send = app.send
+    app.send = lambda conv, text, **kw: seen.append(app.plan_desk.listing("alice")["meetings"]) or send(conv, text, **kw)
+    plan_id = meet(app)
+    assert [(m["state"], m["revise"]) for m in seen[0]] == [("running", False)]
+    assert app.plan_desk.listing("alice")["meetings"] == [] and app.plan_desk.store.get(plan_id)
+    assert app.plan_desk.listing("bob")["meetings"] == []
+
+
+def test_a_meeting_without_a_plan_can_be_held_again_or_put_away(desk):
+    app, llm, sent = desk
+    reply = llm.stream
+    llm.stream = lambda messages, tools, on_delta=None: (_ for _ in ()).throw(RuntimeError("模型沒有回應")) \
+        if "action plan" not in messages[0]["content"] else reply(messages, tools, on_delta)
+    opened = app.plan_desk.meet(ALICE, {"topic": "招生分析怎麼分工", "participants": ["a", "b"], "rounds": 1,
+                                        "roster": [{"name": "alice", "role": "資料"}, {"name": "bob", "role": "撰稿"}]})
+    wait_idle(app.get(opened["conv"]))
+    failed = app.plan_desk.listing("alice")["meetings"]
+    assert [m["state"] for m in failed] == ["failed"] and app.plan_desk.store.all() == []
+    assert [w["kind"] for w in app.plan_desk.waiting("alice")] == ["meeting"]
+    with pytest.raises(KeyError):
+        app.plan_desk.meeting_action(failed[0]["id"], BOB, "dismiss")
+    llm.stream = reply
+    again = app.plan_desk.meeting_action(failed[0]["id"], ALICE, "retry")
+    wait_idle(app.get(again["conv"]))
+    assert app.plan_desk.listing("alice")["meetings"] == [] and len(app.plan_desk.store.all()) == 1
+
+
+def test_a_meeting_cut_off_by_a_restart_is_reported(desk):
+    app, _, _ = desk
+    app.plan_desk.store.save_meetings({"c1": {"user": "alice", "title": "會議：招生", "state": "running", "started": 1.0,
+                                              "body": {"topic": "招生"}}})
+    app.plan_desk.recover()
+    row = app.plan_desk.listing("alice")["meetings"][0]
+    assert row["state"] == "failed" and "重新啟動" in row["why"]
+    app.plan_desk.meeting_action("c1", ALICE, "dismiss")
+    assert app.plan_desk.listing("alice")["meetings"] == []
+
+
+def test_the_code_names_the_moderator_used_never_reach_the_reader():
+    reply = json.dumps({"steps": [
+        {"id": "S1", "action": "整理資料後交給成員2", "owner": "成員1", "done_when": ["成員2確認收到", "成員12不存在就原樣保留"]}],
+        "risks": ["成員1請假時沒有代理人"]}, ensure_ascii=False)
+    roster = [{"name": "alice", "display": "王小明", "role": "資料"}, {"name": "bob", "display": "李大華", "role": "撰稿"}]
+    draft = plans.draft_from_meeting({"roster": roster}, [], "", lambda s, p: reply, lambda t: [], str)
+    step = draft["steps"][0]
+    assert step["owner"] == "alice" and step["action"] == "整理資料後交給李大華"
+    assert step["done_when"] == ["李大華確認收到", "成員12不存在就原樣保留"] and draft["risks"] == ["王小明請假時沒有代理人"]
+
+
+def test_a_reopened_meeting_sees_no_names_even_where_a_step_mentions_one():
+    plan = plan_of(step("S1", action="整理資料後交給李大華", owner="王小明"))
+    plan["steps"][0].update(state="stuck", stuck_reason="李大華請假")
+    brief = plans.progress_brief({**plan, "steps": plans.normalize_steps(plan["steps"])})
+    assert "王小明" not in brief and "李大華" not in brief and "成員2" in brief

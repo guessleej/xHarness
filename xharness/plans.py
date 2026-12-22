@@ -33,6 +33,8 @@ STATUS_NAMES = {"draft": "草稿，等召集人核准", "issued": "執行中", "
 MAX_STEPS = 40
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 PLAN_ID_RE = re.compile(r"^[a-f0-9]{10}$")
+MEETINGS_FILE = "meetings.json"
+ALIAS_RE = re.compile(r"成員\d+")
 CJK_RE = re.compile(r"[\u4e00-\u9fff]{2,}|[A-Za-z][A-Za-z0-9]{2,}")
 #: Words every step shares; they say nothing about which step is meant.
 COMMON = {"完成", "確認", "進行", "相關", "資料", "負責", "提供", "需要", "可以", "我們", "這個", "一個", "以及"}
@@ -300,8 +302,22 @@ def _parse(raw: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def hide_names(text: str, roster: list[dict[str, str]]) -> str:
+    """Put 成員N back wherever someone on the roster is named, before the text goes to a model."""
+    codes: dict[str, str] = {}
+    for i, person in enumerate(roster):
+        codes[person["name"]] = codes[person.get("display") or person["name"]] = f"成員{i + 1}"
+    for name in sorted(codes, key=len, reverse=True):
+        text = text.replace(name, codes[name])
+    return text
+
+
 def progress_brief(plan: dict[str, Any]) -> str:
     """The plan so far, for a reopened meeting: roster people appear only as 成員N."""
+    return hide_names(_progress(plan), plan.get("roster") or [])
+
+
+def _progress(plan: dict[str, Any]) -> str:
     back = {name: code for code, name in _aliases(plan.get("roster") or []).items()}
     view = derive(plan)
     lines = [f"目標：{plan.get('goal') or ''}"]
@@ -323,7 +339,8 @@ def draft_from_meeting(setup: dict[str, Any], transcript: list[dict[str, Any]], 
     window = setup.get("deadline") or {}
     people = "\n".join(f"- {code}：{roster[i]['role'] or '（未寫角色）'}" for i, code in enumerate(aliases)) \
         or "（沒有人員名單：每一步的負責人一律寫「待指派」，不要自己編負責人）"
-    base = (f"今天是{today().isoformat()}（台北時間），期限一律寫今天以後的日期。\n"
+    base = (f"今天是{today().isoformat()}（星期{'一二三四五六日'[today().weekday()]}，台北時間），"
+            "期限一律寫今天以後的日期，不要排在星期六、星期日。\n"
             f"會議主題：{setup.get('topic') or ''}\n這份計畫要達成的目標：{setup.get('goal') or '（未寫）'}\n"
             f"期限範圍：{window.get('from') or '不限'} 到 {window.get('to') or '不限'}\n"
             f"可用的資源與限制：{setup.get('constraints') or '（未寫）'}\n"
@@ -374,9 +391,17 @@ def _encode(data: dict[str, Any], back: dict[str, str]) -> dict[str, Any]:
 def _assemble(setup: dict[str, Any], roster: list[dict[str, str]], aliases: dict[str, str],
               data: dict[str, Any]) -> dict[str, Any]:
     steps = normalize_steps(data.get("steps"))
+    shown = {code: roster[i]["display"] for i, code in enumerate(aliases)}
+
+    def named(text: str) -> str:
+        """The moderator knows people only as 成員N; what people read says who."""
+        return ALIAS_RE.sub(lambda m: shown.get(m.group(), m.group()), text)
+
     for step in steps:
         # A name the moderator made up stays, so the check names it; with no roster nobody can be assigned.
         step["owner"] = aliases.get(step["owner"], step["owner"] if roster else UNASSIGNED)
+        step["action"], step["needs"] = named(step["action"]), named(step["needs"])
+        step["done_when"] = [named(item) for item in step["done_when"]]
     dissent = []
     for item in data.get("dissent") or []:
         if isinstance(item, dict) and str(item.get("why") or "").strip():
@@ -391,9 +416,9 @@ def _assemble(setup: dict[str, Any], roster: list[dict[str, str]], aliases: dict
                      "to": str((setup.get("deadline") or {}).get("to") or "")[:10]},
         "constraints": str(setup.get("constraints") or "")[:1000],
         "steps": steps,
-        "risks": text_list(data.get("risks"), 12),
-        "open": text_list(data.get("open"), 12),
-        "dissent": dissent[:12],
+        "risks": [named(item) for item in text_list(data.get("risks"), 12)],
+        "open": [named(item) for item in text_list(data.get("open"), 12)],
+        "dissent": [{**item, "why": named(item["why"])} for item in dissent[:12]],
     }
 
 
@@ -505,6 +530,18 @@ class PlanStore:
             except (OSError, ValueError):
                 continue
         return out
+
+    def meetings(self) -> dict[str, dict[str, Any]]:
+        """Meetings that have not produced their draft yet, by conversation id."""
+        try:
+            with open(os.path.join(self.root, MEETINGS_FILE), encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def save_meetings(self, data: dict[str, dict[str, Any]]) -> None:
+        self._write(os.path.join(self.root, MEETINGS_FILE), data)
 
     def delete(self, plan_id: str) -> None:
         """The plan, its earlier versions and its attachments."""
