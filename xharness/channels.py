@@ -50,6 +50,7 @@ EVENTS = {
     "approval": "需要核准",
     "external": "其他系統推送（/api/notify）",
     "system": "系統提醒（HTTPS憑證快到期等）",
+    "plan": "行動計畫（輪到誰、到期、卡住；沒有指定收件對象的人會送到這裡）",
 }
 DEFAULT_EVENTS = ["done", "error", "approval", "external", "system"]
 #: A "hi" that answers in four seconds is not worth a phone buzz.
@@ -470,6 +471,48 @@ class ChannelHub:
             return False, str(error)
         except Exception as error:  # noqa: BLE001 - a network failure is reported, never raised into a task
             return False, scrub(f"{type(error).__name__}: {error}")[:240]
+
+    # --- one person's own target ---
+    # A plan step goes to its owner, not to everyone: each account can be tied to one
+    # target of one channel (a Telegram chat id or LINE user already on that channel).
+    def people(self) -> dict[str, dict[str, str]]:
+        return dict(self._read().get("people") or {})
+
+    def bind_person(self, user: str, channel_id: str, target: str) -> None:
+        with self.lock:
+            data = self._read()
+            people = data.setdefault("people", {})
+            if not channel_id:
+                people.pop(user, None)
+            else:
+                channel = next((c for c in data["channels"] if c.get("id") == channel_id), None)
+                if channel is None:
+                    raise ChannelError("找不到這個頻道，可能已被刪除；請重新整理。")
+                if channel["type"] != "teams" and target not in (channel.get("targets") or []):
+                    raise ChannelError("這個對象不在頻道的接收對象裡；先在頻道把他加進來。")
+                people[user] = {"channel": channel_id, "target": target if channel["type"] != "teams" else ""}
+            self._write(data)
+
+    def person_options(self, user: str | None) -> dict[str, Any]:
+        """The channels a person can pick for their own notices, and their current pick, target shown masked."""
+        options = [{"id": c["id"], "name": c.get("name") or TYPES[c["type"]], "type": c["type"],
+                    "needs_target": c["type"] != "teams"} for c in self.raw() if c.get("enabled", True)]
+        bound = self.people().get(user or "") if user else None
+        target = (bound or {}).get("target") or ""
+        shown = {"channel": bound["channel"], "target": (target[:2] + "…" + target[-2:]) if len(target) > 6 else target} \
+            if bound else None
+        return {"channels": options, "bound": shown}
+
+    def send_to_person(self, user: str, title: str, text: str) -> bool:
+        """True when it reached that person's own target; False means nobody is bound (or it failed)."""
+        bound = self.people().get(user)
+        channel = self.get(bound["channel"]) if bound else None
+        if channel is None or not channel.get("enabled", True):
+            return False
+        one = {**channel, "targets": [bound["target"]]} if bound.get("target") else channel
+        ok, why = self.send(one, text, title)
+        self._record(channel["id"], ok, why)
+        return ok
 
     def test(self, channel_id: str) -> tuple[bool, str]:
         channel = self.get(channel_id)

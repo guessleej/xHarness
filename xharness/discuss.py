@@ -380,7 +380,7 @@ def _visible(entry: dict[str, Any], seat: Seat) -> bool:
 class Room:
     def __init__(self, ctx: Context, tool_ctx: ToolContext, topic: str, mode: str, seats: list[Seat],
                  rounds: int, max_tokens: int, context: str, speak_turns: int,
-                 teams: list[dict[str, str]] | None = None) -> None:
+                 teams: list[dict[str, str]] | None = None, plan: dict[str, Any] | None = None) -> None:
         self.ctx, self.tool_ctx = ctx, tool_ctx
         self.id = secrets.token_hex(3)
         self.topic, self.mode, self.seats = topic, mode, seats
@@ -404,6 +404,10 @@ class Room:
         self.flag: Any = None           # the hall's own stop switch, registered with the room's agents
         self.join_seconds = 600.0
         self.turn_seconds = 900.0
+        #: Set when the meeting should end in an action plan: goal, roster, deadline, constraints,
+        #: and `revise` (the running plan) when a stuck plan came back to the meeting.
+        self.plan_setup = plan
+        self.plan: dict[str, Any] | None = None
 
     # -- bookkeeping -----------------------------------------------------------
     def tokens(self) -> int:
@@ -742,9 +746,10 @@ class Room:
         for seat in self.seats:
             if self.live is not None and seat.live_id:
                 self.live.end(seat.live_id, ok=not seat.left.startswith("failed"))
+        plan_note = self.make_plan(summary) if self.plan_setup and self.transcript else ""
         tokens = self.tokens()
         self._log({"type": "discussion-end", "room": self.id, "reason": self.ended, "turns": len(self.transcript),
-                   "tokens": tokens, "summary": summary})
+                   "tokens": tokens, "summary": summary, "plan": (self.plan or {}).get("id", "")})
         self.ctx.emit("discussion/end", {"room": self.id, "reason": self.ended, "turns": len(self.transcript),
                                          "tokens": tokens, "summary": summary})
         lines = "\n".join(_line(e) for e in self.transcript)
@@ -752,8 +757,33 @@ class Room:
                 f"ended because {END_REASONS.get(self.ended, self.ended)}, {tokens:,} tokens.")
         draft = final_draft(self.transcript, self.seats[0].name) if self.mode == "review" and self.seats else ""
         final = f"\n\n## 定稿\n{draft}" if draft else ""
-        out = f"{head}\n\n## Summary\n{summary}{final}\n\n## Transcript\n{lines}"
+        out = f"{head}\n\n## Summary\n{summary}{final}{plan_note}\n\n## Transcript\n{lines}"
         return out[:MAX_OUTPUT] + ("\n[transcript truncated; the full one is in the session log]" if len(out) > MAX_OUTPUT else "")
+
+    def make_plan(self, summary: str) -> str:
+        """Turn the meeting into a draft action plan and hand it to whoever keeps plans."""
+        from . import plans
+
+        setup = {**(self.plan_setup or {}), "topic": self.topic}
+        current = setup.pop("revise", None)
+        try:
+            draft = plans.draft_from_meeting(setup, self.transcript, summary, self.moderator,
+                                             lambda text: unsourced(text, self.sources), _line, current)
+        except BudgetExceeded:
+            return "\n\n## 行動計畫\n預算用完，沒有產出計畫。"
+        except Exception as error:  # noqa: BLE001 - the meeting's summary stands without a plan
+            return f"\n\n## 行動計畫\n沒有產出計畫：{type(error).__name__}"
+        draft["room"] = self.id
+        sink = self.ctx.optional("plan_sink")
+        if sink is not None:
+            self.plan = sink(draft, current)
+        else:
+            self.plan = plans.PlanStore().create(draft, "", {"room": self.id})
+        self.ctx.emit("plan/drafted", {"room": self.id, "plan": self.plan["id"], "steps": len(self.plan["steps"])})
+        problems = plans.check(self.plan)
+        state = f"程式核對有{len(problems)}個問題要召集人修正" if problems else "程式核對通過"
+        return (f"\n\n## 行動計畫\n已產出草稿（{len(self.plan['steps'])}步，{state}），"
+                f"在「計畫」頁由召集人確認後發出。計畫編號：{self.plan['id']}")
 
     def _team_rounds(self) -> None:
         if self.remote_names() and not self.open_hall():
@@ -1102,8 +1132,9 @@ def discussion_plugin(config: dict[str, Any] | None = None) -> Plugin:
                 rounds = int(args.get("rounds") or DEFAULT_ROUNDS)
             except (TypeError, ValueError):
                 return refuse("rounds must be a number")
+            plan = args.get("plan") if isinstance(args.get("plan"), dict) else None
             room = Room(ctx, tool_ctx, topic[:500], mode, seats, max(1, min(rounds, max_rounds)),
-                        max_tokens, str(args.get("context") or "")[:6000], speak_turns, teams)
+                        max_tokens, str(args.get("context") or "")[:6000], speak_turns, teams, plan)
             room.join_seconds, room.turn_seconds = join_seconds, turn_seconds
             return ToolResult(room.run())
 
@@ -1176,6 +1207,15 @@ def discussion_plugin(config: dict[str, Any] | None = None) -> Plugin:
                     "required": ["name"]}},
                 "rounds": {"type": "integer", "description": f"1-{max_rounds}, default {DEFAULT_ROUNDS}"},
                 "context": {"type": "string", "description": "Background every participant gets"},
+                "plan": {"type": "object", "description": (
+                    "Only when the person wants the meeting to end in an action plan for people to carry out: "
+                    "goal, and roster only if the person named who will do the work (never invent names)"),
+                    "properties": {
+                        "goal": {"type": "string"},
+                        "roster": {"type": "array", "items": {"type": "object", "properties": {
+                            "name": {"type": "string"}, "role": {"type": "string"}}, "required": ["name"]}},
+                        "deadline": {"type": "object", "properties": {"from": {"type": "string"}, "to": {"type": "string"}}},
+                        "constraints": {"type": "string"}}},
             }, "required": ["topic"]},
             execute=run,
             mutating=True,

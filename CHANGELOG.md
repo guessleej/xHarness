@@ -2,6 +2,23 @@
 
 中文 | English below
 
+## 未發布
+
+開會可以直接產出給人執行的行動計畫。
+
+- **「工作」區多一頁「行動計畫」**：按「開會訂計畫」，寫要討論什麼、要達成的目標、執行的人與各自角色、期限、資源與限制，挑兩到六位同事開會。散會後主持人把結論寫成固定格式的步驟：動詞開頭的動作、負責人、前置步驟、期限、完成標準、需要的資料，以及風險、待確認與不同意見。
+- **程式核對，不靠提示詞**：負責人不在名單上、前置步驟繞成一圈、期限早於前置步驟或超出計畫期限、沒寫完成標準，都會被標出來，召集人修正後才能發出；主持人第一版沒過會再寫一次。只有一個人提過的步驟標「僅某某提出」；會議查到的資料裡找不到原文的數字放進「待確認」。
+- **名字不給模型看**：人員名單只留在這台機器，主持人只看到「成員1、成員2」與角色，產出後再換回真名。
+- **召集人確認後發出，照順序做**：每一步的狀態由資料算出（已完成、現在做這步、還不能做：要先完成第N步、卡住了、已逾期）。負責人看得到自己的步驟與前置步驟交出的結果，勾完成標準、寫結果、附檔，才能按完成。調度台的「等你判斷」會出現草稿待發出、輪到你的步驟、組員交回的結果與卡住的步驟。
+- **通知負責人本人**：每個帳號可以在計畫頁選自己的通知頻道與代號；發出、輪到你、明天到期、逾期時通知本人，沒設定的人送到勾了「行動計畫」事件的頻道。
+- **卡住就重開會議**：召集人按「重開會議」，同事看到目前進度與卡住原因；已完成的步驟由程式保留不動，只改沒做完的，存成新的一版草稿再發出。每一版都留著。
+- **交給組員**：召集人勾選輪到的步驟交給開著的群組去做，組員的答覆回到那一步，由召集人確認後才算完成。
+- **匯出Markdown與Word**，服務使用報告多一段「會議與行動計畫」：產出幾份、發出幾份、完成率、逾期與卡住的步驟。計畫存在`~/.xharness/plans/`，一份計畫一個檔，舊版本另存。
+
+**English**
+
+- **Action plans**: a meeting opened from the new 行動計畫 page (or the `discussion` tool's `plan` argument) ends in a draft plan with numbered steps, owners from the roster, predecessors, due dates and completion criteria. The program checks owners, cycles, dates and criteria; roster names never reach the model. The convener issues it; owners report done or stuck; a stuck plan goes back to a meeting that may change only unfinished steps. Steps can be handed to a group. Per-person notifications, Markdown and Word export, and a usage-report section.
+
 ## 2.4.0 — 2026-12-13
 
 群組工作更可靠、更省時。起因是12-13一段4件工作的群組查核：等了64分鐘，組長整合時模型伺服器出錯，最後一則答覆是空的，組員的成果也沒留下來給同仁看。

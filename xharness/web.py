@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from . import __version__
 from .agent import Agent, AgentOptions
@@ -62,6 +62,7 @@ from .vision import describer_from_config, save_images
 from .session import (SessionLog, clean_title, delete_session, export_markdown, messages_from_events,
                       plain_line, search_sessions, session_summary, sessions_dir)
 from .telegram import TelegramBridge, load_token, telegram_settings
+from .plan_desk import Download, PlanDesk, PlanError
 from .channels import EVENTS as CHANNEL_EVENTS, TYPES as CHANNEL_TYPES, ChannelError, ChannelHub, crypto_available
 from .telemetry import BudgetExceeded
 from .llm import endpoint_host, make_adapter
@@ -395,6 +396,7 @@ class WebApp:
         self.channels.on_telegram_change = self._mount_telegram
         self.channels.telegram_offer = self._offer_approval
         self.users = UserStore(getattr(config, "auth", {}) or {})
+        self.plan_desk = PlanDesk(self)
         managed = config.managed
         #: Page models taken away since start: conversations still on one move to the default.
         self.retired_models: set[str] = set()
@@ -443,6 +445,7 @@ class WebApp:
             while not self._closing:
                 try:
                     self.tick_reminders()
+                    self.plan_desk.tick()
                 except Exception as error:  # noqa: BLE001 - the ticker must outlive a bad reminder
                     print(f"[xharness] reminders: {scrub(error)}", file=sys.stderr)
                 time.sleep(interval)
@@ -808,6 +811,7 @@ class WebApp:
         # Team-against-team halls: hosted here, joined from anywhere that can reach this address.
         harness.ctx.provide("halls", self.halls)
         harness.ctx.provide("host_url", lambda: self.host_url(conv))
+        harness.ctx.provide("plan_sink", self.plan_desk.sink(conv))
         harness.ctx.provide("node_name", self.node_name)
         harness.ctx.on("router/decision", lambda info: conv.push({"type": "route", **info}))
         for state in ("invite", "joined"):
@@ -885,9 +889,11 @@ class WebApp:
         return save_images([i for i in items if isinstance(i, dict)], conv.agent.options.cwd or os.getcwd())
 
     def send(self, conv: Conversation, text: str, images: list[str] | None = None,
-             goal: dict[str, Any] | None = None, note: str | None = None, keep_work: bool = False) -> bool:
+             goal: dict[str, Any] | None = None, note: str | None = None, keep_work: bool = False,
+             work: Callable[[], str] | None = None) -> bool:
         """keep_work: this request works on the members' results of the last one (integrating them again),
-        so those pieces of work stay on the board instead of being cleared for a new request."""
+        so those pieces of work stay on the board instead of being cleared for a new request.
+        work: run this instead of the agent (a meeting opened from the plan page), shown as `text`."""
         with conv.cond:
             if conv.running:
                 return False
@@ -914,13 +920,16 @@ class WebApp:
                 attached, files, pictures = expand_mentions(text, cwd)
                 if files:
                     conv.push({"type": "attached", "files": files})
-                if goal is not None:
+                if work is not None:
+                    answer = work()
+                elif goal is not None:
                     answer = run_goal(conv.agent, text, int(goal.get("rounds") or 0) or 5, on_event=conv.push)
                 else:
                     extra = "\n\n".join(part for part in (note, attached) if part) or None
                     answer = conv.agent.run(text, extra_context=extra, images=(images or []) + pictures)
                 conv.push({"type": "done", "answer": answer, "usage": conv.usage(), "turn": turn})
                 self.announce(conv, "done", answer)
+                self.plan_desk.task_finished(conv, turn, answer)
                 if not conv.title and (getattr(self.config, "sessions", None) or {}).get("auto_title", True):
                     self._name(conv, text)
             except Exception as error:  # noqa: BLE001 - surfaced to the browser
@@ -929,6 +938,7 @@ class WebApp:
                 detail = scrub(f"{type(error).__name__}: {error}")
                 conv.push({"type": "error", "message": detail, "usage": conv.usage()})
                 self.announce(conv, "error", detail)
+                self.plan_desk.task_finished(conv, turn, "", detail)
                 session = conv.harness.ctx.optional("session")
                 if session:
                     kind = "budget-stop" if isinstance(error, BudgetExceeded) else "error"
@@ -1261,6 +1271,7 @@ class WebApp:
                              "total": len(current), "last_activity": conv.last_activity,
                              "now": [{"who": w["who"], "task": w["task"][:120], "state": w["state"]} for w in running][:8],
                              "rules_applied": sum(conv.rules_applied.values())})
+        waiting += self.plan_desk.waiting(owner)
         waiting.sort(key=lambda w: float(w.get("created") or 0))
         work.sort(key=lambda w: (not w["running"], -w["last_activity"]))
         return {"waiting": waiting, "work": work[:30]}
@@ -1818,6 +1829,9 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
             if parts[1:] == ["desk"]:
                 self._json(200, app.desk(self.principal))
                 return
+            if parts[1] == "plans":
+                self._plans("GET", parts[2:], {}, query)
+                return
             if parts[1:] == ["board"]:
                 enabled = bool((getattr(app.config, "board", None) or {}).get("enabled"))
                 root = workspace.ensure(principal_name(self.principal)) or os.getcwd()
@@ -1978,6 +1992,10 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 if self._guard() and self._admin_only():
                     self._tls_inspect()
                 return
+            if parts[1] == "plans" and parts[-1] == "files" and len(parts) == 6:
+                if self._guard():
+                    self._plan_upload(parts[2], parts[4])
+                return
             is_message = len(parts) == 4 and parts[1] == "conversations" and parts[3] == "messages"
             if is_message and not self._guard():
                 return
@@ -2084,6 +2102,9 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 session_id = str(body.get("session") or "")
                 chats.SeenStore(principal_name(self.principal)).mark(session_id, time.time())
                 self._json(200, {"ok": True})
+                return
+            if parts[1] == "plans":
+                self._plans("POST", parts[2:], body, {})
                 return
             if parts[1:] == ["rules"]:
                 who = principal_name(self.principal) or "operator"
@@ -2220,6 +2241,100 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 self._json(status, payload if payload is not None else {})
                 return
             self._json(404, {"error": "not found"})
+
+        def _plans(self, method: str, rest: list[str], body: dict[str, Any], query: dict[str, list[str]]) -> None:
+            if self.principal == NODE:
+                self._json(403, {"error": "行動計畫只給登入的人使用"})
+                return
+            desk, user = app.plan_desk, principal_name(self.principal)
+            try:
+                if method == "GET":
+                    if not rest:
+                        result: Any = desk.listing(user)
+                    elif rest == ["people"]:
+                        result = {"people": desk.people(), "notify": app.channels.person_options(user)}
+                    elif len(rest) == 1:
+                        result = desk.detail(rest[0], user)
+                    elif len(rest) == 2 and rest[1] == "export":
+                        result = desk.export(rest[0], user, (query.get("format") or ["md"])[0])
+                    elif len(rest) == 3 and rest[1] == "files":
+                        result = desk.file(rest[0], rest[2], user)
+                    else:
+                        raise KeyError(rest)
+                else:
+                    action = "-".join(rest[1:2] if len(rest) == 2 else rest[:1] if len(rest) == 1 else ["step"])
+                    if rest == ["meet"]:
+                        result = desk.meet(self.principal, body)
+                    elif rest == ["notify"]:
+                        if user is None:
+                            raise PlanError("沒有帳號時，通知照頻道的設定送出。")
+                        app.channels.bind_person(user, str(body.get("channel") or ""), str(body.get("target") or "").strip()[:80])
+                        result = app.channels.person_options(user)
+                    elif len(rest) == 2 and rest[1] in ("edit", "issue", "close"):
+                        result = getattr(desk, rest[1])(rest[0], user, body) if rest[1] == "edit" else \
+                            getattr(desk, rest[1])(rest[0], user)
+                    elif len(rest) == 2 and rest[1] in ("reopen", "delegate"):
+                        result = getattr(desk, rest[1])(rest[0], self.principal, body)
+                    elif len(rest) == 3 and rest[1] == "steps":
+                        result = desk.update_step(rest[0], rest[2], user, body)
+                    else:
+                        raise KeyError(rest)
+                    app.users.audit(f"plan-{action}", user or "operator", True, (rest[0] if rest else "")[:16])
+            except KeyError:
+                self._json(404, {"error": "找不到這份計畫或步驟"})
+                return
+            except PermissionError as error:
+                self._json(403, {"error": str(error)})
+                return
+            except (PlanError, ChannelError) as error:
+                self._json(400, {"error": str(error)})
+                return
+            if isinstance(result, Download):
+                self._download(result)
+            else:
+                self._json(200, result)
+
+        def _download(self, item: Download) -> None:
+            ascii_name = "".join(ch if ch.isascii() and (ch.isalnum() or ch in "._-") else "_" for ch in item.name)
+            self.send_response(200)
+            self.send_header("Content-Type", item.kind)
+            self.send_header("Content-Disposition",
+                             f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(item.name)}")
+            self.send_header("Content-Length", str(len(item.data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(item.data)
+
+        def _plan_upload(self, plan_id: str, step_id: str) -> None:
+            if self.principal == NODE:
+                self._json(403, {"error": "行動計畫只給登入的人使用"})
+                return
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0 or length > app.file_rules.max_file_bytes + 1_000_000:
+                self._json(413, {"error": "上傳內容過大"})
+                return
+            try:
+                parts = multipart.files(multipart.parse(self.rfile.read(length), self.headers.get("Content-Type") or ""))
+            except multipart.MultipartError as error:
+                self._json(400, {"error": f"上傳格式無法解析：{error}"})
+                return
+            if not parts or len(parts[0].data) > app.file_rules.max_file_bytes:
+                self._json(400, {"error": "沒有收到檔案，或檔案太大"})
+                return
+            user = principal_name(self.principal)
+            try:
+                result = app.plan_desk.attach(plan_id, step_id, user, parts[0].filename or "file", parts[0].data)
+            except KeyError:
+                self._json(404, {"error": "找不到這份計畫或步驟"})
+                return
+            except PermissionError as error:
+                self._json(403, {"error": str(error)})
+                return
+            except PlanError as error:
+                self._json(400, {"error": str(error)})
+                return
+            app.users.audit("plan-attach", user or "operator", True, plan_id[:16])
+            self._json(200, result)
 
         def _upload(self) -> None:
             length = int(self.headers.get("Content-Length") or 0)
@@ -3314,6 +3429,72 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
 /* ---- dispatch desk, a group's work, rules ----------------------------------------- */
 body:not(.view-desk) #desk{display:none}
 body:not(.view-rules) #rules{display:none}
+body:not(.view-plans) #plans{display:none}
+.plangrid{display:grid;grid-template-columns:340px minmax(0,1fr);gap:20px;align-items:start;margin-top:14px}
+.plan-side{position:sticky;top:0}
+.plan-side .rbar{margin-bottom:10px}
+.plan-list{display:flex;flex-direction:column;gap:8px;max-height:calc(100vh - 300px);overflow:auto;padding:2px}
+.pitem{display:block;width:100%;text-align:left;background:var(--surface);border:0;border-radius:14px;box-shadow:var(--shadow-sm);padding:12px 14px;cursor:pointer;color:var(--ink);font:inherit}
+.pitem.on{background:var(--tint-2)}
+.pitem .pi-row{display:flex;gap:8px;align-items:center}
+.pitem .pt{flex:1;min-width:0;font-weight:700;font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pm{font-size:14px;color:var(--ink-2);margin-top:4px}
+.pbar{height:6px;border-radius:99px;background:var(--surface-2);overflow:hidden;margin-top:8px}
+.pbar i{display:block;height:100%;background:var(--ok);border-radius:99px;transition:width .4s var(--ease)}
+.plan-detail{display:flex;flex-direction:column;gap:14px;min-width:0}
+.pcard{background:var(--surface);border-radius:18px;box-shadow:var(--shadow-sm);padding:18px 20px}
+.pcard h2{margin:4px 0 6px;font-size:22px}
+.pcard .eyebrow{font-size:14px;font-weight:700;color:var(--brand)}
+.pgoal{margin:0 0 6px;font-size:16px}
+.pmeta{display:flex;gap:16px;flex-wrap:wrap;font-size:15px;color:var(--ink-2)}
+.pcard>.acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.pprob{background:var(--warn-tint);border-radius:16px;padding:14px 18px;font-size:15px}
+.pprob h3{margin:0 0 6px;font-size:16px;color:var(--warn)}
+.pprob ul,.pmore ul{margin:0;padding-left:20px}
+.plist-steps{list-style:none;margin:6px 0 12px;padding:0;max-height:62vh;overflow:auto}
+.pstep+.pstep{border-top:1px solid var(--sep)}
+.pstep-h{display:flex;gap:12px;align-items:flex-start;width:100%;background:none;border:0;padding:12px 4px;text-align:left;font:inherit;color:var(--ink);cursor:pointer}
+.pnum{flex:none;width:32px;height:32px;border-radius:50%;display:grid;place-items:center;font-weight:800;font-size:15px;background:var(--surface-2);color:var(--ink-2)}
+.pstep.now .pnum{background:var(--brand);color:#fff}
+.pstep.done .pnum{background:var(--ok-tint);color:var(--ok)}
+.pstep.stuck .pnum{background:var(--warn-tint);color:var(--warn)}
+.pmain{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.pmain .pa{font-weight:700;font-size:16px;word-break:break-word}
+.pmain .ps{font-size:14px;color:var(--ink-2)}
+.pstep.done .pa{color:var(--ink-2)}
+.ptags{display:flex;gap:6px;flex-wrap:wrap;margin-top:2px}
+.ptag{font-size:14px;background:var(--surface-2);border-radius:99px;padding:0 9px;color:var(--ink-2)}
+.ptag.hot{background:var(--tint-2);color:var(--brand-dk)}
+.pbody{padding:2px 4px 14px 48px;font-size:15px}
+.pbody h4{margin:12px 0 4px;font-size:15px;color:var(--ink-2)}
+.pbody p{margin:0}
+.pres{white-space:pre-wrap;word-break:break-word;background:var(--surface-2);border-radius:10px;padding:8px 12px;max-height:240px;overflow:auto}
+.pstuck{color:var(--warn)}
+.pcrit{display:flex;flex-direction:column;gap:4px}
+.pcrit label{display:flex;gap:8px;align-items:flex-start}
+.pfiles{display:flex;gap:10px;flex-wrap:wrap}
+.pbody .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.pform{background:var(--surface-2);border-radius:14px;padding:12px 14px;margin:10px 0}
+.pform .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}
+.pmore{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px 24px;font-size:15px}
+.pmore h3{margin:0 0 4px;font-size:16px}
+.proster{display:flex;flex-direction:column;gap:6px}
+.proster .pr-row{display:grid;grid-template-columns:auto 160px minmax(0,1fr);gap:8px;align-items:center;font-size:15px}
+.proster .pr-row .pn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pnote p{margin:0 0 8px}
+.pnote .acts,#plans .own{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+#plans .own .field{flex:1;min-width:140px}
+#plans .gpick{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:15px}
+#plans .gpick label{display:flex;gap:6px;align-items:center}
+.pnotify .field{max-width:280px}
+@media (max-width:1023px){
+  .plangrid{grid-template-columns:1fr}
+  .plan-side{position:static}
+  .plan-list{max-height:300px}
+  .pbody{padding-left:4px}
+  .proster .pr-row{grid-template-columns:auto minmax(0,1fr)}
+  .proster .pr-row .field{grid-column:1/-1}
+}
 .deskgrid{display:grid;grid-template-columns:minmax(0,1fr) 420px;gap:20px;align-items:start}
 .deskside{position:sticky;top:0}
 .dq{background:var(--surface);border-radius:18px;box-shadow:var(--shadow);padding:16px 18px}
@@ -3752,6 +3933,21 @@ body{--rail-w:256px}
             <div class="sect"><h2>等你判斷</h2><span class="m">按下去，等著的組員就繼續做</span></div>
             <div id="desk-wait"></div>
           </div></aside>
+        </div>
+      </div>
+    </section>
+    <section class="page" id="plans">
+      <div class="page-in">
+        <div class="page-head"><div><h1>行動計畫</h1><p>會議討論完，主持人把結論寫成有先後、有負責人、有完成標準的步驟；召集人確認後發出，每個人照順序做完。</p></div>
+          <span class="grow"></span>
+          <button class="btn primary" id="plan-meet">開會訂計畫</button></div>
+        <div id="plan-form"></div>
+        <div class="plangrid">
+          <aside class="plan-side">
+            <div class="rbar"><span class="chipsel" id="plan-seg"><button class="on" data-pf="open">進行中</button><button data-pf="mine">我負責</button><button data-pf="closed">已結案</button></span></div>
+            <div class="plan-list" id="plan-list"></div>
+          </aside>
+          <div class="plan-detail" id="plan-detail"></div>
         </div>
       </div>
     </section>
@@ -4411,6 +4607,7 @@ body{--rail-w:256px}
     else if(t==='goal')goalEvent(ev);
     else if(t==='job')jobEvent(ev);
     else if(t==='attached')addNote('已附加：'+ev.files.join('、'),'file');
+    else if(t==='plan')addNote((ev.revised?'修訂後的':'')+'行動計畫草稿已產出（'+ev.steps+'步'+(ev.problems?'，程式核對出'+ev.problems+'個問題要先修正':'，程式核對通過')+'），到「工作」的「行動計畫」確認後發出。','file');
     else if(t==='reminders'){reminders=ev.items||[];renderJobs();}
     else if(t==='agents'){agents=ev.items||[];renderAgents();}
     else if(t==='route'){
@@ -5296,7 +5493,7 @@ body{--rail-w:256px}
     let d;try{d=await api('/api/desk');}catch(e){return;}
     if(view!=='desk')return;
     setDeskBadge(d.waiting.length);
-    syncKeyed($('#desk-wait'),d.waiting,x=>x.kind+':'+x.conv+':'+x.id,x=>decideCard(x,x.conv,()=>setTimeout(renderDesk,250)),
+    syncKeyed($('#desk-wait'),d.waiting,x=>x.kind+':'+x.conv+':'+x.id,x=>PKIND[x.kind]?planTodo(x):decideCard(x,x.conv,()=>setTimeout(renderDesk,250)),
       ()=>h('div','dq-empty','現在沒有要你判斷的事。組員遇到規則沒寫到的狀況，會在這裡等你。'));
     const box=$('#desk-work');
     if(!d.work.length){if(!box.querySelector('.dempty')){box.textContent='';box.appendChild(deskEmpty());}return;}
@@ -5475,13 +5672,382 @@ body{--rail-w:256px}
   $('#rule-seg').querySelectorAll('button').forEach(b=>b.onclick=()=>{ruleFilter=b.dataset.rf;$('#rule-seg').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));renderRules();});
   $('#rule-group').onchange=()=>{ruleGroup=$('#rule-group').value;renderRules();};
 
+  // ---- action plans -----------------------------------------------------------------------------
+  // A meeting ends in a draft; the convener fixes what the program flagged and issues it. Each owner
+  // works their steps in order, ticks the completion criteria, or says where they are stuck.
+  const PKIND={plan:'會議產出的計畫草稿，確認後發出',step:'輪到你做的步驟',returned:'組員交回結果，等你確認',stuck:'有步驟卡住了'};
+  const PMODES=[['roundtable','圓桌討論：每人輪流發言'],['review','審查：第一位寫，其他人審'],['debate','辯論：正反兩方'],['free','自由討論：主持人點名']];
+  let planList=null,planSel='',planCur=null,planFilter='open',planOpen='',planPeople=null,planTimer=null,planBusy=false;
+  const STEP_KEYS=['id','action','owner','after','due','done_when','needs','proposed_by','round','one_sided','agent'];
+  function planReq(path,body){return api('/api/plans'+path,body?{method:'POST',body}:undefined);}
+  async function loadPlans(){
+    try{planList=(await planReq('')).items;}catch(e){planList=planList||[];}
+    setFacts({plans:planList.filter(p=>p.status!=='closed').length,planNow:planList.reduce((n,p)=>n+(p.my_now||0),0)});
+    return planList;
+  }
+  async function loadPlanPeople(force){
+    if(!planPeople||force){try{planPeople=await planReq('/people');}catch(e){planPeople={people:[],notify:{channels:[],bound:null}};}}
+    return planPeople;
+  }
+  function planShown(){
+    return (planList||[]).filter(p=>planFilter==='closed'?p.status==='closed':planFilter==='mine'?p.my_total>0&&p.status!=='closed':p.status!=='closed');
+  }
+  function progressBar(pr){const bar=h('div','pbar'),i=h('i');i.style.width=(pr.total?pr.done/pr.total*100:0)+'%';bar.appendChild(i);return bar;}
+  function planItem(p){
+    const b=h('button','pitem'+(p.id===planSel?' on':'')),pr=p.progress;b.type='button';
+    const top=h('div','pi-row');top.append(h('span','pt',p.title),h('span','sp '+(p.status==='draft'?'waiting':p.status==='closed'?'done':'running'),p.status==='draft'?'草稿':p.status==='closed'?'已結案':'執行中'));
+    b.append(top,progressBar(pr),h('div','pm',[pr.done+'/'+pr.total+'步完成',pr.overdue?pr.overdue+'步逾期':'',pr.stuck?pr.stuck+'步卡住':'',p.my_now?p.my_now+'步輪到你':'',p.is_convener?'我召集':''].filter(Boolean).join('・')));
+    b.onclick=()=>openPlan(p.id);return b;
+  }
+  function renderPlanList(){
+    const box=$('#plan-list'),shown=planShown();
+    if(!shown.length){if(!box.querySelector('.dempty')){box.textContent='';
+      box.appendChild(h('div','dempty',planList&&planList.length?'這個篩選下沒有計畫。':'還沒有行動計畫。按「開會訂計畫」，挑幾位同事討論；散會後主持人把結論寫成步驟，你確認後發出。'));}return;}
+    const empty=box.querySelector('.dempty');if(empty)empty.remove();
+    syncSig(box,shown,p=>p.id,p=>JSON.stringify([p,p.id===planSel]),planItem);
+  }
+  async function renderPlans(){
+    await loadPlans();if(view!=='plans')return;renderPlanList();
+    if(!planSel&&planShown().length)planSel=planShown()[0].id;
+    if(planSel)await openPlan(planSel,true);else{$('#plan-detail').textContent='';}
+  }
+  async function openPlan(id,quiet){
+    planSel=id;if(!quiet)planOpen='';
+    try{planCur=await planReq('/'+encodeURIComponent(id));}
+    catch(e){planCur=null;$('#plan-detail').textContent='';if(!quiet)toast(e.message,true);return;}
+    renderPlanList();drawPlan();
+  }
+  // Polling only replaces the list and, when nobody is typing in it, the plan itself.
+  async function refreshPlans(){
+    if(planBusy)return;await loadPlans();if(view!=='plans')return;renderPlanList();
+    const d=$('#plan-detail');if(!planSel||d.contains(document.activeElement)||d.querySelector('.editing'))return;
+    let fresh;try{fresh=await planReq('/'+encodeURIComponent(planSel));}catch(e){return;}
+    if(JSON.stringify(fresh)!==JSON.stringify(planCur)){planCur=fresh;drawPlan();}
+  }
+  async function planAct(path,body,btn,okText){
+    if(btn)btn.disabled=true;planBusy=true;
+    try{const r=await planReq(path,body||{});if(okText)toast(okText);return r;}
+    catch(e){toast(e.message,true);return null;}
+    finally{planBusy=false;if(btn)btn.disabled=false;}
+  }
+  async function planDownload(fmt){
+    try{
+      const headers={'X-XHarness-Client':'1'};if(token)headers['Authorization']='Bearer '+token;
+      const r=await fetch('/api/plans/'+encodeURIComponent(planCur.id)+'/export?format='+fmt,{headers});
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      const url=URL.createObjectURL(await r.blob()),a=document.createElement('a');a.href=url;
+      a.download=(planCur.title||'行動計畫').replace(/[\\/:*?"<>|\s]+/g,'_').slice(0,40)+'-第'+planCur.version+'版.'+fmt;a.click();URL.revokeObjectURL(url);
+    }catch(e){toast('匯出失敗：'+e.message,true);}
+  }
+  async function planFile(f){
+    try{
+      const headers={'X-XHarness-Client':'1'};if(token)headers['Authorization']='Bearer '+token;
+      const r=await fetch('/api/plans/'+encodeURIComponent(planCur.id)+'/files/'+encodeURIComponent(f.stored),{headers});
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      const url=URL.createObjectURL(await r.blob()),a=document.createElement('a');a.href=url;a.download=f.name;a.click();URL.revokeObjectURL(url);
+    }catch(e){toast('下載失敗：'+e.message,true);}
+  }
+  function stepsForSave(steps){return steps.map(s=>{const o={};STEP_KEYS.forEach(k=>{o[k]=s[k];});return o;});}
+  function whoName(name){if(!planCur)return name;const r=(planCur.roster||[]).find(x=>x.name===name);return r?(r.display||r.name):name;}
+
+  function drawPlan(){
+    const p=planCur,box=$('#plan-detail');box.textContent='';if(!p)return;
+    const conv=p.convener_view,pr=p.progress,head=h('div','pcard');
+    const eb=h('div','eyebrow',[p.status_label,'第'+p.version+'版',p.convener?'召集人：'+whoName(p.convener):''].filter(Boolean).join('・'));
+    head.append(eb,h('h2',null,p.title));
+    if(p.goal)head.appendChild(h('p','pgoal','目標：'+p.goal));
+    const meta=h('div','pmeta'),w=p.deadline||{};
+    if(w.from||w.to)meta.appendChild(h('span',null,'期限：'+(w.from||'不限')+' 到 '+(w.to||'不限')));
+    meta.appendChild(h('span',null,pr.done+'/'+pr.total+'步完成'+(pr.overdue?'，'+pr.overdue+'步逾期':'')+(pr.stuck?'，'+pr.stuck+'步卡住':'')));
+    head.append(meta,progressBar(pr));
+    const acts=h('div','acts');
+    const btn=(text,cls,fn)=>{const b=h('button','btn sm'+(cls?' '+cls:''),text);b.type='button';b.onclick=()=>fn(b);acts.appendChild(b);return b;};
+    if(conv&&p.status==='draft'){
+      btn('修改計畫資訊','',()=>planInfoForm());
+      btn('發出','primary',async b=>{if(p.problems.length){toast('還有'+p.problems.length+'個問題要先修正',true);return;}
+        if(!await askConfirm('發出這份計畫？','每位負責人會收到通知；輪到誰做，誰就會在調度台看到。','發出'))return;
+        if(await planAct('/'+p.id+'/issue',{},b,'已發出'))openPlan(p.id,true);});
+    }
+    if(conv&&p.status==='issued'){
+      btn('交給組員','',()=>planDelegateForm());
+      btn('重開會議','',()=>planReopenForm());
+      btn('修改計畫資訊','',()=>planInfoForm());
+      btn('結案','',async b=>{if(!await askConfirm('結案？','結案後計畫就不能再修改或回報進度，只能查看與匯出。','結案'))return;
+        if(await planAct('/'+p.id+'/close',{},b,'已結案'))renderPlans();});
+    }
+    btn('匯出Markdown','quiet',()=>planDownload('md'));btn('匯出Word','quiet',()=>planDownload('docx'));
+    head.appendChild(acts);
+    const slot=h('div');slot.id='plan-slot';head.appendChild(slot);
+    box.appendChild(head);
+    if(p.problems.length&&p.status!=='closed'){
+      const pb=h('div','pprob');pb.appendChild(h('h3',null,'程式核對出'+p.problems.length+'個問題'+(p.status==='draft'?'，修正後才能發出':'')));
+      const ul=h('ul');p.problems.forEach(x=>ul.appendChild(h('li',null,x.text)));pb.appendChild(ul);box.appendChild(pb);
+    }
+    const list=h('div','pcard psteps');
+    const sh=h('div','sect');sh.append(h('h2',null,'步驟'),h('span','m',p.status==='draft'?'由上往下照順序做；點一步看細節或修改':'由上往下照順序做；點一步看細節、回報結果'));
+    list.appendChild(sh);
+    const ol=h('ol','plist-steps');p.steps.forEach(s=>ol.appendChild(stepRow(s)));list.appendChild(ol);
+    if(conv&&p.status!=='closed'){const add=h('button','btn sm','新增步驟');add.type='button';add.onclick=()=>stepForm(null,add);list.appendChild(add);}
+    box.appendChild(list);
+    const more=h('div','pcard pmore');
+    const part=(title,items)=>{if(!items||!items.length)return;const d=h('div');d.appendChild(h('h3',null,title));const ul=h('ul');items.forEach(x=>ul.appendChild(h('li',null,x)));d.appendChild(ul);more.appendChild(d);};
+    part('風險',p.risks);part('待確認',p.open);
+    part('不同意見',(p.dissent||[]).map(d=>(d.who||'')+(d.step?'（'+d.step+'）':'')+'：'+d.why));
+    part('人員',(p.roster||[]).map(r=>(r.display||r.name)+(r.role?'：'+r.role:'')+(r.kind==='agent'?'（同事）':'')));
+    part('改版紀錄',(p.history||[]).slice(-6).reverse().map(x=>'第'+x.version+'版・'+fmtTime(x.at)+'・'+(x.by||'')+'：'+(x.why||'')+((x.changed||[]).length?'（改了'+x.changed.join('、')+'）':'')));
+    if(more.children.length)box.appendChild(more);
+    box.appendChild(notifyCard());
+  }
+  function fmtTime(ts){return ts?new Date(ts*1000).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'';}
+
+  function stepRow(s){
+    const p=planCur,li=h('li','pstep '+s.status+(planOpen===s.id?' open':'')),row=h('button','pstep-h');row.type='button';
+    const num=h('span','pnum',String(s.n)),main=h('span','pmain');
+    main.appendChild(h('span','pa',s.action||'（沒有寫要做什麼）'));
+    const sub=[ '負責：'+whoName(s.owner),s.due?'期限'+s.due:'',s.after.length?'前置：'+s.after.map(a=>{const x=p.steps.find(y=>y.id===a);return x?'第'+x.n+'步':a;}).join('、'):''].filter(Boolean).join('・');
+    main.appendChild(h('span','ps',sub));
+    const tags=h('span','ptags');
+    if(s.one_sided&&s.proposed_by)tags.appendChild(h('span','ptag','僅'+s.proposed_by+'提出'));
+    if(s.task&&s.task.state==='running')tags.appendChild(h('span','ptag','「'+s.task.group+'」處理中'));
+    if(s.task&&s.task.state==='returned')tags.appendChild(h('span','ptag hot','組員已交回，等確認'));
+    if(s.mine)tags.appendChild(h('span','ptag','我負責'));
+    if(tags.children.length)main.appendChild(tags);
+    row.append(num,main,h('span','sp '+({done:'done',now:'running',stuck:'failed',blocked:''}[s.status]||''),s.label));
+    row.onclick=()=>{planOpen=planOpen===s.id?'':s.id;drawPlan();};
+    li.appendChild(row);
+    if(planOpen===s.id)li.appendChild(stepBody(s));
+    return li;
+  }
+  function stepBody(s){
+    const p=planCur,b=h('div','pbody'),issued=p.status==='issued',canAct=issued&&(s.mine||p.convener_view)&&s.status!=='done';
+    if(s.done_when.length){
+      b.appendChild(h('h4',null,'完成標準'+(canAct?'（全部勾選才能按完成）':'')));
+      const ul=h('div','pcrit');
+      s.done_when.forEach((c,i)=>{const l=h('label'),x=h('input');x.type='checkbox';x.checked=!!s.checked[i]||s.status==='done';x.disabled=!canAct;x.dataset.i=i;l.append(x,document.createTextNode(c));ul.appendChild(l);});
+      b.appendChild(ul);
+    }
+    if(s.needs)b.append(h('h4',null,'需要的資料'),h('p',null,s.needs));
+    p.steps.filter(x=>s.after.includes(x.id)&&x.result).forEach(x=>{b.append(h('h4',null,'第'+x.n+'步交出的結果'),h('div','pres',x.result));});
+    if(s.status==='stuck'&&s.stuck_reason)b.append(h('h4',null,'卡在哪裡'),h('p','pstuck',s.stuck_reason));
+    b.appendChild(h('h4',null,'結果'));
+    let res=null;
+    if(canAct||(issued&&s.status==='done'&&(s.mine||p.convener_view))){res=h('textarea','field');res.rows=3;res.maxLength=4000;res.value=s.result||'';res.placeholder='做了什麼、成果放在哪裡';res.setAttribute('aria-label','這一步的結果');b.appendChild(res);}
+    else b.appendChild(h('div','pres',s.result||(p.status==='draft'?'計畫發出之後，負責人在這裡回報。':'還沒有回報。')));
+    if(s.done_at)b.appendChild(h('div','pm',(s.done_by||'')+'於'+s.done_at+'完成'));
+    if(s.files.length){const fl=h('div','pfiles');s.files.forEach(f=>{const a=h('button','linkbtn',f.name);a.type='button';a.onclick=()=>planFile(f);fl.appendChild(a);});b.append(h('h4',null,'附件'),fl);}
+    const err=h('div','err'),acts=h('div','acts');
+    const btn=(text,cls,fn)=>{const x=h('button','btn sm'+(cls?' '+cls:''),text);x.type='button';x.onclick=()=>fn(x);acts.appendChild(x);return x;};
+    const checked=()=>[...b.querySelectorAll('.pcrit input')].map(x=>x.checked);
+    const send=async(body,x,ok)=>{err.textContent='';const r=await planAct('/'+p.id+'/steps/'+s.id,body,x,ok);if(r){planCur=Object.assign({},planCur,r);loadPlans().then(renderPlanList);drawPlan();}};
+    if(canAct){
+      btn('儲存','',x=>send({action:'save',result:res.value,checked:checked()},x,'已儲存'));
+      const done=btn('完成這一步','primary',x=>send({action:'done',result:res.value,checked:checked()},x,'這一步完成了'));
+      if(s.status==='blocked')done.disabled=true;
+      btn('卡住了','',()=>{const f=h('div','pform editing'),t=h('textarea','field'),a=h('div','acts'),c=h('button','btn sm quiet','取消'),go=h('button','btn sm primary','送出');
+        t.rows=2;t.maxLength=600;t.placeholder='卡在哪裡、缺什麼；召集人會看到，可能重開會議改計畫';t.setAttribute('aria-label','卡在哪裡');c.type=go.type='button';
+        c.onclick=()=>f.remove();go.onclick=()=>send({action:'stuck',reason:t.value,result:res.value,checked:checked()},go,'已通知召集人');
+        imeGuard([t]);a.append(c,go);f.append(t,a);acts.after(f);t.focus();});
+      const up=h('input');up.type='file';up.hidden=true;
+      up.onchange=async()=>{const file=up.files[0];if(!file)return;const fd=new FormData();fd.append('file',file,file.name);
+        const headers={'X-XHarness-Client':'1'};if(token)headers['Authorization']='Bearer '+token;
+        try{const r=await fetch('/api/plans/'+p.id+'/steps/'+s.id+'/files',{method:'POST',headers,body:fd});const d=await r.json();
+          if(!r.ok)throw new Error(d.error||('HTTP '+r.status));planCur=Object.assign({},planCur,d);drawPlan();toast('已附加');}
+        catch(e){toast('附加失敗：'+e.message,true);}};
+      btn('附加檔案','quiet',()=>up.click());b.appendChild(up);
+    }else if(issued&&s.status==='done'&&(s.mine||p.convener_view)){
+      btn('改回未完成','quiet',x=>send({action:'reopen'},x,'已改回未完成'));
+    }
+    if(p.convener_view&&p.status!=='closed'&&s.status!=='done'){
+      btn('修改這一步','quiet',x=>stepForm(s,x));
+      btn('刪除這一步','quiet',async x=>{if(!await askConfirm('刪除第'+s.n+'步？','其他步驟若以它為前置，會被程式標出來要你修正。','刪除'))return;
+        const r=await planAct('/'+p.id+'/edit',{steps:stepsForSave(p.steps.filter(y=>y.id!==s.id)),why:'刪除第'+s.n+'步'},x,'已刪除');if(r){planCur=Object.assign({},planCur,r);planOpen='';drawPlan();}});
+    }
+    if(res)imeGuard([res]);
+    b.append(err,acts);return b;
+  }
+  function stepForm(s,anchor){
+    const p=planCur,f=h('div','pform editing'),err=h('div','err');
+    const sec=h('div','sect');sec.append(h('h2',null,s?'修改第'+s.n+'步':'新增步驟'),h('span','m','動詞開頭，寫清楚做到什麼算完成'));f.appendChild(sec);
+    const form=document.createElement('form');form.autocomplete='off';
+    const act=formRow(form,'要做什麼',Object.assign(h('input','field'),{value:s?s.action:'',maxLength:300,placeholder:'例：整理近三年各系招生資料'}));
+    const own=Object.assign(h('select','field'));[{name:'待指派'}].concat(p.roster||[]).forEach(r=>{const o=h('option',null,(r.display||r.name)+(r.role?'・'+r.role:''));o.value=r.name;own.appendChild(o);});
+    own.value=s?s.owner:'待指派';formRow(form,'負責人',own,(p.roster||[]).length?'只能從人員名單挑；名單在「修改計畫資訊」裡改。':'這份計畫沒有人員名單，負責人先寫待指派。');
+    const after=h('div','gpick'),others=p.steps.filter(x=>!s||x.id!==s.id);
+    others.forEach(x=>{const l=h('label'),c=h('input');c.type='checkbox';c.value=x.id;c.checked=!!(s&&s.after.includes(x.id));l.append(c,document.createTextNode('第'+x.n+'步'));after.appendChild(l);});
+    if(others.length)formRow(form,'要先完成',after);
+    const due=formRow(form,'期限',Object.assign(h('input','field'),{type:'date',value:s?s.due:''}));
+    const crit=formRow(form,'完成標準',Object.assign(h('textarea','field'),{rows:3,value:s?s.done_when.join('\n'):'',placeholder:'一行一條，做到才算完成'}));
+    const needs=formRow(form,'需要的資料',Object.assign(h('input','field'),{value:s?s.needs:'',maxLength:300}));
+    const acts=h('div','acts'),c=h('button','btn quiet','取消'),go=h('button','btn primary',s?'儲存':'新增');c.type='button';go.type='submit';
+    c.onclick=()=>f.remove();acts.append(c,go);form.append(err,acts);f.appendChild(form);
+    form.onsubmit=async e=>{e.preventDefault();err.textContent='';
+      const item={id:s?s.id:'',action:act.value.trim(),owner:own.value,after:[...after.querySelectorAll('input:checked')].map(x=>x.value),due:due.value,
+        done_when:crit.value.split('\n').map(x=>x.trim()).filter(Boolean),needs:needs.value.trim()};
+      if(!item.action){err.textContent='請寫要做什麼';return;}
+      if(!s){let n=p.steps.length+1;while(p.steps.some(x=>x.id==='S'+n))n++;item.id='S'+n;}
+      const steps=stepsForSave(p.steps).map(x=>x.id===item.id?Object.assign(x,item):x);if(!s)steps.push(item);
+      const r=await planAct('/'+p.id+'/edit',{steps,why:s?'修改第'+s.n+'步':'新增步驟'},go,'已儲存');
+      if(r){planCur=Object.assign({},planCur,r);if(!s)planOpen='';drawPlan();}};
+    imeGuard([act,needs]);
+    (anchor.closest('.pbody')||anchor).after(f);act.focus();
+  }
+  function rosterPicker(initial,people){
+    const box=h('div','proster'),rows=[];
+    const add=(name,display,role,kind,on)=>{const l=h('label','pr-row'+(on?' on':'')),c=h('input'),r=h('input','field');c.type='checkbox';c.checked=on;
+      r.value=role||'';r.placeholder='在這件事的角色';r.maxLength=60;r.setAttribute('aria-label',display+'的角色');
+      c.onchange=()=>l.classList.toggle('on',c.checked);l.append(c,h('span','pn',display+(kind==='agent'?'（同事）':'')),r);box.appendChild(l);
+      rows.push({name,display,kind,c,r});imeGuard([r]);};
+    const seen=new Set();
+    (initial||[]).forEach(x=>{seen.add(x.name);add(x.name,x.display||x.name,x.role,x.kind,true);});
+    (people.people||[]).forEach(x=>{if(!seen.has(x.name)){seen.add(x.name);add(x.name,x.display,'','person',false);}});
+    ((mateData&&mateData.items)||[]).forEach(m=>{if(!seen.has(m.name)){seen.add(m.name);add(m.name,m.name,'','agent',false);}});
+    const more=h('div','own'),nm=h('input','field'),ab=h('button','btn sm','加入');nm.placeholder='不在名單上的人，輸入名字';nm.maxLength=40;ab.type='button';
+    ab.onclick=()=>{const v=nm.value.trim();if(!v||seen.has(v))return;seen.add(v);add(v,v,'','person',true);nm.value='';box.appendChild(more);};
+    imeSafeEnter(nm,()=>ab.click());more.append(nm,ab);box.appendChild(more);
+    box.value=()=>rows.filter(x=>x.c.checked).map(x=>({name:x.name,display:x.display,role:x.r.value.trim(),kind:x.kind}));
+    return box;
+  }
+  function mateChecks(min,max){
+    const pick=h('div','mpick'),hint=h('div','chhint'),chosen=[];
+    const items=(mateData&&mateData.items)||[];
+    const count=()=>{hint.textContent='已選'+chosen.length+'位，要'+min+'到'+max+'位。'+(items.length<min?'同事不夠，先到「團隊」的「準備同事」新增。':'');};
+    items.forEach(m=>{const l=h('label'),c=h('input');c.type='checkbox';c.setAttribute('aria-label',m.name);
+      const t=h('span');t.append(document.createTextNode(m.name),h('small',null,m.description||''));l.append(c,avatar(m.avatar,34),t);
+      c.onchange=()=>{if(c.checked){if(chosen.length>=max){c.checked=false;return;}chosen.push(m.name);}else chosen.splice(chosen.indexOf(m.name),1);l.classList.toggle('on',c.checked);count();};
+      pick.appendChild(l);});
+    count();const w=h('div');w.append(pick,hint);w.value=()=>chosen.slice();return w;
+  }
+  // An inline form under the plan's header: rows go in `rows`, the buttons stay last.
+  function slotForm(title,note){
+    const slot=$('#plan-slot');slot.textContent='';
+    const f=h('div','chform editing'),sec=h('div','sect');sec.append(h('h2',null,title),h('span','m',note));f.appendChild(sec);
+    const form=document.createElement('form'),rows=h('div');form.autocomplete='off';f.appendChild(form);
+    const err=h('div','err'),acts=h('div','acts'),c=h('button','btn quiet','取消'),go=h('button','btn primary','送出');c.type='button';go.type='submit';
+    c.onclick=()=>{slot.textContent='';};
+    acts.append(c,go);form.append(rows,err,acts);slot.appendChild(f);
+    setTimeout(()=>{const first=rows.querySelector('input,textarea,select');if(first)first.focus();f.scrollIntoView({behavior:'smooth',block:'nearest'});},0);
+    return {slot,rows,form,go,err};
+  }
+  async function planMeetForm(){
+    await Promise.all([loadMates(),loadPlanPeople()]);
+    if($('#plan-slot'))$('#plan-slot').textContent='';
+    const box=$('#plan-form');box.textContent='';
+    const f=h('div','chform editing'),sec=h('div','sect');
+    sec.append(h('h2',null,'開會訂計畫'),h('span','m','與會的是同事；散會後主持人把結論寫成步驟，只會從你列的人員裡挑負責人'));f.appendChild(sec);
+    const form=document.createElement('form');form.autocomplete='off';f.appendChild(form);
+    const topic=formRow(form,'要討論什麼',Object.assign(h('textarea','field'),{rows:2,maxLength:500,placeholder:'例：下學期招生分析要怎麼做、誰負責哪一塊'}));
+    const goal=formRow(form,'計畫要達成的目標',Object.assign(h('input','field'),{maxLength:500,placeholder:'例：三月底前交出各系招生分析報告'}));
+    const roster=rosterPicker([],planPeople);formRow(form,'執行的人',roster,'勾選會執行計畫的人並寫角色。名字只留在這台機器，模型只看到「成員1、成員2」。沒有勾人，每一步都寫待指派。');
+    const win=h('div','own'),from=Object.assign(h('input','field'),{type:'date'}),to=Object.assign(h('input','field'),{type:'date'});
+    from.setAttribute('aria-label','開始日');to.setAttribute('aria-label','最晚完成日');win.append(from,h('span',null,'到'),to);formRow(form,'期限',win);
+    const cons=formRow(form,'資源與限制',Object.assign(h('textarea','field'),{rows:2,maxLength:1000,placeholder:'例：預算、可用的人力、不能動的系統'}));
+    const mates=mateChecks(2,6);formRow(form,'與會同事',mates);
+    const mode=h('select','field');PMODES.forEach(([v,l])=>{const o=h('option',null,l);o.value=v;mode.appendChild(o);});formRow(form,'開會方式',mode);
+    const rounds=h('select','field');[1,2,3,4,5].forEach(n=>{const o=h('option',null,n+'輪');o.value=n;rounds.appendChild(o);});rounds.value=3;formRow(form,'討論幾輪',rounds);
+    const err=h('div','err'),acts=h('div','acts'),c=h('button','btn quiet','取消'),go=h('button','btn primary','開始開會');c.type='button';go.type='submit';
+    c.onclick=()=>{box.textContent='';};acts.append(c,go);form.append(err,acts);box.appendChild(f);
+    imeGuard([goal]);topic.focus();
+    form.onsubmit=async e=>{e.preventDefault();err.textContent='';
+      if(!topic.value.trim()){err.textContent='請寫要討論什麼';return;}
+      if(mates.value().length<2){err.textContent='至少選兩位與會同事';return;}
+      go.disabled=true;
+      try{const r=await planReq('/meet',{topic:topic.value.trim(),goal:goal.value.trim(),roster:roster.value(),deadline:{from:from.value,to:to.value},
+          constraints:cons.value.trim(),participants:mates.value(),mode:mode.value,rounds:Number(rounds.value)});
+        box.textContent='';box.appendChild(meetingNote(r,'會議開始了。散會後計畫草稿會出現在這裡與調度台，可以先去旁聽。'));}
+      catch(x){err.textContent=x.message;}finally{go.disabled=false;}};
+  }
+  function meetingNote(r,text){
+    const n=h('div','pcard pnote'),a=h('div','acts'),watch=h('button','btn sm primary','旁聽會議'),x=h('button','btn sm quiet','知道了');watch.type=x.type='button';
+    watch.onclick=()=>{showView('chat');openById(r.conv,r.session);};x.onclick=()=>n.remove();a.append(x,watch);n.append(h('p',null,text),a);return n;
+  }
+  async function planInfoForm(){
+    await Promise.all([loadMates(),loadPlanPeople()]);
+    const p=planCur;
+    const {rows,form,go,err}=slotForm('修改計畫資訊',p.status==='issued'?'發出後的修改會存成新的一版':'草稿可以直接改，改完再發出');
+    const title=formRow(rows,'名稱',Object.assign(h('input','field'),{value:p.title||'',maxLength:80}));
+    const goal=formRow(rows,'目標',Object.assign(h('input','field'),{value:p.goal||'',maxLength:500}));
+    const roster=rosterPicker(p.roster,planPeople);formRow(rows,'執行的人',roster,'拿掉的人如果還負責某一步，程式會標出來要你改負責人。');
+    const win=h('div','own'),w=p.deadline||{},from=Object.assign(h('input','field'),{type:'date',value:w.from||''}),to=Object.assign(h('input','field'),{type:'date',value:w.to||''});
+    from.setAttribute('aria-label','開始日');to.setAttribute('aria-label','最晚完成日');win.append(from,h('span',null,'到'),to);formRow(rows,'期限',win);
+    const cons=formRow(rows,'資源與限制',Object.assign(h('textarea','field'),{rows:2,value:p.constraints||'',maxLength:1000}));
+    const risks=formRow(rows,'風險',Object.assign(h('textarea','field'),{rows:2,value:(p.risks||[]).join('\n'),placeholder:'一行一條'}));
+    const open=formRow(rows,'待確認',Object.assign(h('textarea','field'),{rows:2,value:(p.open||[]).join('\n'),placeholder:'一行一條'}));
+    imeGuard([title,goal]);go.textContent='儲存';
+    form.onsubmit=async e=>{e.preventDefault();err.textContent='';
+      const lines=t=>t.value.split('\n').map(x=>x.trim()).filter(Boolean);
+      const r=await planAct('/'+p.id+'/edit',{title:title.value.trim(),goal:goal.value.trim(),roster:roster.value(),deadline:{from:from.value,to:to.value},
+        constraints:cons.value.trim(),risks:lines(risks),open:lines(open),why:'修改計畫資訊'},go,'已儲存');
+      if(r){planCur=Object.assign({},planCur,r);loadPlans().then(renderPlanList);drawPlan();}};
+  }
+  async function planDelegateForm(){
+    const p=planCur,ready=p.steps.filter(s=>s.status==='now'&&!(s.task&&s.task.state==='running'));
+    let groups=[];try{const c=await api('/api/chats');groups=c.items.filter(x=>x.chat&&x.chat.kind==='group'&&x.conv);}catch(e){}
+    const {rows,form,go,err}=slotForm('交給組員','勾選的步驟交給一個群組去做；做完的結果回到這裡，由你確認後才算完成');
+    if(!ready.length){rows.appendChild(h('div','note','現在沒有可以交辦的步驟：前置步驟還沒完成，或都已經交出去了。'));go.disabled=true;return;}
+    const pick=h('div','gpick');ready.forEach(s=>{const l=h('label'),c=h('input');c.type='checkbox';c.value=s.id;c.checked=true;l.append(c,document.createTextNode('第'+s.n+'步 '+s.action));pick.appendChild(l);});
+    formRow(rows,'步驟',pick);
+    if(!groups.length){rows.appendChild(h('div','note','你現在沒有開著的群組交談。先到「交談」打開一個群組，再回來交辦。'));go.disabled=true;return;}
+    const sel=h('select','field');groups.forEach(g=>{const o=h('option',null,g.chat.name||g.title);o.value=g.conv;sel.appendChild(o);});formRow(rows,'交給哪個群組',sel);
+    form.onsubmit=async e=>{e.preventDefault();err.textContent='';
+      const steps=[...pick.querySelectorAll('input:checked')].map(x=>x.value);if(!steps.length){err.textContent='請勾選步驟';return;}
+      const r=await planAct('/'+p.id+'/delegate',{steps,conv:sel.value},go,'已交給組員');if(r)openPlan(p.id,true);};
+  }
+  async function planReopenForm(){
+    await loadMates();
+    const p=planCur,stuck=p.steps.filter(s=>s.status==='stuck');
+    const {slot,rows,form,go,err}=slotForm('重開會議','同事會看到目前的進度與卡住的原因；已完成的步驟不會被改，改完會變成新的草稿等你重新發出');
+    if(stuck.length)rows.appendChild(h('div','note','卡住的步驟：'+stuck.map(s=>'第'+s.n+'步（'+(s.stuck_reason||'沒寫原因')+'）').join('；')));
+    const note=formRow(rows,'補充說明',Object.assign(h('textarea','field'),{rows:2,maxLength:500,placeholder:'例：主管名單要等人事室，先改成用去年的名單'}));
+    const mates=mateChecks(2,6);formRow(rows,'與會同事',mates);
+    go.textContent='開始開會';
+    form.onsubmit=async e=>{e.preventDefault();err.textContent='';
+      if(mates.value().length<2){err.textContent='至少選兩位與會同事';return;}
+      const r=await planAct('/'+p.id+'/reopen',{note:note.value.trim(),participants:mates.value(),rounds:2},go,null);
+      if(r){slot.textContent='';slot.appendChild(meetingNote(r,'重開的會議開始了，散會後修訂的草稿會出現在這裡。'));}};
+  }
+  function notifyCard(){
+    const card=h('div','pcard pnotify'),sec=h('div','sect');
+    sec.append(h('h2',null,'通知我的方式'),h('span','m','輪到你、快到期、逾期時傳給你；沒設定就只出現在調度台'));card.appendChild(sec);
+    const body=h('div');card.appendChild(body);
+    loadPlanPeople().then(d=>{
+      const n=d.notify||{channels:[],bound:null};body.textContent='';
+      if(!n.channels.length){body.appendChild(h('p','pm','這台還沒有通知頻道；請管理者到「管理」的「設定通知頻道」新增。'));return;}
+      const row=h('div','own'),sel=h('select','field'),tg=h('input','field'),save=h('button','btn sm primary','儲存'),off=h('button','btn sm quiet','不要通知');
+      save.type=off.type='button';sel.setAttribute('aria-label','通知頻道');tg.setAttribute('aria-label','你在這個頻道的代號');tg.maxLength=80;
+      const none=h('option',null,'選一個頻道');none.value='';sel.appendChild(none);
+      n.channels.forEach(c=>{const o=h('option',null,c.name);o.value=c.id;sel.appendChild(o);});
+      sel.value=n.bound?n.bound.channel:'';
+      const sync=()=>{const c=n.channels.find(x=>x.id===sel.value);tg.hidden=!c||!c.needs_target;
+        tg.placeholder=c&&c.type==='telegram'?'你的Telegram聊天代號（數字）':'你的LINE使用者代號';};
+      sel.onchange=sync;sync();
+      const put=async(channel,b)=>{const r=await planAct('/notify',{channel,target:tg.value.trim()},b,channel?'已設定通知':'已取消通知');if(r){planPeople.notify=r;drawPlan();}};
+      save.onclick=()=>{if(!sel.value){toast('請先選頻道',true);return;}put(sel.value,save);};off.onclick=()=>put('',off);
+      imeSafeEnter(tg,()=>save.click());row.append(sel,tg,save);if(n.bound)row.appendChild(off);body.appendChild(row);
+      body.appendChild(h('p','pm',n.bound?'目前送到：'+((n.channels.find(c=>c.id===n.bound.channel)||{}).name||'')+(n.bound.target?'（'+n.bound.target+'）':''):'代號要先由管理者加進頻道的接收對象，這裡才收得到。'));
+    });
+    return card;
+  }
+  function planTodo(x,onDone){
+    const card=h('div','dcard'),from=h('div','from');
+    from.append(h('b',null,x.title),h('span',null,PKIND[x.kind]||''));
+    const text=x.kind==='plan'?x.steps+'個步驟'+(x.problems?'，程式核對出'+x.problems+'個問題要先修正':'，程式核對通過'):
+      '第'+x.n+'步：'+x.text+(x.due?'（期限'+x.due+(x.overdue?'，已逾期':'')+'）':'')+(x.why?'；'+x.why:'');
+    const o=h('div','opts'),go=h('button','opt pick',x.kind==='plan'?'去確認':'去看這一步');go.type='button';
+    go.onclick=()=>{planSel=x.plan;planOpen=x.kind==='plan'?'':x.id;showView('plans');if(onDone)onDone();};
+    o.appendChild(go);card.append(from,h('div','q',text),o);return card;
+  }
+  $('#plan-meet').onclick=()=>planMeetForm();
+  $('#plan-seg').querySelectorAll('button').forEach(b=>b.onclick=()=>{planFilter=b.dataset.pf;$('#plan-seg').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));
+    renderPlanList();const s=planShown();if(s.length&&!s.some(p=>p.id===planSel))openPlan(s[0].id);});
+
   // ---- areas and the step rail ----------------------------------------------------------
   // The top bar holds four areas; the rail lists the current area's pages in the order a person
   // uses them. Setup areas number their steps and work out each step's state from live data.
   const AREAS={
     work:{label:'工作',items:[
       {id:'desk',title:'調度台',why:'進行中的工作一次看完；組員拿不定主意、規則沒寫到的事在這裡等你判斷。'},
-      {id:'chat',title:'交談',why:'跟助理、同事或群組交代一件事，他們自己讀檔案、查資料，做完回報。'}]},
+      {id:'chat',title:'交談',why:'跟助理、同事或群組交代一件事，他們自己讀檔案、查資料，做完回報。'},
+      {id:'plans',title:'行動計畫',why:'開會討論出的做法寫成步驟，誰做、先後、期限、做到什麼算完成都清楚，照順序做完。'}]},
     team:{label:'團隊',setup:true,items:[
       {id:'team',title:'準備同事',why:'每位同事負責一件事，用自己的模型與工具；群組要從同事裡挑人。'},
       {id:'group',title:'開群組',why:'一位組長帶幾位組員，你交代的事由組長拆給組員去做。',needs:['team']},
@@ -5497,7 +6063,7 @@ body{--rail-w:256px}
       {id:'sec',title:'機密防護檢查',why:'確認金鑰與密碼放在對的地方，外人讀不到。'},
       {id:'rep',title:'服務使用報告',why:'多少人在用、花多少、系統健不健康，給主管看的月報。',extra:true}]}
   };
-  const VIEW_AREA={chat:'work',desk:'work',team:'team',group:'team',rules:'team',fleet:'fleet',agent:'fleet',admin:'admin'};
+  const VIEW_AREA={chat:'work',desk:'work',plans:'work',team:'team',group:'team',rules:'team',fleet:'fleet',agent:'fleet',admin:'admin'};
   const ADM=['mdl','usr','ch','tls','sec','rep'];
   const VERDICT={pass:'通過',warn:'有建議事項',fail:'有必須修正的項目'};
   const lastIn={};
@@ -5507,6 +6073,7 @@ body{--rail-w:256px}
     switch(id){
       case 'chat':return {text:f.chats==null?'':f.chats+'段交談'};
       case 'desk':return f.waiting?{text:f.waiting+'件等你',hot:true}:{text:'沒有等你的事'};
+      case 'plans':return f.planNow?{text:f.planNow+'步輪到你',hot:true}:{text:f.plans==null?'':f.plans?f.plans+'份進行中':'還沒有計畫'};
       case 'team':return f.mates==null?{}:{done:f.mates>0,text:f.mates+'位同事'};
       case 'group':return f.groups==null?{}:{done:f.groups>0,text:f.groups?f.groups+'個群組':''};
       case 'rules':return f.rules==null?{}:{done:f.rules>0,text:f.rules?f.rules+'條規則':''};
@@ -5627,7 +6194,7 @@ body{--rail-w:256px}
   let fleetTimer=null;
   function showView(name){
     const moved=view!==name;
-    view=name;['desk','chat','fleet','admin','agent','team','group','rules'].forEach(k=>document.body.classList.toggle('view-'+k,k===name));
+    view=name;['desk','chat','plans','fleet','admin','agent','team','group','rules'].forEach(k=>document.body.classList.toggle('view-'+k,k===name));
     const a=VIEW_AREA[name];if(name!=='admin')lastIn[a]=name;
     document.querySelectorAll('#areas .tab').forEach(t=>t.classList.toggle('on',t.dataset.area===a));
     if(a!==area){area=a;buildRail();}else paintRail();
@@ -5640,6 +6207,8 @@ body{--rail-w:256px}
     if(deskTimer){clearInterval(deskTimer);deskTimer=null;}
     if(name==='desk'){renderDesk();deskTimer=setInterval(()=>{if(!document.hidden&&!gateOn)renderDesk();},3000);}
     if(name==='rules'){$('#rule-form').textContent='';renderRules();}
+    if(planTimer){clearInterval(planTimer);planTimer=null;}
+    if(name==='plans'){if(moved)$('#plan-form').textContent='';renderPlans();planTimer=setInterval(()=>{if(!document.hidden&&!gateOn)refreshPlans();},10000);}
     if(fleetTimer){clearInterval(fleetTimer);fleetTimer=null;}
     if(name==='fleet'){renderFleet();loadUsage();fleetTimer=setInterval(()=>{if(!document.hidden&&!gateOn)renderFleet();},2500);}
     if(agTimer){clearInterval(agTimer);agTimer=null;}

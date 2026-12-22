@@ -322,6 +322,7 @@ def collect(
             "decisions": decisions,
         },
         "outbound": outbound,
+        "plans": _plans(start),
         "health": {
             "errors": errors,
             "budget_stops": budget_stops,
@@ -335,6 +336,12 @@ def collect(
             "governance": GOVERNANCE_RULE,
         },
     }
+
+
+def _plans(start: datetime) -> dict[str, Any]:
+    from .plans import PlanStore, usage
+
+    return usage(PlanStore().all(), start.timestamp())
 
 
 AGENT_KINDS = {"subagent": "子代理", "workflow": "工作流程步驟", "discussion": "討論參與者"}
@@ -517,6 +524,13 @@ def _routing_lines(routing: dict[str, Any]) -> list[str]:
             f"{routing['kept_off_external']}次；備援切換{routing['fallbacks']}次；沒有模型能處理而拒絕{routing['refused']}次"]
 
 
+def _plan_lines(plans: dict[str, Any]) -> list[str]:
+    if not plans.get("plans"):
+        return []
+    return [f"      會議與行動計畫：產出{plans['plans']}份計畫（發出{plans['issued']}份），{plans['steps']}個步驟完成"
+            f"{plans['done']}個（{plans['completion'] * 100:.0f}%），逾期{plans['overdue']}個、卡住{plans['stuck']}個"]
+
+
 def format_report(report: dict[str, Any]) -> str:
     """Terminal rendering, same numbers as the Word version."""
     people, spend, hosting = report["people"], report["spend"], report["hosting"]
@@ -537,6 +551,7 @@ def format_report(report: dict[str, Any]) -> str:
         *_agent_lines(report.get("agents") or {}),
         *_decision_lines((report.get("agents") or {}).get("decisions") or {}),
         *_routing_lines(report.get("routing") or {}),
+        *_plan_lines(report.get("plans") or {}),
         "",
         f"三、自建vs外購：地端自建{hosting['self_hosted']['tokens']:,} tokens／"
         f"外購API {hosting['external']['tokens']:,} tokens"

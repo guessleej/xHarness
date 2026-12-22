@@ -345,6 +345,17 @@ def build_docx(report: dict, output: str) -> str:
                  "denied": "使用者不同意套回", "no-changes": "沒有改到檔案", "error": "工作區出錯"}
         table(document, ["結果", "次數"], [[words.get(k, k), v] for k, v in sorted(spaces.items(), key=lambda kv: -kv[1])])
 
+    plans = report.get("plans") or {}
+    if plans.get("plans"):
+        body(document, (
+            f"會議散會後由主持人產出行動計畫，召集人核准才發給負責人。本期產出{plans['plans']}份計畫，"
+            f"發出{plans['issued']}份；計畫裡共{plans['steps']}個步驟，已完成{plans['done']}個"
+            f"（{plans['completion'] * 100:.0f}%），逾期未完成{plans['overdue']}個，負責人回報卡住{plans['stuck']}個。"
+        ))
+        table(document, ["項目", "數量"], [
+            ["產出計畫", plans["plans"]], ["已發出", plans["issued"]], ["步驟總數", plans["steps"]],
+            ["已完成步驟", plans["done"]], ["逾期未完成", plans["overdue"]], ["卡住", plans["stuck"]]])
+
     resident = report.get("superagent")
     if resident:
         outcomes = resident.get("byOutcome") or {}

@@ -1,0 +1,337 @@
+import io
+import threading
+import json
+import zipfile
+from datetime import date, timedelta
+
+from xharness import plans
+
+
+def step(id_, action="整理資料", owner="王小明", after=(), due="", done_when=("交出清單",), **kw):
+    return {"id": id_, "action": action, "owner": owner, "after": list(after), "due": due,
+            "done_when": list(done_when), **kw}
+
+
+def plan_of(*steps, roster=("王小明", "李大華"), deadline=None):
+    return {"roster": plans.normalize_roster([{"name": n, "role": "成員"} for n in roster]),
+            "steps": plans.normalize_steps(list(steps)), "deadline": deadline or {}}
+
+
+def kinds(plan):
+    return sorted(p["kind"] for p in plans.check(plan))
+
+
+def test_clean_plan_passes():
+    plan = plan_of(step("S1", due="2027-01-10"), step("S2", owner="李大華", after=["S1"], due="2027-01-12"),
+                   deadline={"from": "2027-01-01", "to": "2027-01-31"})
+    assert plans.check(plan) == []
+
+
+def test_owner_off_roster_and_missing_criteria_are_caught():
+    plan = plan_of(step("S1", owner="陌生人"), step("S2", done_when=()))
+    assert kinds(plan) == ["done_when", "owner"]
+    assert "陌生人" in plans.check(plan)[0]["text"]
+
+
+def test_unassigned_owner_is_allowed():
+    assert plans.check(plan_of(step("S1", owner=plans.UNASSIGNED))) == []
+
+
+def test_cycle_is_named_once():
+    plan = plan_of(step("S1", after=["S3"]), step("S2", after=["S1"]), step("S3", after=["S2"]))
+    problems = [p for p in plans.check(plan) if p["kind"] == "cycle"]
+    assert len(problems) == 1
+    assert "第1步" in problems[0]["text"] and "第3步" in problems[0]["text"]
+
+
+def test_due_before_predecessor_and_outside_window():
+    plan = plan_of(step("S1", due="2027-01-20"), step("S2", after=["S1"], due="2027-01-10"),
+                   step("S3", due="2027-03-01"), deadline={"from": "2027-01-01", "to": "2027-01-31"})
+    texts = " ".join(p["text"] for p in plans.check(plan))
+    assert "早於前置步驟第1步" in texts and "晚於計畫期限" in texts
+
+
+def test_unknown_predecessor_and_bad_date():
+    assert kinds(plan_of(step("S1", after=["S9"], due="下週一"))) == ["after", "due"]
+
+
+def test_derive_states_follow_predecessors():
+    plan = plan_of(step("S1", state="done"), step("S2", after=["S1"]), step("S3", after=["S2"]),
+                   step("S4", state="stuck"))
+    view = plans.derive(plan)
+    assert [view[s]["status"] for s in ("S1", "S2", "S3", "S4")] == ["done", "now", "blocked", "stuck"]
+    assert view["S3"]["label"] == "還不能做：要先完成第2步"
+
+
+def test_overdue_and_reminders_fire_once():
+    today = date(2027, 1, 10)
+    plan = plan_of(step("S1", due="2027-01-09"), step("S2", due="2027-01-11"), step("S3", due="2027-01-20"))
+    plan["status"] = "issued"
+    assert plans.derive(plan, today)["S1"]["overdue"]
+    due = {(s["id"], kind) for s, kind in plans.reminders(plan, today)}
+    assert due == {("S1", "overdue"), ("S2", "soon")}
+    for s in plan["steps"]:
+        s["sent"] += ["overdue", "soon"]
+    assert plans.reminders(plan, today) == []
+
+
+def test_one_sided_marks_a_step_only_its_proposer_raised():
+    steps = plans.normalize_steps([step("S1", action="建立校務儀表板的權限分級"),
+                                   step("S2", action="盤點歷年招生報表格式")])
+    transcript = [{"speaker": "甲", "text": "我建議盤點歷年招生報表格式"},
+                  {"speaker": "乙", "text": "同意先盤點招生報表格式"},
+                  {"speaker": "甲", "text": "另外要建立校務儀表板的權限分級"}]
+    plans.one_sided(steps, transcript)
+    assert steps[0]["one_sided"] and steps[0]["proposed_by"] == "甲"
+    assert not steps[1]["one_sided"]
+
+
+def test_draft_never_shows_names_to_the_model_and_retries_once():
+    seen = []
+    replies = iter([
+        json.dumps({"goal": "g", "steps": [{"id": "S1", "action": "整理資料", "owner": "成員1"}]}),
+        json.dumps({"goal": "g", "steps": [{"id": "S1", "action": "整理資料", "owner": "成員1",
+                                            "done_when": ["交出清單"], "due": "2027-01-05"}]}),
+    ])
+
+    def moderator(system, prompt):
+        seen.append(prompt)
+        return next(replies)
+
+    setup = {"topic": "t", "roster": [{"name": "王小明", "role": "資料組"}], "deadline": {"to": "2027-01-31"}}
+    draft = plans.draft_from_meeting(setup, [{"speaker": "甲", "text": "整理資料"}], "結論", moderator,
+                                     lambda text: [], lambda e: f"{e['speaker']}：{e['text']}")
+    assert len(seen) == 2 and all("王小明" not in p for p in seen)
+    assert draft["steps"][0]["owner"] == "王小明"
+    assert draft["problems"] == []
+
+
+def test_made_up_owner_is_kept_so_the_check_flags_it():
+    reply = json.dumps({"steps": [{"id": "S1", "action": "a", "owner": "張三", "done_when": ["x"]}]})
+    draft = plans.draft_from_meeting({"roster": [{"name": "王小明"}]}, [], "", lambda s, p: reply,
+                                     lambda t: [], str)
+    assert [p["kind"] for p in draft["problems"]] == ["owner"]
+
+
+def test_no_roster_means_unassigned():
+    reply = json.dumps({"steps": [{"id": "S1", "action": "a", "owner": "張三", "done_when": ["x"]}]})
+    draft = plans.draft_from_meeting({}, [], "", lambda s, p: reply, lambda t: [], str)
+    assert draft["steps"][0]["owner"] == plans.UNASSIGNED and draft["problems"] == []
+
+
+def test_unsourced_numbers_go_to_open():
+    reply = json.dumps({"steps": [{"id": "S1", "action": "訪談 37 位老師", "owner": "待指派", "done_when": ["x"]}]})
+    draft = plans.draft_from_meeting({}, [], "", lambda s, p: reply, lambda t: ["37"] if "37" in t else [], str)
+    assert any("37" in item for item in draft["open"])
+
+
+def test_revision_keeps_done_steps_untouched():
+    old = plan_of(step("S1", action="原本的事", state="done", result="完成了"), step("S2", state="stuck"))
+    new = plan_of(step("S1", action="被改掉"), step("S2", action="改做法"), step("S3"))
+    merged, changed = plans.merge_revision(old, new)
+    assert merged[0]["action"] == "原本的事" and merged[0]["result"] == "完成了"
+    assert merged[1]["state"] == "todo"
+    assert set(changed) == {"S2", "S3"}
+
+
+def test_store_versions_and_visibility(tmp_path):
+    store = plans.PlanStore(str(tmp_path))
+    plan = store.create(plan_of(step("S1"), step("S2", owner="李大華", after=["S1"], result="")), "召集人")
+    plan["steps"][0].update(state="done", result="清單在共用資料夾")
+    store.save(plan, "王小明", "回報完成")
+    assert store.get(plan["id"])["version"] == 1
+    plan["steps"][1]["action"] = "改成另一件事"
+    store.save(plan, "召集人", "重開會議", ["S2"], new_version=True)
+    assert store.get(plan["id"])["version"] == 2
+    assert [v["version"] for v in store.versions(plan["id"])] == [1]
+    assert plans.can_see(plan, "李大華") and not plans.can_see(plan, "路人")
+    seen_by_second = plans.public(plan, "李大華")
+    assert seen_by_second["steps"][0]["result"] == "清單在共用資料夾"   # what their step waits for
+    plan["steps"][1]["result"] = "我的結果"
+    seen_by_first = plans.public(plan, "王小明")
+    assert seen_by_first["steps"][1]["result"] == ""
+
+
+def test_attach_keeps_files_inside_the_plan(tmp_path):
+    store = plans.PlanStore(str(tmp_path))
+    plan = store.create(plan_of(step("S1")), "c")
+    info = store.attach(plan["id"], "S1", "../../etc/passwd", b"x")
+    assert "/" not in info["stored"] and store.file_path(plan["id"], info["stored"])
+    assert store.file_path(plan["id"], "../" + info["stored"]) is None
+
+
+def test_exports():
+    plan = plan_of(step("S1", due="2027-01-05"), step("S2", owner="李大華", after=["S1"]))
+    plan.update(title="招生分析", goal="三月前交出報告", status="issued", version=1, history=[])
+    text = plans.markdown(plan)
+    assert "### 第2步" in text and "前置步驟：第1步" in text
+    with zipfile.ZipFile(io.BytesIO(plans.docx(plan))) as archive:
+        body = archive.read("word/document.xml").decode()
+    assert "招生分析" in body and "Microsoft JhengHei" in body
+
+
+def test_usage_counts_completion(tmp_path):
+    store = plans.PlanStore(str(tmp_path))
+    plan = store.create(plan_of(step("S1", state="done"), step("S2", due=str(date.today() - timedelta(days=1)))), "c")
+    plan["status"] = "issued"
+    store.save(plan, "c", "x")
+    got = plans.usage(store.all(), 0)
+    assert got["plans"] == 1 and got["done"] == 1 and got["completion"] == 0.5 and got["overdue"] == 1
+
+
+# --- through the server: a meeting ends in a plan people carry out ---------------------------
+
+import pytest  # noqa: E402
+
+from xharness.llm import AssistantTurn, Usage  # noqa: E402
+from xharness.plan_desk import PlanError  # noqa: E402
+
+from test_chats import ALICE, BOB, Fake, fields, make_app, wait_idle  # noqa: E402
+
+PLAN_REPLY = {"goal": "三月前交出招生分析", "steps": [
+    {"id": "S1", "action": "整理歷年招生資料", "owner": "成員1", "due": "2027-01-10", "done_when": ["交出整理後的表"]},
+    {"id": "S2", "action": "撰寫分析報告", "owner": "成員2", "after": ["S1"], "due": "2027-01-20",
+     "done_when": ["報告初稿", "主管看過"]}]}
+
+
+class Meeting(Fake):
+    def __init__(self):
+        super().__init__()
+        self.plan_prompts = []
+
+    def stream(self, messages, tools, on_delta=None):
+        if "action plan" in messages[0]["content"]:
+            self.plan_prompts.append(messages[-1]["content"])
+            return AssistantTurn(content=json.dumps(PLAN_REPLY, ensure_ascii=False), usage=Usage(5, 5))
+        return super().stream(messages, tools, on_delta)
+
+
+@pytest.fixture
+def desk(tmp_path, monkeypatch):
+    monkeypatch.setenv("XHARNESS_HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    app, _ = make_app(tmp_path)
+    llm = Meeting()
+    factory = app.harness_factory
+
+    def build(resume, user=None):
+        h = factory(resume, user)
+        h.ctx.replace("llm", llm)
+        return h
+
+    app.harness_factory = build
+    for name in ("a", "b"):
+        app.save_colleague(ALICE, fields(name=name, prompt=f"你是{name}。", section=""))
+    sent = []
+    app.plan_desk.notify = lambda people, title, text: sent.append((tuple(people), title))
+    yield app, llm, sent
+    app.dispose()
+
+
+def meet(app):
+    opened = app.plan_desk.meet(ALICE, {"topic": "招生分析怎麼做", "roster": [{"name": "alice"}, {"name": "bob"}],
+                                        "participants": ["a", "b"], "rounds": 1})
+    wait_idle(app.get(opened["conv"]))
+    return app.plan_desk.listing("alice")["items"][0]["id"]
+
+
+def test_meeting_to_issued_plan_to_done(desk):
+    app, llm, sent = desk
+    plan_id = meet(app)
+    assert all("alice" not in p and "bob" not in p for p in llm.plan_prompts)
+    assert [w["kind"] for w in app.plan_desk.waiting("alice")] == ["plan"]
+    assert app.plan_desk.waiting("bob") == []                     # a draft reaches only its convener
+    with pytest.raises(PermissionError):
+        app.plan_desk.issue(plan_id, "bob")
+    app.plan_desk.issue(plan_id, "alice")
+    assert {p for p, _ in sent} >= {("alice",), ("bob",)}
+    assert [(w["kind"], w["id"]) for w in app.plan_desk.waiting("alice")] == [("step", "S1")]
+    with pytest.raises(PermissionError):
+        app.plan_desk.update_step(plan_id, "S1", "bob", {"action": "done"})
+    with pytest.raises(PlanError, match="完成標準"):
+        app.plan_desk.update_step(plan_id, "S1", "alice", {"action": "done"})
+    app.plan_desk.update_step(plan_id, "S1", "alice", {"action": "done", "checked": [True], "result": "表在共用資料夾"})
+    assert ("bob",) in [p for p, t in sent if t.startswith("輪到你")]
+    seen = app.plan_desk.detail(plan_id, "bob")
+    assert seen["steps"][0]["result"] == "表在共用資料夾" and seen["steps"][1]["status"] == "now"
+    with pytest.raises(KeyError):
+        app.plan_desk.detail(plan_id, "carol")
+
+
+def test_stuck_plan_goes_back_to_the_meeting_and_keeps_done_steps(desk):
+    app, llm, _ = desk
+    plan_id = meet(app)
+    app.plan_desk.issue(plan_id, "alice")
+    app.plan_desk.update_step(plan_id, "S1", "alice", {"action": "done", "checked": [True], "result": "完成"})
+    with pytest.raises(PlanError, match="卡在哪"):
+        app.plan_desk.update_step(plan_id, "S2", "bob", {"action": "stuck"})
+    app.plan_desk.update_step(plan_id, "S2", "bob", {"action": "stuck", "reason": "缺主管名單"})
+    assert ("stuck", "S2") in [(w["kind"], w["id"]) for w in app.plan_desk.waiting("alice")]
+    PLAN_REPLY["steps"][0]["action"] = "改掉已完成的步驟"
+    try:
+        opened = app.plan_desk.reopen(plan_id, ALICE, {"participants": ["a", "b"], "rounds": 1, "note": "缺主管名單"})
+        wait_idle(app.get(opened["conv"]))
+    finally:
+        PLAN_REPLY["steps"][0]["action"] = "整理歷年招生資料"
+    assert "缺主管名單" in llm.plan_prompts[-1]
+    plan = app.plan_desk.store.get(plan_id)
+    assert plan["version"] == 2 and plan["status"] == "draft"
+    assert plan["steps"][0]["action"] == "整理歷年招生資料" and plan["steps"][0]["state"] == "done"
+    assert plan["steps"][1]["state"] == "todo"
+
+
+def test_work_handed_to_a_group_comes_back_for_the_convener(desk):
+    app, _, sent = desk
+    plan_id = meet(app)
+    app.plan_desk.issue(plan_id, "alice")
+
+    class Conv:
+        id, session_id, user, chat, title, requests = "g1", "s1", "alice", {"kind": "group", "name": "分析組"}, "", 0
+
+    group = Conv()
+    app.get = lambda conv_id: group if conv_id == "g1" else None
+    app.send = lambda conv, text, **kw: setattr(conv, "requests", conv.requests + 1) or True
+    with pytest.raises(PlanError, match="還不能做"):
+        app.plan_desk.delegate(plan_id, ALICE, {"steps": ["S2"], "conv": "g1"})
+    app.plan_desk.delegate(plan_id, ALICE, {"steps": ["S1"], "conv": "g1"})
+    assert app.plan_desk.waiting("alice") == []
+    app.plan_desk.task_finished(group, 1, "整理好了")
+    step = app.plan_desk.store.get(plan_id)["steps"][0]
+    assert step["result"] == "整理好了" and step["state"] == "todo" and step["task"]["state"] == "returned"
+    assert [w["kind"] for w in app.plan_desk.waiting("alice")] == ["returned"]
+
+
+def test_routes_export_and_refuse(desk, tmp_path):
+    import http.client
+    from http.server import ThreadingHTTPServer
+
+    from xharness.web import CSRF_HEADER, make_handler
+
+    app, _, _ = desk
+    plan_id = meet(app)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app, None))
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+
+    def call(method, path, body=None):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request(method, path, body=json.dumps(body) if body is not None else None,
+                     headers={"Host": f"127.0.0.1:{port}", "Content-Type": "application/json", CSRF_HEADER: "1"})
+        response = conn.getresponse()
+        data = response.read()
+        conn.close()
+        return response.status, response.getheader("Content-Disposition") or "", data
+
+    try:
+        status, _, data = call("GET", "/api/plans")
+        assert status == 200 and json.loads(data)["items"][0]["id"] == plan_id
+        status, disposition, data = call("GET", f"/api/plans/{plan_id}/export?format=docx")
+        assert status == 200 and "filename*=UTF-8''" in disposition and data[:2] == b"PK"
+        assert call("GET", "/api/plans/0123456789")[0] == 404
+        assert call("POST", f"/api/plans/{plan_id}/steps/S1", {"action": "done"})[0] == 400   # still a draft
+        assert call("POST", "/api/plans/meet", {"topic": "x", "participants": ["a"]})[0] == 400
+        assert call("POST", f"/api/plans/{plan_id}/issue", {})[0] == 200
+    finally:
+        server.shutdown()
+        server.server_close()
