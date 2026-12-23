@@ -2,6 +2,15 @@
 
 中文 | English below
 
+## 2.5.2 — 2026-12-23
+
+- 會議與組員搜尋工作目錄時跳過`.xharness`，不再引用之前別的案子封存的結果。
+- 旁聽會議時，頂列的用量隨每次發言更新，不再停在0。
+
+**English**
+
+- Search skips `.xharness`, so meetings and members no longer cite archived results of earlier runs; the meeting view's usage counter now updates on every turn.
+
 ## 2.5.1 — 2026-12-23
 
 - 群組切到「過程紀錄」時，頂列不再變窄，「工作／過程紀錄」不會被擠成兩行。

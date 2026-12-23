@@ -4545,6 +4545,8 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
         d.invite.querySelector('.cl').textContent='討論廳已開始，邀請碼已失效';}
       return;}
     if(ev.state==='turn'){
+      d.tok=(d.tok||0)+(ev.tokens||0);d.turns=(d.turns||0)+1;
+      $('#conv-use').textContent=fmtNum(d.tok)+' tokens・'+d.turns+'次發言';
       // Teams mode: one colour per team, so who argues for whom is visible at a glance.
       const idx=Math.max(0,ev.team?d.teams.indexOf(ev.team):d.names.indexOf(ev.speaker)),row=h('div','dturn'+(ev.scope==='caucus'?' caucus':'')),av=h('span','av',String(ev.speaker||'?').slice(0,1));
       av.style.setProperty('--c','var(--sp-'+(idx%6+1)+')');

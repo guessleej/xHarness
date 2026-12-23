@@ -9,7 +9,8 @@ from typing import Any, Iterator
 from ..context import Context, Plugin
 from . import Tool, ToolContext, ToolResult, register_tools
 
-SKIP_DIRS = {".git", "node_modules", "dist", ".next", "__pycache__", ".venv", ".tox"}
+# .xharness holds archived results of earlier runs; searching it makes agents cite unrelated old work.
+SKIP_DIRS = {".git", "node_modules", "dist", ".next", "__pycache__", ".venv", ".tox", ".xharness"}
 MAX_DEPTH = 14
 MAX_GLOB_RESULTS = 500
 MAX_GREP_MATCHES = 200

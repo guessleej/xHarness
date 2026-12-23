@@ -82,6 +82,14 @@ def test_glob_and_grep(tmp_path):
     assert none.output == "no matches"
 
 
+def test_search_skips_archived_results(tmp_path):
+    ctx = make_ctx(tmp_path)
+    (tmp_path / ".xharness" / "results").mkdir(parents=True)
+    (tmp_path / ".xharness" / "results" / "01-old.md").write_text("needle from an earlier run")
+    assert grep_tool().execute({"pattern": "needle"}, ctx).output == "no matches"
+    assert ".xharness" not in glob_tool().execute({"pattern": "**/*.md"}, ctx).output
+
+
 def test_grep_skips_binary(tmp_path):
     ctx = make_ctx(tmp_path)
     (tmp_path / "blob.bin").write_bytes(b"needle\x00needle")
