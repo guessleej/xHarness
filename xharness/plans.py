@@ -264,12 +264,16 @@ def reminders(plan: dict[str, Any], on: date | None = None) -> list[tuple[dict[s
 
 def one_sided(steps: list[dict[str, Any]], transcript: list[dict[str, Any]]) -> None:
     """Mark steps only their proposer ever talked about. A prompt asking for agreement does not hold."""
+    speakers = {e.get("speaker") for e in transcript if e.get("speaker")}
     for step in steps:
+        # The moderator's proposed_by is free text ("正方 round1；成員1"): keep only real speakers.
+        named = {name for name in speakers if name in step["proposed_by"]}
+        step["proposed_by"] = "、".join(sorted(named))
         terms = [t for t in CJK_RE.findall(step["action"]) if t not in COMMON]
         grams = {t[i:i + 2] for t in terms for i in range(len(t) - 1)} - COMMON
         if len(grams) < 2:
             continue
-        backers = set()
+        backers = set(named)
         for entry in transcript:
             text = entry.get("text") or ""
             if sum(1 for g in grams if g in text) >= max(2, len(grams) // 2):

@@ -95,6 +95,13 @@ def test_overdue_and_reminders_fire_once():
     assert plans.reminders(plan, today) == []
 
 
+def test_one_sided_keeps_only_real_speakers_and_needs_one_backer():
+    transcript = [{"speaker": "正方", "text": "先盤點錄音同意"}, {"speaker": "反方", "text": "合約條款要查"}]
+    steps = [{"action": "盤點現有會議流程與錄音同意範圍", "proposed_by": "正方 round1；反方 round1；成員1角色"}]
+    plans.one_sided(steps, transcript)
+    assert steps[0]["proposed_by"] == "反方、正方" and not steps[0]["one_sided"]
+
+
 def test_one_sided_marks_a_step_only_its_proposer_raised():
     steps = plans.normalize_steps([step("S1", action="建立校務儀表板的權限分級"),
                                    step("S2", action="盤點歷年招生報表格式")])

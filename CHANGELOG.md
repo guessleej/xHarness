@@ -2,6 +2,15 @@
 
 中文 | English below
 
+## 2.5.3 — 2026-12-23
+
+- 行動計畫每一步的「僅某某提出」只列真的發言人，不再露出「round1」「成員1」這類內部代號。
+- 一個步驟有兩人以上提過，就不再標成「僅」一人提出。
+
+**English**
+
+- Plan steps name only real speakers under "proposed by", without internal labels like "round1"; a step raised by two or more speakers is no longer marked one-sided.
+
 ## 2.5.2 — 2026-12-23
 
 - 會議與組員搜尋工作目錄時跳過`.xharness`，不再引用之前別的案子封存的結果。
