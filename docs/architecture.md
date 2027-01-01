@@ -60,9 +60,14 @@ DeepSeek Harness (dsh) is the reference for features and for how the interface w
 | Resuming after a restart | yes | yes; at most twice by itself, finished tool calls are not repeated, and the model is told to check the ones without a result |
 | Task timeline | yes | yes; time and usage of every step |
 | Several folders | added by the user | opened by an administrator, ticked by the user, enforced by the program and the sandbox |
+| Plugins | management page, market, hot reload | the same; a plugin with code is enabled on the server, and Claude Code plugins are accepted for their skills and agents |
+| Common services | built-in connectors | nine remote MCP servers with the address filled in; none run by companies in China |
+| Handing work to other agents | Codex, Claude Code | the same; off by default, approved each time |
+| Other machines | SSH, with a runtime installed there | SSH; the far side only needs a POSIX shell |
+| SDK | TypeScript | Python |
 | Interfaces | web | web, command line, desktop window, editors (ACP), Telegram |
 
-Still missing: a plugin page and marketplace, official connectors, an SDK, remote execution over SSH; a code review page, file and Office previews, a terminal in the browser, voice, more interface languages, pairing a phone by QR code.
+Still missing: a code review page, file and Office previews, a terminal in the browser, voice, more interface languages, pairing a phone by QR code.
 
 Left out on purpose: anything that sends usage data back to a vendor. An on-prem installation should not have that path.
 

@@ -45,6 +45,9 @@ from .tools.fs import fs_tools_plugin
 from .tools.search import search_tools_plugin
 from .tools.security import security_tool_plugin
 from .tools.todo import todo_tool_plugin
+from .machines import machines_plugin
+from .outside import outside_agents_plugin
+from .plugins import installed_plugins
 from .tools.webfetch import webfetch_tool_plugin
 from .tools.browser import browser_tools_plugin
 from .tools.desktop_control import desktop_control_plugin
@@ -82,6 +85,8 @@ def build_harness(
     harness.use("tools", tools_plugin)
     harness.use("sandbox", sandbox_plugin(config.sandbox))  # before tool-bash
     harness.use("folders", folders_plugin(getattr(config, "folders", None), user.name if user else None))
+    harness.use("machines", machines_plugin(getattr(config, "machines", None), user.name if user else None))
+    harness.use("outside-agents", outside_agents_plugin())
     harness.use("tool-fs", fs_tools_plugin)
     harness.use("tool-patch", patch_tool_plugin)
     harness.use("tool-search", search_tools_plugin)
@@ -160,10 +165,16 @@ def build_harness(
         plugin = _load_user_plugin(str(entry["module"]))
         harness.use(str(entry["id"]), plugin, config=entry.get("config"))
 
+    denied = tuple(getattr(user, "denied_tools", ()) or ())
+
+    def drop_denied() -> None:
+        if denied:
+            harness.ctx.get("tools").remove([*denied, *(tool for tool, same_as in STANDS_IN_FOR.items() if same_as & set(denied))])
+
     # Last, so it covers every registration: built-ins, MCP servers and user
     # plugins alike. A tool that is removed is never offered to the model, so a
     # restricted tier cannot ask for it and be refused -- it simply is not there.
-    denied = tuple(getattr(user, "denied_tools", ()) or ())
-    if denied:
-        harness.ctx.get("tools").remove([*denied, *(tool for tool, same_as in STANDS_IN_FOR.items() if same_as & set(denied))])
+    harness.use("installed-plugins", installed_plugins(harness, getattr(config, "plugin_store", None), drop_denied))
+    harness.ctx.get("plugins").sync()
+    drop_denied()
     return harness

@@ -73,6 +73,10 @@ docker compose ps                    # STATUS要是healthy
 
 容器裡的`127.0.0.1`是容器自己。主機上的模型、瀏覽器服務（camofox）等，設定檔改寫`http://host.docker.internal:<埠>`，而且那個服務要聽在`0.0.0.0`或主機網卡上，只聽`127.0.0.1`的連不到。主機開了防火牆時，要放行Docker網段連到那些埠。
 
+### 用SSH連其他機器
+
+映像裡有`ssh`。把這個站點專用的金鑰放在`./secrets/ssh/`（擁有者跟`XHARNESS_UID`相同、私鑰0600），在`compose.override.yaml`的`volumes`加一行`./secrets/ssh:/home/xharness/.ssh:ro`，公鑰加進對方機器，再到「管理 > 連上其他機器」登記。主機金鑰存在資料目錄的`known_hosts`。Codex與Claude Code沒有包在映像裡，用compose部署時「外部代理」會顯示沒有安裝。
+
 ### 站點自己的掛載與機密
 
 多出來的機密、要掛進容器的目錄（例如MCP伺服器的程式），寫在同一個資料夾的`compose.override.yaml`，compose會自動合併；這個檔案與`.env`、`secrets/`、`data/`、`work/`都在`.gitignore`裡，不會被更新程式蓋掉。範例：

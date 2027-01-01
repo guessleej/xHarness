@@ -15,8 +15,9 @@ Where skills come from, first match wins on a name clash:
   2. <working directory>/.claude/skills      same, in Claude Code's layout
   3. <server start directory>/.xharness/skills   the site's, for everyone
   4. $XHARNESS_HOME/skills                    installed for this machine
-  5. [skills] dirs = [...]                    anything else the operator lists
-  6. ~/.claude/skills                         only with [skills] claude_home = true
+  5. skills of the plugins that are switched on (see plugins.py)
+  6. [skills] dirs = [...]                    anything else the operator lists
+  7. ~/.claude/skills                         only with [skills] claude_home = true
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .context import Context, Plugin
+from .plugins import content_dirs
 from .session import harness_home
 from .tools import Tool, ToolContext, ToolResult, register_tools
 
@@ -87,6 +89,7 @@ class SkillStore:
                       (os.path.join(cwd, ".claude", "skills"), "工作目錄")]
         roots.append((os.path.join(self.site_dir, ".xharness", "skills"), "站台"))
         roots.append((os.path.join(harness_home(), "skills"), "本機"))
+        roots += content_dirs("skills")
         roots += [(d, "設定") for d in self.extra_dirs]
         if self.claude_home:
             roots.append((os.path.expanduser("~/.claude/skills"), "~/.claude"))

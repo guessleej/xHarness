@@ -52,6 +52,8 @@ class Tool:
     #: Ask the person on every call, even under approval mode "auto" (the desktop
     #: tools: the person's own screen). Only a conversation's main agent gets these.
     always_ask: bool = False
+    #: Whether there is anything to use it on right now; while there is not, the model is not told of it.
+    offered: Callable[[], bool] | None = None
 
 
 class ToolRegistry:

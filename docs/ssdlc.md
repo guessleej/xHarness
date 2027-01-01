@@ -105,6 +105,17 @@ the threat model in the same pull request.
   rather than trusted silently.
 - **Plugins are code.** A plugin module runs with full interpreter privileges.
   Only load trusted paths.
+  Plugins installed from the web page start switched off, those with code are
+  enabled with `xharness plugin enable` on the server, and one whose files
+  changed after installing is not loaded.
+- **Another machine is bounded by its SSH account.** File access stays in the
+  registered directory; where commands are allowed the directory is no limit
+  and the account's rights decide, so use one with few. Somebody on the far
+  side who swaps a symbolic link between the path check and the access could
+  still get around it.
+- **Other agents send content outside.** Work handed to Codex or Claude Code,
+  and the files they read, goes to that company's cloud. Off by default; leave
+  it off where data may not leave.
 - **Session logs are plaintext.** They inherit `$XHARNESS_HOME` directory
   permissions; protect that directory as you would shell history.
 

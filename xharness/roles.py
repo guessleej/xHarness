@@ -21,7 +21,8 @@ Where roles come from, first match wins on a name clash (same order as skills):
   2. <working directory>/.claude/agents      same, in Claude Code's layout
   3. <server start directory>/.xharness/agents   the site's, for everyone
   4. $XHARNESS_HOME/agents                    installed for this machine
-  5. [agents] dirs = [...]                    anything else the operator lists
+  5. agents of the plugins that are switched on (see plugins.py)
+  6. [agents] dirs = [...]                    anything else the operator lists
 
 A role can only narrow what an agent may do. Its tool list is intersected with
 the tools the caller already has (a restricted tier's denied tools are gone
@@ -46,6 +47,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .context import Context, Plugin
+from .plugins import content_dirs
 from .session import harness_home
 from .skills import parse_front_matter
 
@@ -252,6 +254,7 @@ class RoleStore:
                       (os.path.join(cwd, ".claude", ROLE_DIR), "工作目錄")]
         roots.append((os.path.join(self.site_dir, ".xharness", ROLE_DIR), "站台"))
         roots.append((os.path.join(harness_home(), ROLE_DIR), "本機"))
+        roots += content_dirs("agents")
         roots += [(d, "設定") for d in self.extra_dirs]
         return roots
 

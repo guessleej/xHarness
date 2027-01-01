@@ -221,6 +221,15 @@ model = "your-model-id"
 # path = "/srv/share/cases"
 # write = false                # true allows creating, changing and deleting files inside
 # users = ["amy"]              # leave out for everybody
+# [[machines]]                 # machines a conversation may work on over SSH; also on the web page
+# name = "build"
+# host = "deploy@192.168.1.20" # or a name from ~/.ssh/config; signs in with the SSH key of this account
+# dir = "/srv/app"             # files outside it stay shut
+# run = false                  # true allows changing files and running commands
+# users = ["amy"]              # leave out for everybody
+# [plugin_store]
+# web_code = false             # true lets administrators enable plugins that contain code from the web page
+# [plugin_store.settings.my-plugin]       # handed to the plugin with that id
 # [web]
 # model_switch = true          # people may change a conversation's model (limited per tier by providers = [...])
 # approval_modes = ["prompt", "review"]   # what people may choose per conversation; add "auto" to offer allow-all

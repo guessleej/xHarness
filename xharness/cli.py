@@ -463,6 +463,10 @@ def main(argv: list[str] | None = None) -> int:
         from .mcp_cli import main as mcp_main
 
         return mcp_main(argv[1:])
+    if argv[:1] == ["plugin"]:
+        from .plugin_cli import main as plugin_main
+
+        return plugin_main(argv[1:])
     args = _build_parser().parse_args(argv)
     if args.task and args.task[0] == "sessions":
         _list_sessions()

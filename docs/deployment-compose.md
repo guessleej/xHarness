@@ -73,6 +73,10 @@ Model API keys: write `api_key_env = "OPENAI_API_KEY"` in the config and mount t
 
 `127.0.0.1` inside the container is the container. For models, the browser service (camofox) and anything else on the host, write `http://host.docker.internal:<port>` in the config, and make that service listen on `0.0.0.0` or a host interface; one bound to `127.0.0.1` only is unreachable. With a host firewall on, allow the Docker network to those ports.
 
+### Reaching other machines over SSH
+
+The image contains `ssh`. Put a key made for this site in `./secrets/ssh/` (owned by `XHARNESS_UID`, private key 0600), add `./secrets/ssh:/home/xharness/.ssh:ro` to `volumes` in `compose.override.yaml`, add the public key on the far machine, then register the machine under Administration. Host keys are kept in `known_hosts` in the data directory. Codex and Claude Code are not part of the image, so they show as not installed in a compose deployment.
+
 ### Site-specific mounts and secrets
 
 Extra secrets and directories to mount (an MCP server's code, say) go in `compose.override.yaml` next to `compose.yaml`, which compose merges automatically. It is listed in `.gitignore` with `.env`, `secrets/`, `data/` and `work/`, so updates never overwrite it. Example:

@@ -78,11 +78,35 @@ XHARNESS_BASE_URL=http://localhost:8080/v1 XHARNESS_MODEL=your-model ./.venv/bin
 - **時間線**：「檢視」的第二頁，每一步的時間與token用量，以及待辦清單。
 - **多個資料夾**：管理者在「管理 > 開放資料夾」登記（或寫在設定檔的`[[folders]]`），同仁在輸入框下面勾選；輸入`@名稱/`可以直接挑裡面的檔案。
 
+- **其他機器**：管理者在「管理 > 連上其他機器」登記（或寫在設定檔的`[[machines]]`），同仁在輸入框下面勾選，助理就能用SSH在那台機器看檔案、改檔案、執行指令。用執行xHarness的帳號的SSH金鑰登入，第一次要先比對主機金鑰。
+
+## 外掛
+
+外掛是一個資料夾：`plugin.toml`寫代號與版本，`skills/`放技能，`agents/`放同事，`entry`指到要載入的Python程式。Claude Code的外掛也收，取用裡面的技能與同事。
+
+- **網頁**：「管理 > 加裝外掛」。上傳zip或從市集安裝，看過內容再啟用；開著的交談從下一個請求開始套用。
+- **命令列**：`xharness plugin list`、`install`、`enable`、`disable`、`remove`。含程式的外掛權限跟xHarness一樣大，要在伺服器上執行`enable`；想讓網頁也能啟用，設`[plugin_store] web_code = true`。
+- **做自己的市集**：`xharness plugin pack 資料夾 --into 輸出資料夾`產生zip與`index.json`，放到內部網站，再把網址加進「市集」。
+
+同一頁的「外部代理」可以把一件事交給伺服器上裝好並登入的Codex或Claude Code。預設關閉；內容會送到該公司的雲端服務。
+
+## 在自己的程式裡使用（Python SDK）
+
+```python
+from xharness.sdk import XHarness
+
+with XHarness("/srv/app", approve=lambda what: what.startswith("write")) as agent:
+    done = agent.run("把README的安裝步驟補齊")
+    print(done.text, done.session_id)
+```
+
+沒有給`approve`時，需要核准的動作一律拒絕。`run(..., session_id=)`接續以前的交談，`timeout=`限制時間。
+
 ## 接上外部工具（MCP）
 
 GitHub、Notion這類系統的MCP伺服器可以接進來，工具名稱是`mcp__代號__工具`，有副作用的照樣走審批。
 
-- **網頁**：「團隊」的「接外部工具」。管理者貼網址就能加入，也可以匯入Claude、Codex、Cursor設定過的；要登入的伺服器由每個人各自登入，做的事記在本人名下。
+- **網頁**：「團隊」的「接外部工具」。常用服務按「加入」就好，其他的由管理者貼網址，也可以匯入Claude、Codex、Cursor設定過的；要登入的伺服器由每個人各自登入，做的事記在本人名下。
 - **命令列**：`xharness mcp add 代號 https://…/mcp`、`list`、`test`、`login`、`logout`、`import`、`enable`、`disable`、`remove`。要在本機啟動指令的伺服器只能從這裡或設定檔加入。
 
 公司以外的伺服器一律要https；金鑰與登入權杖加密存放，不會再顯示。新開的交談才會用到剛接好的工具。

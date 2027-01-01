@@ -389,9 +389,10 @@ class Agent:
             instructions = load_project_instructions(cwd, self.options.site_instructions_dir)
             if instructions:
                 system = f"{system}\n\n{instructions}"
-        folders = self.ctx.optional("folders")
-        if folders is not None and (others := folders.brief()):
-            system = f"{system}\n\n{others}"
+        for kind in ("folders", "machines"):
+            added = self.ctx.optional(kind)
+            if added is not None and (others := added.brief()):
+                system = f"{system}\n\n{others}"
         skills = self.ctx.optional("skills")
         if skills is not None and "skill" not in self.options.exclude_tools:
             index = skills.index(cwd)
@@ -510,6 +511,7 @@ class Agent:
             hidden.add("goal_done")
         if "python_run" in hidden or registry.get("python_run") is None:
             hidden.add("run_code")      # it runs Python too, so whoever may not do the one may not do the other
+        hidden |= {tool.name for tool in registry.list() if tool.offered is not None and not tool.offered()}
         if self.options.name == "main":
             hidden.add("report")    # only an agent that someone started has anyone to report to
         else:
@@ -538,6 +540,9 @@ class Agent:
         llm = self.llm
         if llm is None:
             raise RuntimeError("no model is configured (llm)")
+        plugins = self.ctx.optional("plugins") if self.options.name == "main" else None
+        if plugins is not None and plugins.sync():
+            self.refresh_system_prompt()
         registry: ToolRegistry = self.ctx.get("tools")
         session: SessionLog | None = self.ctx.optional("session")
 

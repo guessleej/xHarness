@@ -4,7 +4,7 @@
 
 ## 未發布
 
-功能與操作介面開始對齊DeepSeek Harness，這裡是前兩批：執行核心與對話操作。
+功能與操作介面開始對齊DeepSeek Harness，這裡是前三批：執行核心、對話操作、外掛與串接。
 
 - **核准方式可以逐段交談選**：輸入框旁邊選「先問我」或「自動審查」。自動審查先由模型判斷，與交代的事無關的擋下，高風險的一定問人，其餘直接做；每一步都標出審查結果。「全部放行」要管理者在設定檔開放才會出現。
 - **接外部工具**：「團隊」多一頁，接上GitHub、Notion這類遠端MCP伺服器；支援每個人各自登入、匯入其他程式的設定、試連。命令列是`xharness mcp`。MCP的resources也讀得到。
@@ -17,12 +17,17 @@
 - **重開後接著做**：服務重新啟動時，做到一半的工作會自動接續，開著的頁面也會自己接回來。同一件工作最多自動接兩次，之後由人按「接著做」；不要的話設`[sessions] auto_resume = false`。
 - **時間線**：「檢視」多一頁，列出每次交代的每一步花多久、用多少token，以及待辦清單做到哪裡；回覆下面直接看得到合計。
 - **一段交談可以用多個資料夾**：管理者在「管理」開放共用磁碟的資料夾，設定只能看或可以改、誰可以用；同仁在輸入框下面勾選。沒勾的資料夾，工具碰不到。
+- **外掛**：「管理」多一頁「加裝外掛」。上傳zip或從市集安裝，啟用後開著的交談從下一個請求就能用，不必重開；Claude Code的外掛也收，取用裡面的技能與同事。含程式的外掛要在伺服器上執行`xharness plugin enable`才會啟用。`xharness plugin pack`可以把自己的外掛做成內部市集。
+- **常用服務一鍵加入**：「接外部工具」頁列出GitHub、Linear、Notion、Jira與Confluence、Sentry、Canva、Microsoft Learn、Context7、Hugging Face，網址已填好。
+- **連上其他機器**：管理者登記用SSH連得到的機器與資料夾，同仁在輸入框下面勾選，助理就能在那台機器看檔案、改檔案、執行指令。第一次要比對主機金鑰，金鑰變了就不連。
+- **交給Codex或Claude Code做**：伺服器上裝了這兩套指令的話，可以開放助理把一件事交過去，做完帶回答案。預設關閉，每次都要核准，並寫明內容會送到哪家公司。
+- **Python SDK**：`from xharness.sdk import XHarness`，在自己的程式裡交代工作；編輯器（ACP）也能接續以前的交談。
 - **頁首變矮**：只有調度台、同事與機器保留深色頁首，標題與說明同一列；其他頁改成一列淺色標題。寬螢幕的內容最寬1440置中。
 - 回覆裡的巢狀清單照層次顯示，編號不再接錯。
 
 **English**
 
-The first two steps of matching DeepSeek Harness in features and interface: the execution core, and working in a conversation.
+The first three steps of matching DeepSeek Harness in features and interface: the execution core, working in a conversation, and plugins and connections.
 
 - **Approval per conversation**: ask me, or automatic review, next to the message box. In a review a model judges first: calls unrelated to the request are refused, high risk always goes to the person, the rest run; every step shows the outcome. Allow-all appears only when the config file offers it.
 - **External tools**: a new Team page connects remote MCP servers, with sign-in per person, importing settings of other programs, and a connection test; `xharness mcp` on the command line. MCP resources can be read.
@@ -35,6 +40,11 @@ The first two steps of matching DeepSeek Harness in features and interface: the 
 - **Resuming after a restart**: work cut off by a restart carries on by itself and open pages reconnect. At most two automatic attempts, then a person presses the button; `[sessions] auto_resume = false` turns it off.
 - **Timeline** in the review panel: time and tokens of every step, and the to-do list; totals appear under each reply.
 - **Several folders in one conversation**: administrators open folders on shared disks, read-only or writable, to everybody or to named people; people tick them below the message box. Tools cannot reach a folder that is not ticked.
+- **Plugins**: a new Administration page installs them from a zip or a market; open conversations can use one from their next request, without a restart. Claude Code plugins are accepted for their skills and agents. A plugin with code is only switched on by `xharness plugin enable` on the server. `xharness plugin pack` makes a market of your own.
+- **Common services**: GitHub, Linear, Notion, Jira and Confluence, Sentry, Canva, Microsoft Learn, Context7 and Hugging Face are listed on the external tools page with their addresses filled in.
+- **Other machines**: administrators register machines and directories reached over SSH, people tick them below the message box, and the agent can read, change and run things there. Host keys are compared once, and a changed key stops the connection.
+- **Handing work to Codex or Claude Code**, when their commands are installed on the server. Off by default; every hand-over asks first and names the company the content goes to.
+- **Python SDK**: `from xharness.sdk import XHarness`. Editors (ACP) can also take up earlier conversations.
 - **Lower page heads**: only the desk, colleagues and machines pages keep the dark band; content is at most 1440 px wide and centred.
 - Nested lists in replies keep their levels and numbers.
 

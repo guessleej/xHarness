@@ -166,7 +166,7 @@ def test_a_folder_reaches_the_model_the_tools_and_the_next_start(tmp_path):
                    approval_mode="auto")
     app.folder_store.save({"name": "共用", "path": str(shared)})
     conv = say(app, app.create(), "讀")
-    app.use_folders(conv, ["共用"])
+    app.use_opened(conv, "folders", ["共用"])
     assert os.path.realpath(shared) in conv.agent.messages[0]["content"]
     say(app, conv, "再讀", "寫")
     ends = [e for e in conv.events if e["type"] == "tool_end"]

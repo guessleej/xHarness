@@ -35,6 +35,10 @@ class ResolvedConfig:
     mcp_servers: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: [[folders]] name, path, write, users: directories people may add to a conversation (see folders.py).
     folders: list[dict[str, Any]] = field(default_factory=list)
+    #: [[machines]] name, host, port, dir, run, users: machines reached over SSH (see machines.py).
+    machines: list[dict[str, Any]] = field(default_factory=list)
+    #: [plugin_store] web_code, settings.<id> (see plugins.py)
+    plugin_store: dict[str, Any] = field(default_factory=dict)
     webfetch: bool = False
     channels: dict[str, dict[str, Any]] = field(default_factory=dict)
     auth: dict[str, Any] = field(default_factory=dict)
@@ -168,6 +172,8 @@ def load_config(
         sandbox=raw.get("sandbox", {}),
         mcp_servers=raw.get("mcp", {}).get("servers", {}),
         folders=raw.get("folders", []) or [],
+        machines=raw.get("machines", []) or [],
+        plugin_store=raw.get("plugin_store", {}) or {},
         webfetch=bool(raw.get("tools", {}).get("webfetch", False)),
         channels=raw.get("channels", {}) or {},
         auth=raw.get("auth", {}) or {},

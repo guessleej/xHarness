@@ -72,95 +72,115 @@ def clean_path(value: Any, must_exist: bool = True) -> str:
     return path
 
 
-def make(name: Any, path: Any, write: Any, users: Any, source: str = "page") -> Folder:
+def name_and_people(name: Any, users: Any) -> tuple[str, tuple[str, ...]]:
     name = str(name or "").strip()
     if not NAME.match(name):
         raise FolderError("名稱用1到32個中文、英文、數字、底線或連字號，不能有空格。")
     people = tuple(dict.fromkeys(str(u).strip() for u in users or [] if str(u).strip())) if isinstance(users, (list, tuple)) else ()
     if any(not SAFE_USER.match(user) for user in people):
         raise FolderError("可以使用的人要填帳號名稱。")
+    return name, people
+
+
+def make(name: Any, path: Any, write: Any, users: Any, source: str = "page") -> Folder:
+    name, people = name_and_people(name, users)
     # A folder in the config file may be a share that is not mounted yet; it opens once it is there.
     return Folder(name, clean_path(path, must_exist=source == "page"), bool(write), people, source)
 
 
-class FolderStore:
+class OpenedStore:
+    """Things an administrator opens to people: kept in a file, added to by the config file."""
+
+    file = STORE_FILE
+    limit = MAX_FOLDERS
+    noun = "資料夾"
+
     def __init__(self, configured: list[dict[str, Any]] | None = None) -> None:
-        self.configured = [make(row.get("name"), row.get("path"), row.get("write"), row.get("users"), "config")
-                           for row in configured or []]
+        self.configured = [self.make(row, "config") for row in configured or []]
+
+    def make(self, form: dict[str, Any], source: str) -> Any:
+        return make(form.get("name"), form.get("path"), form.get("write"), form.get("users"), source)
+
+    def restore(self, row: dict[str, Any]) -> Any:
+        return Folder(str(row["name"]), str(row["path"]), bool(row.get("write")), tuple(row.get("users") or ()))
 
     @property
     def path(self) -> str:
-        return os.path.join(harness_home(), STORE_FILE)
+        return os.path.join(harness_home(), self.file)
 
-    def _saved(self) -> list[Folder]:
+    def _saved(self) -> list[Any]:
         try:
             with open(self.path, encoding="utf-8") as handle:
-                rows = json.load(handle)
+                return [self.restore(row) for row in json.load(handle)]
         except FileNotFoundError:
             return []
-        return [Folder(str(r["name"]), str(r["path"]), bool(r.get("write")), tuple(r.get("users") or ())) for r in rows]
 
-    def list(self, user: str | None = None) -> list[Folder]:
-        """The folders this person may use; all of them for None (the operator and the page's list)."""
-        names = {folder.name for folder in self.configured}
-        rows = self.configured + [folder for folder in self._saved() if folder.name not in names]
-        return [folder for folder in rows if folder.allows(user)]
+    def list(self, user: str | None = None) -> list[Any]:
+        """What this person may use; all of it for None (the operator and the page's list)."""
+        names = {item.name for item in self.configured}
+        rows = self.configured + [item for item in self._saved() if item.name not in names]
+        return [item for item in rows if item.allows(user)]
 
-    def _write(self, rows: list[Folder]) -> None:
+    def _write(self, rows: list[Any]) -> None:
         os.makedirs(harness_home(), exist_ok=True)
         tmp = f"{self.path}.tmp"
         with os.fdopen(os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
-            json.dump([{"name": f.name, "path": f.path, "write": f.write, "users": list(f.users)} for f in rows], handle,
-                      ensure_ascii=False, indent=1)
+            json.dump([{k: v for k, v in asdict(item).items() if k != "source"} for item in rows], handle, ensure_ascii=False, indent=1)
         os.replace(tmp, self.path)
 
-    def save(self, form: dict[str, Any], replace: str = "") -> Folder:
-        folder = make(form.get("name"), form.get("path"), form.get("write"), form.get("users"))
+    def save(self, form: dict[str, Any], replace: str = "") -> Any:
+        item = self.make(form, "page")
         with _lock:
             rows = self._saved()
-            taken = {f.name for f in self.configured} | {f.name for f in rows if f.name != replace}
-            if folder.name in taken:
-                raise FolderError(f"已經有叫「{folder.name}」的資料夾，請換一個名稱。")
-            if replace and not any(f.name == replace for f in rows):
-                raise FolderError("找不到這個資料夾，可能已經被移除。")
-            if not replace and len(rows) >= MAX_FOLDERS:
-                raise FolderError(f"最多開放{MAX_FOLDERS}個資料夾。")
-            self._write([folder if f.name == replace else f for f in rows] if replace else [*rows, folder])
-        return folder
+            taken = {i.name for i in self.configured} | {i.name for i in rows if i.name != replace}
+            if item.name in taken:
+                raise FolderError(f"已經有叫「{item.name}」的{self.noun}，請換一個名稱。")
+            if replace and not any(i.name == replace for i in rows):
+                raise FolderError(f"找不到這個{self.noun}，可能已經被移除。")
+            if not replace and len(rows) >= self.limit:
+                raise FolderError(f"最多開放{self.limit}個{self.noun}。")
+            self._write([item if i.name == replace else i for i in rows] if replace else [*rows, item])
+        return item
 
     def delete(self, name: str) -> None:
         with _lock:
             rows = self._saved()
-            left = [f for f in rows if f.name != name]
+            left = [item for item in rows if item.name != name]
             if len(left) == len(rows):
-                raise FolderError("找不到這個資料夾；寫在xharness.toml裡的要到設定檔移除。")
+                raise FolderError(f"找不到這個{self.noun}；寫在xharness.toml裡的要到設定檔移除。")
             self._write(left)
 
 
-class ConversationFolders:
-    """The folders added to one conversation. Read from the store on every use, so closing a folder
+class FolderStore(OpenedStore):
+    pass
+
+
+class Added:
+    """What was added to one conversation. Read from the store on every use, so closing something
     or taking a person off its list counts at the next action."""
 
-    def __init__(self, store: FolderStore, user: str | None) -> None:
+    def __init__(self, store: OpenedStore, user: str | None) -> None:
         self.store, self.user = store, user
         self.names: list[str] = []
 
-    def items(self) -> list[Folder]:
-        return [f for f in self.store.list(self.user) if f.name in self.names and f.usable()]
+    def items(self) -> list[Any]:
+        return [item for item in self.store.list(self.user) if item.name in self.names and item.usable()]
 
+    def set(self, names: Any) -> list[str]:
+        wanted = [str(n) for n in names] if isinstance(names, list) else []
+        known = {item.name for item in self.store.list(self.user)}
+        if missing := [name for name in wanted if name not in known]:
+            raise FolderError(f"沒有可以加入的{self.store.noun}「{missing[0]}」。")
+        self.names = list(dict.fromkeys(wanted))
+        return self.names
+
+
+class ConversationFolders(Added):
     def roots(self) -> dict[str, str]:
         return {folder.name: folder.path for folder in self.items()}
 
     def writable(self) -> list[str]:
         return [folder.path for folder in self.items() if folder.write]
-
-    def set(self, names: Any) -> list[str]:
-        wanted = [str(n) for n in names] if isinstance(names, list) else []
-        known = {folder.name for folder in self.store.list(self.user)}
-        if missing := [name for name in wanted if name not in known]:
-            raise FolderError(f"沒有可以加入的資料夾「{missing[0]}」。")
-        self.names = list(dict.fromkeys(wanted))
-        return self.names
 
     def brief(self) -> str:
         rows = [f"- {f.name}: {f.path} ({'read and write' if f.write else 'read only'})" for f in self.items()]

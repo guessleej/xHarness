@@ -78,11 +78,35 @@ An agent that stays up on the node (`[superagent] enabled = true`). It listens t
 - **Timeline**: the second tab, with the time and tokens of every step, and the to-do list.
 - **Several folders**: administrators open them under Administration (or as `[[folders]]` in the config file), people tick them below the message box; typing `@name/` picks a file inside.
 
+- **Other machines**: administrators register them under Administration (or as `[[machines]]`), people tick them below the message box, and the agent can read, change and run things there over SSH. It signs in with the SSH key of the account that runs xHarness, after the host key has been compared once.
+
+## Plugins
+
+A plugin is a folder: `plugin.toml` with its id and version, `skills/`, `agents/`, and an `entry` naming the Python file to load. Claude Code plugins are accepted for their skills and agents.
+
+- **On the web**: Administration > plugins. Upload a zip or install from a market, look at what it holds, then switch it on; open conversations use it from their next request.
+- **On the command line**: `xharness plugin list`, `install`, `enable`, `disable`, `remove`. A plugin with code has the same rights as xHarness, so it is enabled on the server; `[plugin_store] web_code = true` lets the page do it too.
+- **A market of your own**: `xharness plugin pack FOLDER --into DIR` writes the zip and `index.json`; put them on an internal site and add its address as a source.
+
+The same page can hand work to Codex or Claude Code, when they are installed and signed in on the server. Off by default; the content goes to that company's cloud service.
+
+## In your own program (Python SDK)
+
+```python
+from xharness.sdk import XHarness
+
+with XHarness("/srv/app", approve=lambda what: what.startswith("write")) as agent:
+    done = agent.run("complete the install steps in the README")
+    print(done.text, done.session_id)
+```
+
+Without `approve`, everything that needs approval is refused. `run(..., session_id=)` takes up an earlier conversation and `timeout=` limits the time.
+
 ## Connecting outside tools (MCP)
 
 MCP servers of systems such as GitHub or Notion can be connected; their tools are named `mcp__server__tool` and those with side effects still need approval.
 
-- **On the web**: Team > external tools. An administrator pastes an address, or imports what was set up in Claude, Codex or Cursor. Where a server wants a sign-in, everybody signs in for themselves and acts under their own name.
+- **On the web**: Team > external tools. Common services are added with one button; for others an administrator pastes an address, or imports what was set up in Claude, Codex or Cursor. Where a server wants a sign-in, everybody signs in for themselves and acts under their own name.
 - **On the command line**: `xharness mcp add NAME https://…/mcp`, `list`, `test`, `login`, `logout`, `import`, `enable`, `disable`, `remove`. Servers that start a local command can only be added here or in the config file.
 
 Servers outside the company must be https; keys and sign-in tokens are stored encrypted and never shown again. New conversations pick up newly connected tools.

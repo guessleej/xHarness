@@ -204,6 +204,15 @@ model = "your-model-id"
 # path = "/srv/share/cases"
 # write = false                # true才能新增、修改、刪除裡面的檔案
 # users = ["amy"]              # 不寫就是所有人
+# [[machines]]                 # 交談可以用SSH連過去的機器；也能在網頁「管理 > 連上其他機器」設定
+# name = "測試主機"
+# host = "deploy@192.168.1.20" # 或~/.ssh/config裡的名稱；用執行xHarness的帳號的SSH金鑰登入
+# dir = "/srv/app"             # 讀寫檔案只限這裡面
+# run = false                  # true才能改檔案、執行指令
+# users = ["amy"]              # 不寫就是所有人
+# [plugin_store]
+# web_code = false             # true讓管理者可以在網頁上啟用含程式的外掛
+# [plugin_store.settings.my-plugin]       # 交給這個代號的外掛的設定
 # [web]
 # model_switch = true          # 使用者可以切換對話的模型（各層級可用 providers = [...] 限制）
 # approval_modes = ["prompt", "review"]   # 每段交談可以選的核准方式；加上"auto"才會出現「全部放行」
