@@ -33,6 +33,8 @@ class ResolvedConfig:
     plugins: list[dict[str, Any]] = field(default_factory=list)
     sandbox: dict[str, Any] = field(default_factory=dict)
     mcp_servers: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: [[folders]] name, path, write, users: directories people may add to a conversation (see folders.py).
+    folders: list[dict[str, Any]] = field(default_factory=list)
     webfetch: bool = False
     channels: dict[str, dict[str, Any]] = field(default_factory=dict)
     auth: dict[str, Any] = field(default_factory=dict)
@@ -55,7 +57,7 @@ class ResolvedConfig:
     skills: dict[str, Any] = field(default_factory=dict)
     #: [compaction] auto (bool), threshold (share of the context window)
     compaction: dict[str, Any] = field(default_factory=dict)
-    #: [sessions] auto_title (bool)
+    #: [sessions] auto_title, auto_resume (bools)
     sessions: dict[str, Any] = field(default_factory=dict)
     #: [web] model_switch (bool): may people change the model of a conversation
     web: dict[str, Any] = field(default_factory=dict)
@@ -165,6 +167,7 @@ def load_config(
         plugins=raw.get("plugins", []),
         sandbox=raw.get("sandbox", {}),
         mcp_servers=raw.get("mcp", {}).get("servers", {}),
+        folders=raw.get("folders", []) or [],
         webfetch=bool(raw.get("tools", {}).get("webfetch", False)),
         channels=raw.get("channels", {}) or {},
         auth=raw.get("auth", {}) or {},

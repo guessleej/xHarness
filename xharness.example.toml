@@ -215,6 +215,12 @@ model = "your-model-id"
 # threshold = 0.8
 # [sessions]
 # auto_title = true            # the conversation's own model writes a short title after the first task
+# auto_resume = true           # carry on with work a restart cut off (at most twice); false leaves it to a button
+# [[folders]]                  # folders a conversation may use besides its own; also on the web page
+# name = "cases"
+# path = "/srv/share/cases"
+# write = false                # true allows creating, changing and deleting files inside
+# users = ["amy"]              # leave out for everybody
 # [web]
 # model_switch = true          # people may change a conversation's model (limited per tier by providers = [...])
 # approval_modes = ["prompt", "review"]   # what people may choose per conversation; add "auto" to offer allow-all

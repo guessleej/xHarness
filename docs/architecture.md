@@ -56,9 +56,13 @@ DeepSeek Harness (dsh) is the reference for features and for how the interface w
 | Models for side jobs | one each | one each for titles, compaction and review |
 | Finding earlier conversations | full-text index | an SQLite index that includes tool output; people see only their own |
 | MCP | local commands, remote servers, OAuth, importing settings, resources | the same; OAuth sign-in is per person |
+| Branches and side conversations | yes | yes; only the owner can open one, and nothing asked there enters the main conversation |
+| Resuming after a restart | yes | yes; at most twice by itself, finished tool calls are not repeated, and the model is told to check the ones without a result |
+| Task timeline | yes | yes; time and usage of every step |
+| Several folders | added by the user | opened by an administrator, ticked by the user, enforced by the program and the sandbox |
 | Interfaces | web | web, command line, desktop window, editors (ACP), Telegram |
 
-Still missing: branching from the middle of a conversation and side conversations, resuming by itself after a restart, a task timeline, several folders in one workspace; a plugin page and marketplace, official connectors, an SDK, remote execution over SSH; a code review page, file and Office previews, a terminal in the browser, voice, more interface languages, pairing a phone by QR code.
+Still missing: a plugin page and marketplace, official connectors, an SDK, remote execution over SSH; a code review page, file and Office previews, a terminal in the browser, voice, more interface languages, pairing a phone by QR code.
 
 Left out on purpose: anything that sends usage data back to a vendor. An on-prem installation should not have that path.
 

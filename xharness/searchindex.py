@@ -29,8 +29,8 @@ _lock = threading.Lock()
 
 def searchable(event: dict[str, Any]) -> list[tuple[str, str]]:
     """(kind, text) worth finding in one logged event; kind is title, request, reply or tool."""
-    if event.get("agent") not in (None, "main"):
-        return []
+    if event.get("agent") not in (None, "main") or event.get("inherited"):
+        return []       # what a side conversation inherited is found in the conversation it came from
     kind, found = event.get("type"), []
     if kind == "title":
         found = [("title", event.get("title"))]

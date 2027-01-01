@@ -389,6 +389,9 @@ class Agent:
             instructions = load_project_instructions(cwd, self.options.site_instructions_dir)
             if instructions:
                 system = f"{system}\n\n{instructions}"
+        folders = self.ctx.optional("folders")
+        if folders is not None and (others := folders.brief()):
+            system = f"{system}\n\n{others}"
         skills = self.ctx.optional("skills")
         if skills is not None and "skill" not in self.options.exclude_tools:
             index = skills.index(cwd)
@@ -904,7 +907,9 @@ class Agent:
         if self.options.on_tool_start:
             self.options.on_tool_start(call["name"], call["arguments"])
         try:
-            result = tool.execute(args, tool_ctx)
+            folders = self.ctx.optional("folders")
+            shut = folders.refuse(call["name"], args, cwd) if folders is not None else ""
+            result = ToolResult(f"{call['name']}: {shut}", is_error=True) if shut else tool.execute(args, tool_ctx)
         except Exception as error:  # noqa: BLE001 - a broken tool must not kill the loop
             result = ToolResult(f"tool failed: {error}", is_error=True)
         if refused_because and result.is_error:

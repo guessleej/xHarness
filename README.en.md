@@ -70,6 +70,14 @@ An agent that stays up on the node (`[superagent] enabled = true`). It listens t
 - **Every outside write waits for approval** by default, on the page or Telegram. Chat replies stay under 100 words.
 - The "常駐代理" page shows the setup steps, then inbox, tickets, events (where each message went) and settings; a watchdog outside the agents watches for stalled or looping work.
 
+## Working in a conversation
+
+- **Branch**: the branch button under any reply, or `/branch`.
+- **Side conversations**: the first tab of the review panel, or `/side QUESTION`. They know what the main conversation said; nothing asked there goes into it.
+- **After a restart**, work that was cut off carries on by itself, at most twice. With `[sessions] auto_resume = false` a person presses the button instead.
+- **Timeline**: the second tab, with the time and tokens of every step, and the to-do list.
+- **Several folders**: administrators open them under Administration (or as `[[folders]]` in the config file), people tick them below the message box; typing `@name/` picks a file inside.
+
 ## Connecting outside tools (MCP)
 
 MCP servers of systems such as GitHub or Notion can be connected; their tools are named `mcp__server__tool` and those with side effects still need approval.

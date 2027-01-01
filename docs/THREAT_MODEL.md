@@ -37,11 +37,14 @@ S假冒（Spoofing）／T竄改（Tampering）／R否認（Repudiation）／I資
 | 請求帶別人的帳號名稱或角色 | E | body帶`"user":"admin1"`、`"role":"admin"` | 身分與角色只來自權杖對應的帳號檔與設定檔，從不讀請求 | V8.3 | `test_an_ordinary_account_cannot_reach_administrator_surfaces` |
 | 一般帳號打管理端點 | E | 學生直接呼叫`/api/users`新增管理者、`/api/model-providers`打開雲端模型、`/api/notify`對全校頻道推播 | 每個管理端點逐一檢查`admin`；`/api/notify`限管理者或節點權杖 | V8.3 | 同上 |
 | 跨帳號讀取或注入代理記憶 | I／T | 甲的代理寫下的記憶出現在乙的提示裡、乙用`memory_read`／`memory_search`讀到、網頁「記憶」列出全機索引；帳號取名`..`爬出自己的目錄 | 開帳號後每人一份記憶目錄`memory/u/<帳號>`，由伺服端以權杖身分組出，帳號名稱走白名單並拒絕`.`與`..`；`/api/memory`只列呼叫者自己的，管理者也一樣（記憶是使用者對代理說的話，管理權限不等於可以讀）；沒開帳號的單機安裝維持全機一份`memory/` | V8.2、V5.3 | `test_another_persons_agent_memory_cannot_be_read_or_reach_their_prompt`、`test_a_crafted_account_name_cannot_climb_out_of_its_memory_directory` |
+| 分支、側欄或續跑別人的對話 | I／E | 拿別人的對話id呼叫`/branch`、`/resume`、`/folders`、`/timeline` | 看不到的對話一律404；管理者看得到也不能代為分支或續跑（403）；分支與側欄的擁有者只取自權杖，紀錄寫在本人目錄 | V8.2 | `tests/test_web_continue.py` |
+| 額外資料夾被拿來越界 | I／T／E | 勾選沒開放給自己的資料夾、用`..`或符號連結離開、把`/`登記成資料夾、對唯讀資料夾寫入 | 只有管理者能登記，包含帳號、金鑰與交談紀錄的範圍一律拒絕，每次變更寫稽核；每次執行工具前以實際路徑核對名單與可否寫入，shell另由沙箱限制可寫範圍；停止開放立即生效 | V8.2、V5.3 | `tests/test_folders.py`、`tests/test_sandbox.py` |
+| 重開後自動續跑重做有副作用的動作 | T | 寄信寄到一半重開，續跑再寄一次 | 有結果的工具不重做；沒有結果的標明「不確定有沒有做完」，要求先查證；核准不延續，重新詢問；最多自動兩次，可整個關掉 | V2.3 | `tests/test_turns.py`、`tests/test_web_continue.py` |
 | 否認自己做過的動作 | R | 「我沒有刪那個檔」 | 存取稽核記帳號、動作、結果、時間；對話與工具呼叫寫進該帳號的session | V16.2 | `tests/test_identity.py::test_audit_records_outcomes_without_secrets` |
 
 ## 3. B3網頁介面 ↔ 身分驗證（認證回跳）
 
-xHarness不使用OAuth／OIDC，沒有授權碼回跳、redirect_uri或state可被利用；認證只有本機帳號與學校LDAP。外部系統回呼xHarness的路徑只有下面幾條，各自用自己的憑證，比照回跳的風險分析：
+登入xHarness本身不使用OAuth／OIDC，認證只有本機帳號與學校LDAP；以OAuth登入外部MCP伺服器的回跳另列在第6節。外部系統回呼xHarness的路徑只有下面幾條，各自用自己的憑證，比照回跳的風險分析：
 
 | 威脅 | 類型 | 情境 | 控制措施 | ASVS | 證據 |
 |---|---|---|---|---|---|

@@ -198,6 +198,12 @@ model = "your-model-id"
 # threshold = 0.8
 # [sessions]
 # auto_title = true            # 第一個任務完成後，由這段對話的模型寫一個短標題
+# auto_resume = true           # 服務重開後自動接著做被中斷的工作（最多兩次）；false改由人按「接著做」
+# [[folders]]                  # 交談可以加用的資料夾；也能在網頁「管理 > 開放資料夾」設定
+# name = "案件資料"
+# path = "/srv/share/cases"
+# write = false                # true才能新增、修改、刪除裡面的檔案
+# users = ["amy"]              # 不寫就是所有人
 # [web]
 # model_switch = true          # 使用者可以切換對話的模型（各層級可用 providers = [...] 限制）
 # approval_modes = ["prompt", "review"]   # 每段交談可以選的核准方式；加上"auto"才會出現「全部放行」

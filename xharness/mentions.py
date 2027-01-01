@@ -30,7 +30,17 @@ def inside(root: str, path: str) -> bool:
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 
 
-def expand(text: str, cwd: str) -> tuple[str | None, list[str], list[str]]:
+def _locate(cwd: str, rel: str, folders: dict[str, str]) -> str | None:
+    """The file an @path means: in the working directory, or `folder name/...` in an added folder."""
+    name, _, rest = rel.partition("/")
+    for root, path in [(cwd, rel)] + ([(folders[name], rest)] if rest and name in folders else []):
+        full = os.path.join(root, path)
+        if inside(root, full) and os.path.isfile(full):
+            return full
+    return None
+
+
+def expand(text: str, cwd: str, folders: dict[str, str] | None = None) -> tuple[str | None, list[str], list[str]]:
     """(context to send with the request, attached relative paths, image paths).
     An @-mentioned picture is passed on as an image, not as text."""
     attached: list[str] = []
@@ -42,8 +52,8 @@ def expand(text: str, cwd: str) -> tuple[str | None, list[str], list[str]]:
         rel = match.group(1).rstrip(".")
         if rel in attached or len(attached) >= MAX_FILES:
             continue
-        path = os.path.join(cwd, rel)
-        if not inside(cwd, path) or not os.path.isfile(path):
+        path = _locate(cwd, rel, folders or {})
+        if path is None:
             continue
         if rel.lower().endswith(IMAGE_EXTENSIONS):
             if len(images) < 4:
@@ -75,12 +85,20 @@ def expand(text: str, cwd: str) -> tuple[str | None, list[str], list[str]]:
     return context, attached, images
 
 
-def list_files(cwd: str, query: str = "", limit: int = 30) -> list[dict[str, Any]]:
-    """Files under the working directory for the @ picker, best matches first."""
+def list_files(cwd: str, query: str = "", limit: int = 30, folders: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """Files under the working directory and the added folders for the @ picker, best matches first."""
     needle = (query or "").lower()
     found: list[tuple[int, str, int]] = []
+    for prefix, root in [("", cwd), *(folders or {}).items()]:
+        found += _matches(root, prefix, needle)
+    found.sort(key=lambda item: (item[0], len(item[1]), item[1]))
+    return [{"path": rel, "bytes": size} for _rank, rel, size in found[:limit]]
+
+
+def _matches(root: str, prefix: str, needle: str) -> list[tuple[int, str, int]]:
+    found: list[tuple[int, str, int]] = []
     seen = 0
-    for current, dirs, names in os.walk(cwd):
+    for current, dirs, names in os.walk(root):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
         for name in sorted(names):
             if name.startswith("."):
@@ -88,7 +106,7 @@ def list_files(cwd: str, query: str = "", limit: int = 30) -> list[dict[str, Any
             seen += 1
             if seen > MAX_LISTED:
                 break
-            rel = os.path.relpath(os.path.join(current, name), cwd)
+            rel = os.path.join(prefix, os.path.relpath(os.path.join(current, name), root))
             lowered = rel.lower()
             if needle and needle not in lowered:
                 continue
@@ -100,5 +118,4 @@ def list_files(cwd: str, query: str = "", limit: int = 30) -> list[dict[str, Any
             found.append((rank, rel, size))
         if seen > MAX_LISTED:
             break
-    found.sort(key=lambda item: (item[0], len(item[1]), item[1]))
-    return [{"path": rel, "bytes": size} for _rank, rel, size in found[:limit]]
+    return found

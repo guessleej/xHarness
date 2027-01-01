@@ -391,7 +391,7 @@ class PlanDesk:
         if note:
             lines.append(f"上一次交回的結果被召集人退回，原因：{note}")
         lines.append("請逐步完成，最後逐條說明每個完成標準做到了沒有。")
-        if not self.app.send(conv, "\n".join(lines)):
+        if not self.app.send(conv, "\n".join(lines), resumable=False):
             raise PlanError("這個群組正在處理別的事，等它做完再交辦。")
         turn = conv.requests
         group = conv.chat.get("name") or conv.title or "群組"

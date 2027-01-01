@@ -4,7 +4,7 @@
 
 ## 未發布
 
-功能與操作介面開始對齊DeepSeek Harness，這是第一批：執行核心。
+功能與操作介面開始對齊DeepSeek Harness，這裡是前兩批：執行核心與對話操作。
 
 - **核准方式可以逐段交談選**：輸入框旁邊選「先問我」或「自動審查」。自動審查先由模型判斷，與交代的事無關的擋下，高風險的一定問人，其餘直接做；每一步都標出審查結果。「全部放行」要管理者在設定檔開放才會出現。
 - **接外部工具**：「團隊」多一頁，接上GitHub、Notion這類遠端MCP伺服器；支援每個人各自登入、匯入其他程式的設定、試連。命令列是`xharness mcp`。MCP的resources也讀得到。
@@ -12,12 +12,17 @@
 - **寫程式呼叫工具**：新工具`run_code`，一支程式呼叫多個工具，少等幾個來回；程式裡每個呼叫仍各自核准。預設關閉，用`[tools] run_code = true`打開。
 - **雜務各自指定模型**：替交談取名、整理太長的交談、自動審查，可以在「加入模型」頁指定別的模型。
 - **搜尋找得到內容**：以前的交談改用索引，指令與工具輸出也找得到。修正：內容命中的交談原本已在清單裡時，搜尋結果會是空的。
+- **從中途分支**：每則回覆下面可以「從這裡分支」，到那則為止的內容帶到新的交談，原本的不受影響。也可以輸入`/branch`。
+- **側欄對話**：「檢視」多一頁，在旁邊問一句，不打斷也不進到主對話；選取一段文字就能直接問，答案可以引用回去，也能轉成一段交談。也可以輸入`/side`。
+- **重開後接著做**：服務重新啟動時，做到一半的工作會自動接續，開著的頁面也會自己接回來。同一件工作最多自動接兩次，之後由人按「接著做」；不要的話設`[sessions] auto_resume = false`。
+- **時間線**：「檢視」多一頁，列出每次交代的每一步花多久、用多少token，以及待辦清單做到哪裡；回覆下面直接看得到合計。
+- **一段交談可以用多個資料夾**：管理者在「管理」開放共用磁碟的資料夾，設定只能看或可以改、誰可以用；同仁在輸入框下面勾選。沒勾的資料夾，工具碰不到。
 - **頁首變矮**：只有調度台、同事與機器保留深色頁首，標題與說明同一列；其他頁改成一列淺色標題。寬螢幕的內容最寬1440置中。
 - 回覆裡的巢狀清單照層次顯示，編號不再接錯。
 
 **English**
 
-The first step of matching DeepSeek Harness in features and interface: the execution core.
+The first two steps of matching DeepSeek Harness in features and interface: the execution core, and working in a conversation.
 
 - **Approval per conversation**: ask me, or automatic review, next to the message box. In a review a model judges first: calls unrelated to the request are refused, high risk always goes to the person, the rest run; every step shows the outcome. Allow-all appears only when the config file offers it.
 - **External tools**: a new Team page connects remote MCP servers, with sign-in per person, importing settings of other programs, and a connection test; `xharness mcp` on the command line. MCP resources can be read.
@@ -25,6 +30,11 @@ The first step of matching DeepSeek Harness in features and interface: the execu
 - **`run_code`** lets the model write a program that calls several tools; each call inside keeps its own approval. Off by default: `[tools] run_code = true`.
 - **Side jobs** (titles, compaction, review) can each have their own model.
 - **Search** uses an index that covers commands and tool output. Fixed: a hit whose conversation was already in the list was not shown.
+- **Branch from any reply** into a new conversation that carries everything up to that point; the original is untouched. Also `/branch`.
+- **Side conversations** in the review panel: ask beside the main one without interrupting or adding to it, from a selection if you like; quote the answer back, or turn it into a conversation. Also `/side`.
+- **Resuming after a restart**: work cut off by a restart carries on by itself and open pages reconnect. At most two automatic attempts, then a person presses the button; `[sessions] auto_resume = false` turns it off.
+- **Timeline** in the review panel: time and tokens of every step, and the to-do list; totals appear under each reply.
+- **Several folders in one conversation**: administrators open folders on shared disks, read-only or writable, to everybody or to named people; people tick them below the message box. Tools cannot reach a folder that is not ticked.
 - **Lower page heads**: only the desk, colleagues and machines pages keep the dark band; content is at most 1440 px wide and centred.
 - Nested lists in replies keep their levels and numbers.
 

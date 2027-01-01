@@ -393,6 +393,11 @@ def _export(_host: CommandHost, _args: str) -> CommandResult:
     return CommandResult("匯出這段對話。", action="export")
 
 
+def _panel(_host: CommandHost, _args: str) -> CommandResult:
+    """The page does these itself before the line would get here."""
+    return CommandResult("請在網頁的輸入框使用這個指令。", ok=False)
+
+
 COMMANDS: dict[str, Command] = {c.name: c for c in (
     Command("help", "", "列出所有指令", _help),
     Command("new", "", "開始新的任務（終端機會清空目前對話）", _new),
@@ -409,6 +414,8 @@ COMMANDS: dict[str, Command] = {c.name: c for c in (
     Command("title", "[標題]", "看或修改這段對話的標題", _title),
     Command("feedback", "up|down [備註]", "評價上一則回覆", _feedback),
     Command("export", "", "把這段對話匯出成Markdown", _export),
+    Command("side", "[問題]", "在側欄問一句，不打斷這段對話", _panel, surfaces=("web",)),
+    Command("branch", "", "把到目前為止的內容帶到一段新的交談", _panel, surfaces=("web",)),
     Command("stop", "", "停止進行中的任務", _stop, surfaces=("web",)),
     Command("tools", "", "列出模型可以用的工具", _tools),
     Command("memory", "", "列出記住的事", _memory),

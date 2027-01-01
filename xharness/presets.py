@@ -20,6 +20,7 @@ from .session import session_plugin
 from .skills import skills_plugin
 from .goal import goal_plugin
 from .hooks import hooks_plugin
+from .folders import folders_plugin
 from .lsp import lsp_plugin
 from .schedule import schedule_plugin
 from .workflow import workflow_plugin
@@ -80,6 +81,7 @@ def build_harness(
     harness = Harness()
     harness.use("tools", tools_plugin)
     harness.use("sandbox", sandbox_plugin(config.sandbox))  # before tool-bash
+    harness.use("folders", folders_plugin(getattr(config, "folders", None), user.name if user else None))
     harness.use("tool-fs", fs_tools_plugin)
     harness.use("tool-patch", patch_tool_plugin)
     harness.use("tool-search", search_tools_plugin)

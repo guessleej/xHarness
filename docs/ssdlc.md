@@ -85,6 +85,14 @@ the threat model in the same pull request.
   always goes to the person, anything unrelated to the request is refused, and
   a failed review goes to the person. Tool output and web pages never count as
   the person's words. It saves questions; it does not replace the sandbox.
+- **Resuming after a restart does not carry approvals over.** Steps with a result
+  are not repeated, the model is told to check the ones without, and approvals
+  are asked again. In an allow-all conversation nobody is asked: set
+  `[sessions] auto_resume = false` if that matters.
+- **An opened folder treats its people alike.** Whoever ticks a writable folder
+  can change and delete its files through the agent, and the operating system
+  sees the service account, not the person. Register separate folders to
+  separate rights.
 - **MCP servers are code.** An MCP server started by a command runs as a child process
   with the user's privileges, outside the bash sandbox, and can only be added in
   the config file or on the command line, never from the web page. A remote MCP

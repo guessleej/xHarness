@@ -27,14 +27,14 @@ def test_mode_require_without_backend(monkeypatch):
 @pytest.mark.skipif(sys.platform == "win32", reason="Seatbelt and bwrap paths are POSIX")
 def test_wrappers_build_expected_argv(tmp_path):
     cwd = str(tmp_path)
-    seatbelt = _seatbelt_wrap(allow_network=False)(["bash", "-c", "true"], cwd)
+    seatbelt = _seatbelt_wrap(allow_network=False)(["bash", "-c", "true"], cwd, ["/srv/cases"])
     assert seatbelt[0] == "sandbox-exec" and seatbelt[-3:] == ["bash", "-c", "true"]
     assert "(deny network*)" in seatbelt[2]
-    assert os.path.realpath(cwd) in seatbelt[2]
+    assert os.path.realpath(cwd) in seatbelt[2] and "/srv/cases" in seatbelt[2]
 
-    bwrap = _bwrap_wrap(allow_network=False)(["bash", "-c", "true"], cwd)
+    bwrap = _bwrap_wrap(allow_network=False)(["bash", "-c", "true"], cwd, ["/srv/cases"])
     assert bwrap[0] == "bwrap" and "--unshare-net" in bwrap
-    assert os.path.realpath(cwd) in bwrap
+    assert os.path.realpath(cwd) in bwrap and bwrap[bwrap.index("/srv/cases") - 1] == "--bind"
 
 
 @pytest.mark.skipif(
