@@ -408,8 +408,8 @@
     }catch(e){if(reading===mine)toast('唸不出來：'+e.message,true);}
     if(reading===mine)stopReading();
   }
-  const SPEECH={listen:{name:'把說話轉成文字',why:'輸入框會出現麥克風。',url:'http://192.168.1.10:8978/v1',option:'語言代碼',hint:'例如zh；留白由模型自己判斷。'},
-    speak:{name:'把回覆唸出來',why:'每則回覆下面會出現朗讀鈕。',url:'http://192.168.1.10:8979/v1',option:'聲音名稱',hint:'照服務的說明填，例如female；留白用預設。'}};
+  const SPEECH={listen:{name:'把說話轉成文字',why:'輸入框會出現麥克風。',url:'http://speech-server:8978/v1',option:'語言代碼',hint:'例如zh；留白由模型自己判斷。'},
+    speak:{name:'把回覆唸出來',why:'每則回覆下面會出現朗讀鈕。',url:'http://speech-server:8979/v1',option:'聲音名稱',hint:'照服務的說明填，例如female；留白用預設。'}};
   async function loadSpeechAdmin(){
     const box=$('#spk-list');let d;try{d=await api('/api/speech');}catch(e){box.textContent=e.message;return;}
     box.textContent='';voice=d.offered;$('#btn-mic').hidden=!voice.listen;setFacts({speech:Object.values(d.offered).filter(Boolean).length});
@@ -448,7 +448,7 @@
   }
   function pairPhone(){
     let timer=0,last='',mode='';const s=sheet('在手機上開啟',()=>clearInterval(timer)),box=s.body,local=/^(localhost|127\.|\[::1\])/.test(location.host);
-    const view=h('div','pairv'),form=h('form','pairf'),where=Object.assign(h('input','field'),{id:'pair-base',value:local?'':location.origin,placeholder:'https://192.168.1.10:3080',inputMode:'url',spellcheck:false}),go=h('button','btn','更新條碼');
+    const view=h('div','pairv'),form=h('form','pairf'),where=Object.assign(h('input','field'),{id:'pair-base',value:local?'':location.origin,placeholder:'https://xharness.example.com:3080',inputMode:'url',spellcheck:false}),go=h('button','btn','更新條碼');
     go.type='submit';const label=h('label',null,'手機連得到的網址');label.htmlFor='pair-base';form.append(label,where,go);box.append(view,form);imeGuard([where]);
     const say=(title,text)=>{view.textContent='';view.appendChild(emptyNote(title,text));};
     const start=async()=>{

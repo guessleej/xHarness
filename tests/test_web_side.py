@@ -17,7 +17,7 @@ from test_web_connect import site  # noqa: F401 - a fixture
 from test_web_continue import app_with
 from test_web_work import config, home  # noqa: F401 - home is a fixture
 
-from xharness import forge, workspace
+from xharness import forge, lang, workspace
 from xharness.pairing import Pairing, PairingError, device_name
 from xharness.preview import view
 from xharness.web import CSRF_HEADER, INDEX_HTML, PAGE_CSP, make_handler
@@ -348,3 +348,8 @@ def test_gitlab_answers_in_the_same_shape_and_takes_a_review(monkeypatch):
         lab.review("a/sub/b", 1, "comment", "", drafts, "older")
     lab.merge("a/sub/b", 1, "squash", "abc")
     assert sent[-1] == ("PUT", "/merge", {"sha": "abc", "squash": True})
+
+
+def test_the_page_names_no_private_address():
+    for page in (INDEX_HTML, lang.page(INDEX_HTML, "en")):
+        assert re.findall(r"\b(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2,3}\b", page) == []

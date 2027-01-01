@@ -6350,7 +6350,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   function openSshForm(x){
     const f=sshForm(x?'編輯「'+x.name+'」':'加入機器'),form=document.createElement('form'),row=mcpFormRow(form);form.autocomplete='off';
     const field=(tag,props)=>Object.assign(h(tag,'field'),props);
-    const host=row('主機',field('input',{id:'ssh-host',value:x?x.host:'',placeholder:'deploy@192.168.1.20',spellcheck:false}),'帳號@位址，或伺服器上~/.ssh/config裡的名稱。對方帳號的權限就是助理能做到的範圍，請用權限最小的。');
+    const host=row('主機',field('input',{id:'ssh-host',value:x?x.host:'',placeholder:'deploy@build-server',spellcheck:false}),'帳號@位址，或伺服器上~/.ssh/config裡的名稱。對方帳號的權限就是助理能做到的範圍，請用權限最小的。');
     const port=row('連接埠',field('input',{id:'ssh-port',type:'number',min:1,max:65535,value:x&&x.port?x.port:'',placeholder:'22'}));
     const dir=row('資料夾',field('input',{id:'ssh-dir',value:x?x.dir:'',placeholder:'/srv/app',spellcheck:false}),'那台機器上的完整路徑。讀寫檔案只限這裡面，指令也從這裡開始。');
     const name=row('名稱',field('input',{id:'ssh-name',value:x?x.name:'',maxLength:32,placeholder:'測試主機',spellcheck:false}),'同仁看到的名稱，不能有空格。');

@@ -11,10 +11,14 @@ from xharness.context import Harness
 from xharness.outside import OutsideError, OutsideStore
 from xharness.tools import ToolContext, tools_plugin
 
-FAKE = f"""#!{sys.executable}
+#: The agents get no LD_LIBRARY_PATH from us, and some Python builds do not start without it.
+START = f"""#!/bin/sh
+LD_LIBRARY_PATH='{os.environ.get("LD_LIBRARY_PATH", "")}' exec '{sys.executable}' "$0.py" "$@"
+"""
+FAKE = """
 import json, os, sys, time
 task = sys.stdin.read()
-seen = json.dumps({{"argv": sys.argv[1:], "task": task, "secret": os.environ.get("MY_API_KEY"), "cwd": os.getcwd()}})
+seen = json.dumps({"argv": sys.argv[1:], "task": task, "secret": os.environ.get("MY_API_KEY"), "cwd": os.getcwd()})
 if task == "hang":
     time.sleep(60)
 if task == "fail":
@@ -22,7 +26,7 @@ if task == "fail":
 if "exec" in sys.argv:
     open(sys.argv[sys.argv.index("--output-last-message") + 1], "w").write(seen)
 else:
-    print(json.dumps({{"result": seen, "is_error": False}}))
+    print(json.dumps({"result": seen, "is_error": False}))
 """
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the stand-in programs are scripts")
@@ -35,7 +39,8 @@ def setup(tmp_path, monkeypatch):
     binaries = tmp_path / "bin"
     binaries.mkdir()
     for name in outside.AGENTS:
-        (binaries / name).write_text(FAKE)
+        (binaries / name).write_text(START)
+        (binaries / f"{name}.py").write_text(FAKE)
         (binaries / name).chmod(0o755)
     monkeypatch.setenv("PATH", str(binaries))
     harness = Harness()
