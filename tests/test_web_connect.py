@@ -30,7 +30,7 @@ def site(tmp_path):
         answer = link.getresponse()
         return answer.status, json.loads(answer.read() or "null")
 
-    call.app = app
+    call.app, call.address = app, server.server_address
     yield call
     server.shutdown()
     server.server_close()

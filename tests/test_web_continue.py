@@ -230,7 +230,7 @@ def test_a_finished_request_says_what_it_took():
 def test_the_page_reconnects_after_a_restart_and_keeps_the_send_button_on_a_phone():
     from xharness.web import INDEX_HTML
     assert "source.readyState===EventSource.CLOSED" in INDEX_HTML and "async function reattach(" in INDEX_HTML
-    assert ".cbar,.replybar{flex-wrap:wrap}" in INDEX_HTML
+    assert ".replybar{flex-wrap:wrap}" in INDEX_HTML and ".cbar .modelsel{min-width:0;flex:0 1 auto}" in INDEX_HTML
 
 
 def test_the_page_offers_every_way_to_continue():
@@ -241,3 +241,16 @@ def test_the_page_offers_every_way_to_continue():
     for name in ("side", "branch"):
         assert COMMANDS[name].surfaces == ("web",)
     assert "imeSafeEnter(sideInput,sideSend)" in INDEX_HTML
+
+
+def test_what_a_reply_changed_is_still_shown_after_a_restart(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    app = app_with([turn("write", path="a.md", content="one\n"), AssistantTurn(content="寫好了")], approval_mode="auto")
+    conv = say(app, app.create(), "寫一個檔")
+    again = app_with().create(resume=conv.session_id)
+    kinds = [e["type"] for e in again.events]
+    assert kinds.count("change") == kinds.count("turn_changes") == 1
+    change = next(e for e in again.events if e["type"] == "change")
+    step = next(e for e in again.events if e["type"] == "tool_start")
+    assert (change["call"], change["status"], change["added"], change["diff"][-1]) == (step["call"], "applied", 1, "+one")
+    assert kinds[-3:] == ["change", "history", "turn_changes"]

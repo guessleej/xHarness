@@ -65,11 +65,23 @@ DeepSeek Harness (dsh) is the reference for features and for how the interface w
 | Handing work to other agents | Codex, Claude Code | the same; off by default, approved each time |
 | Other machines | SSH, with a runtime installed there | SSH; the far side only needs a POSIX shell |
 | SDK | TypeScript | Python |
+| Work area | conversations on the left, tabs on the right | the same; Team, Machines and Administration are numbered steps |
+| File previews | Office, PDF, images, code | the same; the server turns documents into plain data, and nothing in them runs in the page |
+| Code review | GitHub, GitLab | the same; tokens are per person and sealed, and the assistant only drafts: the person sends |
+| Terminal in the browser | yes | yes; off by default, administrators only, without the service's own environment |
+| Voice | dictation and reading aloud | the same, over OpenAI-format services that may all be on-premises |
+| Pairing a phone | QR code | QR code, then Allow on the computer; devices can be signed out one by one |
+| Interface languages | several | Chinese and English; another language is one more file |
 | Interfaces | web | web, command line, desktop window, editors (ACP), Telegram |
 
-Still missing: a code review page, file and Office previews, a terminal in the browser, voice, more interface languages, pairing a phone by QR code.
-
 Left out on purpose: anything that sends usage data back to a vendor. An on-prem installation should not have that path.
+
+## Interface languages
+
+The interface is written in Chinese, and `xharness/ui/en.json` holds the English: `page` for the words on the page, `server` for sentences the backend returns, with `{}` where a value goes. The server swaps them as the page is sent. In replies only the product's own fields are touched, so conversations, file names and people's names stay as they are.
+
+- Whoever changes Chinese text in the interface also updates `en.json`; `tests/test_lang.py` names what is missing or left over.
+- To add a language, put a `<language>.json` of the same shape beside it and add its code and date format to `LANGUAGES` in `xharness/lang.py`. The sign-in page and the account menu switch between two languages; a third needs a list there.
 
 ## Known limitations
 

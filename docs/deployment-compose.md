@@ -20,6 +20,7 @@ Requires Docker Engine 24 or later and Compose v2 (`docker compose version`).
 - **Sandbox**: there is no bwrap in the image, so `[sandbox] mode = "auto"` runs commands without per-command isolation. Commands cannot reach the host's other files and programs, but they can reach the mounted data and working directories and any network the container can, and conversations in one container can see each other. The security check page lists this as a warning. `mode = "require"` stops conversations from starting; where per-command isolation is required, install on the host with bwrap instead.
 - **Desktop tools are off**: `[tools] desktop_control` works on macOS and Windows only; in the (Linux) container it is skipped with one line in the log.
 - **The agent sees the container only**: the bash tool runs inside it, so host commands (`nvidia-smi`, `rocm-smi`, `systemctl`) and unmounted directories are not there. For an agent that manages the host itself, use a host install.
+- **The browser terminal is a shell in the container**: with `[terminal] enabled = true` administrators reach the mounted data and working directories, not the host.
 - **A restart signs everyone out of the web UI**: sign-in tokens live in memory, so after `docker compose up -d` replaces a container users sign in again.
 
 ## HTTPS and certificates

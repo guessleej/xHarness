@@ -17,7 +17,7 @@ from typing import Any
 
 #: What a copy of a conversation takes along. Spending (telemetry), ratings, reminders and the
 #: traffic of other agents belong to the original; what the copy may do is decided afresh.
-COPIED = ("message", "tool-result", "compaction", "work", "turn-start", "turn-end")
+COPIED = ("message", "tool-result", "change", "compaction", "work", "turn-start", "turn-end")
 #: How often the service takes a cut-off turn up again by itself: the turn may be what stops it.
 MAX_ATTEMPTS = 2
 MAX_STEPS = 300
@@ -214,7 +214,7 @@ def replay(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if events[turn.start].get("inherited"):
             continue
         shown.append({"type": "history", "role": "user", "text": turn.text, "turn": turn.number})
-        reply, calls, previous = None, {}, None
+        reply, calls, previous, changes, changed = None, {}, None, [], False
         for event in events[turn.start:turn.end]:
             if not is_main(event):
                 continue
@@ -224,6 +224,8 @@ def replay(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 if event.get("content"):
                     reply = {"type": "history", "role": "assistant", "text": str(event["content"]), "turn": None}
                     shown.append(reply)
+            elif kind == "change":
+                changes.append({k: v for k, v in event.items() if k not in ("ts", "user")})
             elif kind == "tool-result":
                 call = calls.get(str(event.get("call_id"))) or {}
                 number = f"h{len(shown)}"
@@ -232,6 +234,9 @@ def replay(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 shown.append({"type": "tool_end", "call": number, "replay": True, "name": str(event.get("name") or ""),
                               "ok": not event.get("is_error"), "output": str(event.get("output") or "")[:2000],
                               "seconds": round(at - previous, 1) if at and previous else None})
+                # Logged as they were made, so they stand before the result of the call that made them.
+                shown += [{**change, "call": number, "status": "applied"} for change in changes]
+                changed, changes = changed or bool(changes), []
             elif kind == "compaction":
                 shown.append({"type": "compacted", "reason": "history", "replaced": int(event.get("replaced") or 0),
                               "kept": int(event.get("kept") or 0), "summary": str(event.get("summary") or "")})
@@ -244,4 +249,6 @@ def replay(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             shown.append({"type": "interrupted", "turn": turn.number})
         if reply is not None:
             reply.update(turn=turn.number, spent=spent(row))
+        if changed:
+            shown.append({"type": "turn_changes"})
     return shown

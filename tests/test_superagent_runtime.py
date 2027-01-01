@@ -414,9 +414,11 @@ def test_a_followed_thread_that_cannot_be_read_shows_as_a_source_problem(agent):
 
 def test_disposing_the_web_app_stops_the_resident_agent(agent):
     from xharness.web import WebApp
+    from xharness.webterm import Terminals
     sa, client, host = agent
     sa.start()
     app = WebApp.__new__(WebApp)
     app.lock, app.conversations, app.telegram, app.superagent = __import__("threading").Lock(), {}, None, sa
+    app.terminals = Terminals({})
     WebApp.dispose(app)
     assert not sa._thread.is_alive()

@@ -40,6 +40,10 @@ Five entrances share one core and one approval path; the core is a roughly 150-l
 
 One person runs several groups: in each group the lead splits the work and hands the pieces to members who work at the same time. The person watches progress on the dispatch desk and answers only the judgement calls members cannot settle. Ticking "keep as a rule" turns an answer into a rule members follow from then on; the rules page shows where each rule came from and how often it was used, and every edit is audited.
 
+## The work area
+
+Conversations on the left, the current one in the middle, and tabs on the right when you need them: Word, Excel, PowerPoint and PDF previews, the files that changed, the time each step took. Code review gathers the changes waiting for you on GitHub and GitLab, and the assistant can look first and draft the comments. You can also dictate a task, have replies read aloud, and scan a code to carry on from your phone. The interface comes in Chinese and English.
+
 ## Model routing
 
 ![Model routing](docs/images/xharness_routing_en.png)

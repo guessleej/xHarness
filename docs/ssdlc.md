@@ -116,6 +116,10 @@ the threat model in the same pull request.
 - **Other agents send content outside.** Work handed to Codex or Claude Code,
   and the files they read, goes to that company's cloud. Off by default; leave
   it off where data may not leave.
+- **A terminal in the browser is a login on that host.** It runs as the service account, outside the
+  sandbox, and can read whatever that account can, the data directory included. It is off by default and
+  for administrators only; leave it off where nobody needs it. Opening and closing are audited, what is
+  typed is not.
 - **Session logs are plaintext.** They inherit `$XHARNESS_HOME` directory
   permissions; protect that directory as you would shell history.
 

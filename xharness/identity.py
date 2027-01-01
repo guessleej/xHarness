@@ -128,7 +128,8 @@ class UserStore:
 
     settings: dict[str, Any] = field(default_factory=dict)
     path: str | None = None
-    _tokens: dict[str, tuple[str, float]] = field(default_factory=dict, init=False)
+    #: Digest -> who, until when, the device and when it signed in.
+    _tokens: dict[str, tuple[str, float, str, float]] = field(default_factory=dict, init=False)
     _tokens_loaded: bool = field(default=False, init=False)
     _attempts: dict[str, _Attempts] = field(default_factory=dict, init=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
@@ -384,8 +385,8 @@ class UserStore:
             return
         if isinstance(data, dict):
             for key, value in data.items():
-                if isinstance(value, list) and len(value) == 2:
-                    self._tokens[key] = (str(value[0]), float(value[1]))
+                if isinstance(value, list) and len(value) in (2, 4):
+                    self._tokens[key] = (str(value[0]), float(value[1]), *(value[2:] or ("", 0.0)))
 
     def _save_tokens(self) -> None:
         try:
@@ -393,11 +394,11 @@ class UserStore:
         except OSError as error:
             print(f"[xharness] could not save sign-in sessions: {error}", file=sys.stderr)
 
-    def issue(self, user: User) -> str:
+    def issue(self, user: User, device: str = "") -> str:
         token = secrets.token_urlsafe(TOKEN_BYTES)
         with self._lock:
             self._expire()
-            self._tokens[self._digest(token)] = (user.name, time.time() + self.session_seconds)
+            self._tokens[self._digest(token)] = (user.name, time.time() + self.session_seconds, device, time.time())
             self._save_tokens()
         return token
 
@@ -424,16 +425,32 @@ class UserStore:
     def revoke_user(self, name: str) -> None:
         with self._lock:
             self._load_tokens()
-            gone = [key for key, (owner, _) in self._tokens.items() if owner == name]
+            gone = [key for key, entry in self._tokens.items() if entry[0] == name]
             for key in gone:
                 self._tokens.pop(key, None)
             if gone:
                 self._save_tokens()
 
+    def devices(self, name: str, token: str) -> list[dict[str, Any]]:
+        """Where this person is signed in, newest first; `token` marks the one asking."""
+        with self._lock:
+            self._expire()
+            rows = [{"id": key[:16], "device": entry[2], "since": entry[3], "this": key == self._digest(token)}
+                    for key, entry in self._tokens.items() if entry[0] == name]
+        return sorted(rows, key=lambda row: -row["since"])
+
+    def revoke_device(self, name: str, device_id: str) -> bool:
+        with self._lock:
+            gone = [key for key, entry in self._tokens.items() if entry[0] == name and key[:16] == device_id]
+            for key in gone:
+                del self._tokens[key]
+            self._save_tokens()
+        return bool(gone)
+
     def _expire(self) -> None:
         self._load_tokens()
         now = time.time()
-        for token in [key for key, (_, expiry) in self._tokens.items() if expiry <= now]:
+        for token in [key for key, entry in self._tokens.items() if entry[1] <= now]:
             self._tokens.pop(token, None)
 
     def sessions(self) -> int:

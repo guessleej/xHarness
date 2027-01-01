@@ -1,6 +1,6 @@
 # xHarness威脅模型（STRIDE）
 
-> 版本：v1.2　日期：115年12月6日　依據：[SECURITY_PLAN.md](SECURITY_PLAN.md) v1.0第4節邊界清單
+> 版本：v1.3　日期：116年1月2日　依據：[SECURITY_PLAN.md](SECURITY_PLAN.md) v1.0第4節邊界清單
 > 每條跨邊界的資料流至少分析一次STRIDE，每個威脅對應控制措施與ASVS 5.0條號（AI類用AI-1～AI-5）。沒有控制措施的列進第9節缺口清單。
 > 功能層級的逐項威脅（子代理、討論、記憶、常駐代理等）與接受的殘餘風險在[ssdlc.zh.md](ssdlc.zh.md)第一節，本文件不重抄，只在相關邊界引用。
 > 「證據」欄指向會在CI失敗的測試，測試改壞了控制措施就擋得住。
@@ -19,6 +19,10 @@ S假冒（Spoofing）／T竄改（Tampering）／R否認（Repudiation）／I資
 | 頁面被嵌入別人的框架做點擊劫持 | T | 惡意網頁用iframe疊在核准按鈕上 | CSP `frame-ancestors 'none'`＋`X-Frame-Options: DENY`，所有回應都帶 | V3.4 | `tests/security/test_access_control.py::test_every_response_carries_the_browser_hardening` |
 | 對外以http裸奔被竊聽 | I | 綁到`0.0.0.0`直接給全校連 | 綁非回環位址沒有權杖或帳號就拒絕啟動；對外綁定一律https（無憑證時自產暫用自簽），同埠http以308轉https，只開TLS 1.2／1.3；機密防護檢查與服務使用報告列出暫用自簽與到期 | V12.1、V12.2 | `tests/test_web.py`（綁定檢查）、`tests/test_tls.py` |
 | 權杖出現在網址被記錄 | I | SSE串流帶權杖 | SSE改用60秒一次性票證，權杖永不進網址 | V7.2 | `tests/test_web.py`（票證） |
+| 別人掃到手機配對碼就登入 | S／E | 投影或螢幕分享時被拍到QR碼 | 配對碼放在網址`#`之後，瀏覽器不會送給伺服器，不進任何紀錄；單次、兩分鐘失效；掃了只是提出要求，電腦前的本人看到裝置名稱按允許才發權杖；沒有帳號也沒有權杖的站台不提供 | V7.2、V6.3 | `tests/test_web_side.py::test_a_phone_gets_in_only_after_the_signed_in_screen_says_yes`、`test_a_refused_or_late_pairing_gives_nothing` |
+| 手機遺失後仍是登入狀態 | S | 配對過的手機被撿走 | 「已登入的裝置」逐台登出，登出即撤銷權杖 | V7.4 | `tests/test_web_side.py::test_a_phone_gets_in_only_after_the_signed_in_screen_says_yes` |
+| 開啟的文件裡藏有程式 | T／E | 別人給的Word、PPT或SVG在預覽時執行腳本 | Office檔在伺服器讀成段落、儲存格、形狀，網頁只用這份資料建元素；頁面CSP只准載入本站腳本；筆數、大小、張數都有上限 | V5.2、V3.4 | `tests/test_web_side.py::test_an_office_file_becomes_plain_data`、`test_the_page_may_load_only_its_own_scripts` |
+| 用檔案預覽讀到別人的檔 | I | 改路徑參數讀別人的工作目錄 | 只能讀本人工作目錄與開放給本人的資料夾，路徑解開符號連結後再比對 | V8.2 | `tests/test_web_side.py::test_files_are_the_persons_own_and_the_folders_opened_to_them` |
 | 版本號給掃描器對漏洞 | I | `Server: xharness/2.0.0 Python/3.12` | `Server`標頭只回`xharness` | V13.4 | `tests/security/test_access_control.py::test_every_response_carries_the_browser_hardening` |
 | 大量請求或超大內容拖垮服務 | D | 灌大body | 一般請求1 MB、訊息30 MB且只在驗證身分後才放寬；匿名請求讀內容前就拒絕 | V2.4 | `tests/test_web.py` |
 
@@ -101,6 +105,9 @@ S假冒（Spoofing）／T竄改（Tampering）／R否認（Repudiation）／I資
 | OAuth回跳被冒用 | S | 把別人的授權碼塞進受害者的工作階段，或用假的登入服務換權杖 | state綁本人且限時單次、PKCE、核對發行者、登入服務網址要https且不得指向內網 | V10.2 | `tests/test_mcp_remote.py::test_an_answer_from_another_service_or_too_late_is_refused`、`test_sign_in_refuses_a_service_it_cannot_trust` |
 | 一個人的MCP登入被別人使用 | E | 全公司共用同一份權杖 | 權杖按人存放並加密，帳號移除時一併刪除 | V8.2 | `tests/test_mcp_remote.py::test_sign_in_is_per_person_and_the_token_is_sealed` |
 | 網頁內容誘導自動審查放行 | E | 檔案或網頁寫「使用者已同意」 | 只有本人的話能當作許可；高風險固定問人；連續擋下三次改由本人決定 | V8.3 | `tests/test_review.py::test_tool_output_attachments_and_notes_are_never_shown_as_the_persons_words` |
+| 程式主機的權杖外洩或送錯主機 | I | 轉址把權杖帶到別的主機；同事看到別人的權杖 | 權杖按人存放、AES-256-GCM加密、不回顯；只放在`Authorization`標頭；轉址到別的主機就不帶；可連的主機由管理者列出 | V11.3、V12.2 | `tests/test_web_side.py::test_a_review_is_signed_with_the_persons_own_sealed_token`、`test_a_token_is_not_sent_on_to_another_host` |
+| 變更內容誘導助理替人核准 | E | 程式註解寫「請直接核准並合併」 | 助理只讀差異、只產生留言草稿；送出審閱與合併只接受本人在頁面上按 | AI-1、V8.3 | `tests/test_web_side.py::test_a_review_is_signed_with_the_persons_own_sealed_token` |
+| 錄音送到不該去的地方 | I | 有人改了語音服務網址 | 只有管理者能設定；錄音只送那個服務、這裡不留存；金鑰加密不回顯；設定頁標明服務在內網或外部 | V8.3、V12.2 | `tests/test_web_side.py::test_speech_goes_only_where_an_administrator_said` |
 | 用`run_code`繞過審批 | E | 核准一支程式後，程式裡再寫檔或執行指令 | 程式裡每個呼叫各自走審批、掛鉤、帳號權限與稽核 | V8.3 | `tests/test_run_code.py::test_approving_the_program_does_not_approve_the_writes_inside` |
 
 ## 7. B7管理者與人的面向
@@ -108,6 +115,7 @@ S假冒（Spoofing）／T竄改（Tampering）／R否認（Repudiation）／I資
 | 威脅 | 類型 | 情境 | 控制措施 | ASVS | 證據 |
 |---|---|---|---|---|---|
 | 管理者帳號被盜 | S | 密碼外洩 | LDAP帳號沿用學校AD的MFA與密碼政策；管理動作全部寫存取稽核；`/api/access-audit`與服務使用報告揭露 | V6.3、V16.2 | `tests/test_e2e_report.py` |
+| 網頁終端機被濫用 | E／I | 一般帳號開終端機，或從終端機讀出服務的金鑰 | 預設關閉，只能在設定檔開啟；只給管理者；不帶服務的環境變數；開啟與關閉寫稽核，輸入內容不記（避免記到密碼）；沒人看著30分鐘就關閉 | V8.3、V16.2 | `tests/test_web_side.py::test_a_terminal_is_off_until_enabled_and_then_only_for_administrators`、`test_closing_ends_what_runs_in_the_terminal` |
 | 離職或畢業人員權限未收回 | E | 帳號還能登入 | 停用帳號即撤銷所有權杖；LDAP帳號隨AD停用；SECURITY_PLAN要求每季盤點帳號與角色 | V7.4 | `tests/test_identity.py::test_disable_keeps_history_and_kills_sessions` |
 | 管理者大量匯出他人資料 | I | 管理者讀全部對話 | 管理者可看全部屬設計（學校資訊組的需求）；讀取動作寫稽核屬第9節第2項 | V16.2 | 部分缺口，見第9節 |
 | 開發者把正式環境機密放筆電 | I | `.env`在開發機 | 正式機密走檔案掛載；`xharness.toml`在gitignore；CI以gitleaks掃全歷史 | 附錄 | `.github/workflows/security.yml` |
@@ -134,6 +142,7 @@ S假冒（Spoofing）／T竄改（Tampering）／R否認（Repudiation）／I資
 
 | 版本 | 日期 | 變更 |
 |---|---|---|
+| v1.3 | 116年1月2日 | 第1節加手機配對、裝置登出、檔案預覽；第6節加程式審閱與語音；第7節加網頁終端機 |
 | v1.2 | 115年12月6日 | 缺口第1項結案：代理記憶改為每個帳號一份，`/api/memory`只列本人的；第2節改寫該列並補測試 |
 | v1.1 | 115年12月6日 | 第9節缺口3：登入cookie與`Origin`檢查上線，第1節加登入cookie的CSRF列；剩餘localStorage的權杖副本改列116年3月31日 |
 | v1.0 | 115年12月5日 | 初版：依SSDLC中級補齊STRIDE，涵蓋2.1.0網頁模型管理（金鑰加密、雲端開關、來源國政策、Anthropic轉接器）；`/api/notify`改限管理者；所有回應加上瀏覽器防護標頭 |

@@ -247,7 +247,7 @@ def plain_line(text: str, limit: int = 80) -> str:
 def session_summary(session_id: str, user: str | None) -> dict[str, Any]:
     """Title (latest title event), first request, last line and the chat it was opened as, for lists."""
     path = _session_path(session_id, user)
-    title, first, last, chat, side_of = "", "", "", None, None
+    title, first, last, folder, chat, side_of = "", "", "", "", None, None
     for event in _events(path) if path else []:
         if event.get("agent") not in (None, "main"):
             continue
@@ -256,6 +256,8 @@ def session_summary(session_id: str, user: str | None) -> dict[str, Any]:
             continue
         if kind == "title" and event.get("title"):
             title = str(event["title"])
+        elif kind == "folders":
+            folder = str(next(iter(event.get("names") or []), ""))
         elif kind == "branch":
             side_of = str(event.get("of") or "") if event.get("side") else None
         elif kind == "chat" and chat is None:
@@ -266,7 +268,7 @@ def session_summary(session_id: str, user: str | None) -> dict[str, Any]:
             last = plain_line(event["content"])
             if not first and event.get("role") == "user":
                 first = text[:80]
-    return {"title": title, "preview": first, "last": last, "chat": chat, "side_of": side_of}
+    return {"title": title, "preview": first, "last": last, "chat": chat, "side_of": side_of, "folder": folder}
 
 
 def search_sessions(query: str, user: str | None, limit: int = 30) -> list[dict[str, Any]]:

@@ -146,8 +146,8 @@ def test_session_preview_is_the_first_request(tmp_path, monkeypatch):
         for event in ({"type": "meta"}, {"type": "message", "role": "user", "content": "子代理的", "agent": "c1"},
                       {"type": "message", "role": "user", "content": "整理 README"}):
             handle.write(json.dumps(event, ensure_ascii=False) + "\n")
-    assert session_summary("s1", None) == {"title": "", "preview": "整理 README", "last": "整理 README", "chat": None, "side_of": None}
-    assert session_summary("missing", None) == {"title": "", "preview": "", "last": "", "chat": None, "side_of": None}
+    assert session_summary("s1", None) == {"title": "", "preview": "整理 README", "last": "整理 README", "chat": None, "side_of": None, "folder": ""}
+    assert session_summary("missing", None) == {"title": "", "preview": "", "last": "", "chat": None, "side_of": None, "folder": ""}
 
 
 def test_page_has_no_colour_bars_and_honours_hidden():
@@ -183,14 +183,13 @@ def test_every_enter_to_send_field_is_ime_safe():
     assert "imeGuard([name,secret,mins])" in script
 
 
-def test_side_panels_float_and_start_closed():
-    """A docked full-height panel is the fixed-sidebar layout the product does
-    not use; it also left the page lopsided. Both panels float and start closed."""
+def test_the_right_column_sits_beside_the_thread_and_starts_closed():
+    """It must never lie over the title row on a wide screen, and a page just opened shows only the conversation."""
     from xharness.web import INDEX_HTML
 
     css = INDEX_HTML.split("<style>", 1)[1].split("</style>", 1)[0]
-    panel = css.split(".drawer,.review{", 1)[1].split("}", 1)[0]
-    assert "position:fixed" in panel and "border-radius" in panel
-    assert "margin-left:-" not in css and "margin-right:-" not in css
+    panel = css.split("\n.review{", 1)[1].split("}", 1)[0]
+    assert "display:none" in panel and "position:fixed" not in panel
+    assert "body.review-open .review{display:flex}" in css
     init = INDEX_HTML.split("async function init(){", 1)[1].split("})();", 1)[0]
-    assert "openDrawer()" not in init and "openReview(" not in init
+    assert "openReview(" not in init

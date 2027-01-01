@@ -236,6 +236,9 @@ model = "your-model-id"
 # max_seconds = 7200           # 單一背景工作最長幾秒
 # [tools]
 # terminal = true              # 一直開著的 shell
+# [terminal]                   # 網頁上的終端機，只給管理者；等於用執行xHarness的帳號登入這台機器
+# enabled = false
+# shell = "/bin/bash"          # 不填就用這個帳號預設的shell
 
 # ── Hooks、語言伺服器 ───────────────────────────────────────
 # Claude Code 的 hook 協定。只能在這裡設定：專案本身不能註冊 hook。

@@ -254,6 +254,9 @@ model = "your-model-id"
 # max_seconds = 7200
 # [tools]
 # terminal = true              # the shell that stays open between commands
+# [terminal]                   # a terminal on the web page, administrators only: a login as the service account
+# enabled = false
+# shell = "/bin/bash"          # left out: the account's own shell
 
 # ── Hooks, language servers ───────────────────────────────────
 # Claude Code hook protocol. Only from here: a repository cannot register hooks.

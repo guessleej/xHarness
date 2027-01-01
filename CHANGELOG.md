@@ -4,7 +4,7 @@
 
 ## 未發布
 
-功能與操作介面開始對齊DeepSeek Harness，這裡是前三批：執行核心、對話操作、外掛與串接。
+功能與操作介面開始對齊DeepSeek Harness，分四批做完：執行核心、對話操作、外掛與串接、介面。
 
 - **核准方式可以逐段交談選**：輸入框旁邊選「先問我」或「自動審查」。自動審查先由模型判斷，與交代的事無關的擋下，高風險的一定問人，其餘直接做；每一步都標出審查結果。「全部放行」要管理者在設定檔開放才會出現。
 - **接外部工具**：「團隊」多一頁，接上GitHub、Notion這類遠端MCP伺服器；支援每個人各自登入、匯入其他程式的設定、試連。命令列是`xharness mcp`。MCP的resources也讀得到。
@@ -24,10 +24,17 @@
 - **Python SDK**：`from xharness.sdk import XHarness`，在自己的程式裡交代工作；編輯器（ACP）也能接續以前的交談。
 - **頁首變矮**：只有調度台、同事與機器保留深色頁首，標題與說明同一列；其他頁改成一列淺色標題。寬螢幕的內容最寬1440置中。
 - 回覆裡的巢狀清單照層次顯示，編號不再接錯。
+- **工作區換版面**：左邊固定列出交談，可以搜尋與分組；「檔案、變更、終端機、時間線」這些要看時才在右邊開成分頁，能並排也能放大。輸入框收成一列，資料夾、機器與附件都收進加號。團隊、機器、管理維持編號步驟。
+- **預覽檔案**：在右邊直接看Word、Excel、PowerPoint、PDF、圖片、表格與程式碼，不必下載。回覆裡改過的檔案點一下就看到差異，服務重開後也還在。
+- **程式審閱**：新的一頁，列出GitHub與GitLab上等你審的變更；逐行留言、核准、要求修改（GitHub）、合併，也可以請助理先看過並擬好留言，由你決定送不送。每個人用自己的權杖登入。
+- **網頁終端機**：管理者在右邊開這台伺服器的終端機，重新整理頁面會接回原本那一個。預設關閉，用`[terminal] enabled = true`打開。
+- **語音**：按麥克風說話轉成文字、把回覆唸出來。管理者在「設定語音」填OpenAI格式的語音服務，可以是地端的；沒設定就不顯示按鈕。
+- **用手機開**：在頭像選單按「用手機開」，掃碼後在電腦上按允許，手機就登入。「已登入的裝置」可以逐台登出。
+- **英文介面**：登入頁與頭像選單可以切換中文與英文。
 
 **English**
 
-The first three steps of matching DeepSeek Harness in features and interface: the execution core, working in a conversation, and plugins and connections.
+Matching DeepSeek Harness in features and interface, in four steps: the execution core, working in a conversation, plugins and connections, and the interface.
 
 - **Approval per conversation**: ask me, or automatic review, next to the message box. In a review a model judges first: calls unrelated to the request are refused, high risk always goes to the person, the rest run; every step shows the outcome. Allow-all appears only when the config file offers it.
 - **External tools**: a new Team page connects remote MCP servers, with sign-in per person, importing settings of other programs, and a connection test; `xharness mcp` on the command line. MCP resources can be read.
@@ -47,6 +54,13 @@ The first three steps of matching DeepSeek Harness in features and interface: th
 - **Python SDK**: `from xharness.sdk import XHarness`. Editors (ACP) can also take up earlier conversations.
 - **Lower page heads**: only the desk, colleagues and machines pages keep the dark band; content is at most 1440 px wide and centred.
 - Nested lists in replies keep their levels and numbers.
+- **New layout of the work area**: conversations stay on the left, with search and groups; files, changes, the terminal and the timeline open as tabs on the right when wanted. The message box is one row, with folders, machines and attachments behind the plus sign. Team, Machines and Administration keep their numbered steps.
+- **File previews**: Word, Excel, PowerPoint, PDF, images, tables and code open on the right without downloading. A changed file under a reply opens its diff, also after a restart.
+- **Code review**: a new page with the changes waiting for you on GitHub and GitLab. Comment on lines, approve, ask for changes (GitHub), merge, or have the assistant look first and draft the comments; you decide what is sent. Everybody signs in with a token of their own.
+- **Terminal in the browser** for administrators, which survives a page reload. Off by default: `[terminal] enabled = true`.
+- **Voice**: dictate a message and have replies read aloud, through OpenAI-format speech services an administrator sets up, on-premises ones included. Without one the buttons do not appear.
+- **On your phone**: scan a code from the account menu, press Allow on the computer, and the phone is signed in. Signed-in devices can be signed out one by one.
+- **English interface**, switched on the sign-in page or in the account menu.
 
 ## 2.5.3 — 2026-12-23
 
