@@ -29,12 +29,13 @@ from . import __version__
 from .agent import Agent, AgentOptions
 from .config import ResolvedConfig
 from .presets import build_harness
+from .tools.patch import PatchError, parse_patch, plan
 from .vision import IMAGE_TYPES, describer_from_config, save_images
 
 PROTOCOL_VERSION = 1
 MAX_TOOL_TEXT = 4000
 MAX_DIFF_SOURCE = 200_000
-KINDS = {"read": "read", "write": "edit", "edit": "edit", "bash": "execute", "terminal": "execute",
+KINDS = {"read": "read", "write": "edit", "edit": "edit", "apply_patch": "edit", "run_code": "execute", "bash": "execute", "terminal": "execute",
          "job_start": "execute", "glob": "search", "grep": "search", "lsp": "search", "webfetch": "fetch",
          "web_search": "fetch", "browser_open": "fetch", "desktop_look": "read", "desktop_act": "execute", "todo_write": "think", "skill": "think",
          "goal_done": "think"}
@@ -69,6 +70,18 @@ def edit_texts(name: str, args: dict[str, Any], cwd: str) -> tuple[str, str | No
     return full, before, after
 
 
+def file_edits(name: str, args: dict[str, Any], cwd: str) -> list[tuple[str, str | None, str]]:
+    """Every file a call is about to change, as edit_texts describes one."""
+    if name != "apply_patch":
+        change = edit_texts(name, args, cwd)
+        return [change] if change else []
+    try:
+        files = plan(parse_patch(str(args.get("input") or "")), cwd)
+    except PatchError:
+        return []
+    return [(f.path, f.before, f.after or "") for f in files if max(len(f.before or ""), len(f.after or "")) <= MAX_DIFF_SOURCE]
+
+
 @dataclass
 class AcpSession:
     id: str
@@ -77,7 +90,7 @@ class AcpSession:
     cwd: str
     running: bool = False
     always_allow: set[str] = field(default_factory=set)
-    current_call: str = ""
+    calls: list[str] = field(default_factory=list)
 
 
 class AcpServer:
@@ -202,7 +215,7 @@ class AcpServer:
 
         def approve(summary: str) -> bool:
             session = holder["s"]
-            call_id = session.current_call
+            call_id = session.calls[-1] if session.calls else ""
             tool = summary.split(":", 1)[0].strip()
             if tool in session.always_allow:
                 return True
@@ -225,27 +238,27 @@ class AcpServer:
         def tool_start(name: str, raw: str) -> None:
             session = holder["s"]
             self._counter += 1
-            session.current_call = f"call-{self._counter}"
+            session.calls.append(f"call-{self._counter}")
             try:
                 args = json.loads(raw or "{}")
             except json.JSONDecodeError:
                 args = {}
-            update: dict[str, Any] = {"sessionUpdate": "tool_call", "toolCallId": session.current_call,
+            update: dict[str, Any] = {"sessionUpdate": "tool_call", "toolCallId": session.calls[-1],
                                       "title": tool_title(name, args if isinstance(args, dict) else {}),
                                       "kind": KINDS.get(name, "other"), "status": "in_progress",
                                       "rawInput": args}
             if isinstance(args, dict) and args.get("path"):
                 full = str(args["path"]) if os.path.isabs(str(args["path"])) else os.path.join(session.cwd, str(args["path"]))
                 update["locations"] = [{"path": full}]
-            change = edit_texts(name, args if isinstance(args, dict) else {}, session.cwd)
-            if change:
-                path, before, after = change
-                update["content"] = [{"type": "diff", "path": path, "oldText": before, "newText": after}]
+            changes = file_edits(name, args if isinstance(args, dict) else {}, session.cwd)
+            if changes:
+                update["content"] = [{"type": "diff", "path": path, "oldText": before, "newText": after}
+                                     for path, before, after in changes]
             self.update(session, update)
 
         def tool_end(name: str, output: str, is_error: bool) -> None:
             session = holder["s"]
-            self.update(session, {"sessionUpdate": "tool_call_update", "toolCallId": session.current_call,
+            self.update(session, {"sessionUpdate": "tool_call_update", "toolCallId": session.calls.pop(),
                                   "status": "failed" if is_error else "completed",
                                   "content": [{"type": "content", "content": {"type": "text", "text": output[:MAX_TOOL_TEXT]}}]})
 

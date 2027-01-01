@@ -42,21 +42,25 @@ Approval is policy, not tool logic: mutating tools call `tool_ctx.approve(summar
 
 `OpenAIAdapter` speaks the OpenAI chat-completions wire format with `stream: true`, parsing SSE with the standard library (`urllib` + line iteration). Tool-call deltas are accumulated by index; usage comes from the final chunk when the server sends `stream_options.include_usage`. Credentials resolve per request from an environment variable named in config (`api_key_env`), so no secret lives in the config file.
 
-## Comparison with a large harness
+## Compared with DeepSeek Harness
 
-For scale, here is xHarness next to a large plugin-based harness (DeepSeek's dsh, 2026-08 snapshot):
+DeepSeek Harness (dsh) is the reference for features and for how the interface works. The table is based on the source and release notes of dsh 0.4.1-alpha.1; no performance comparison has been made.
 
 | | dsh | xHarness |
 |---|---|---|
-| Language | TypeScript | Python (3.11+, stdlib only) |
-| Size | ~565k lines, 227 packages | ~17,500 lines (7,900 more of tests), 1 package |
-| Plugin runtime | Cordis (services, typed events, HMR, fibers) | `Context` (services, events, middleware, scoped disposal) |
-| Composition | profiles, bundles, layered YAML patches | one preset function + a TOML plugin list |
-| Providers | adapter registry, catalogs, model discovery | one OpenAI-compatible adapter |
-| Sandbox | bwrap / Landlock / Seatbelt / ACL, fail-closed | Seatbelt (macOS) / bwrap (Linux); `require` mode fail-closed, `auto` falls back to approval policy |
-| UI | web app | CLI, Web UI, native desktop window, Telegram |
+| Language | TypeScript | Python 3.11+, standard library only at run time |
+| Size | ~2.13M lines of TypeScript (tests and generated files included) | ~38,000 lines, plus ~15,000 of tests |
+| Several tools in one call | `run_code` | `run_code`; each call inside a program has its own approval, hooks and audit entry |
+| Approval | ask each time, automatic review, allow all | the same; for a review the model classifies and a table in code decides, and high risk always goes to the person |
+| Changing files | `apply_patch` and others | `write`, `edit`, `apply_patch` (several files, all or nothing) |
+| Models for side jobs | one each | one each for titles, compaction and review |
+| Finding earlier conversations | full-text index | an SQLite index that includes tool output; people see only their own |
+| MCP | local commands, remote servers, OAuth, importing settings, resources | the same; OAuth sign-in is per person |
+| Interfaces | web | web, command line, desktop window, editors (ACP), Telegram |
 
-The claim is not parity. The claim is that the architectural core — plugins over a shared context with reversible effects, an interceptable model-call seam, an append-only session log — fits in a package a single developer can audit, which matters for on-prem deployments where every line that touches the network must be reviewable.
+Still missing: branching from the middle of a conversation and side conversations, resuming by itself after a restart, a task timeline, several folders in one workspace; a plugin page and marketplace, official connectors, an SDK, remote execution over SSH; a code review page, file and Office previews, a terminal in the browser, voice, more interface languages, pairing a phone by QR code.
+
+Left out on purpose: anything that sends usage data back to a vendor. An on-prem installation should not have that path.
 
 ## Known limitations
 

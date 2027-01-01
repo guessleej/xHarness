@@ -70,6 +70,15 @@ An agent that stays up on the node (`[superagent] enabled = true`). It listens t
 - **Every outside write waits for approval** by default, on the page or Telegram. Chat replies stay under 100 words.
 - The "常駐代理" page shows the setup steps, then inbox, tickets, events (where each message went) and settings; a watchdog outside the agents watches for stalled or looping work.
 
+## Connecting outside tools (MCP)
+
+MCP servers of systems such as GitHub or Notion can be connected; their tools are named `mcp__server__tool` and those with side effects still need approval.
+
+- **On the web**: Team > external tools. An administrator pastes an address, or imports what was set up in Claude, Codex or Cursor. Where a server wants a sign-in, everybody signs in for themselves and acts under their own name.
+- **On the command line**: `xharness mcp add NAME https://…/mcp`, `list`, `test`, `login`, `logout`, `import`, `enable`, `disable`, `remove`. Servers that start a local command can only be added here or in the config file.
+
+Servers outside the company must be https; keys and sign-in tokens are stored encrypted and never shown again. New conversations pick up newly connected tools.
+
 ## Offering the tools to other agents (MCP)
 
 `xharness mcp-serve` is a stdio MCP server for the browser, `python_run` and the desktop tools, so Claude Code and other MCP clients can call them. Ordinary calls are gated by the client's own approval; sending, paying and the desktop tools are put to the person again through MCP elicitation, and refused when the client does not support it. `[mcp_serve] tools = [...]` picks what is offered.
@@ -86,13 +95,13 @@ claude mcp add xharness -- xharness mcp-serve
 
 | Group | Tools |
 |---|---|
-| Files and commands | `read` `write` `edit` `glob` `grep` `bash` `python_run` (numbers are computed by code; secret environment variables are left out) `chart` (bar, horizontal bar, line, company palette) `terminal` `powershell` `job_*` |
+| Files and commands | `read` `write` `edit` `apply_patch` (several files at once, all or nothing) `glob` `grep` `bash` `python_run` (numbers are computed by code; secret environment variables are left out) `chart` (bar, horizontal bar, line, company palette) `terminal` `powershell` `job_*` |
 | Agents | `subagent` `subagent_batch` `ralph` `workflow` (all with `isolate` workspaces and a `check` gate) `discussion` `list_agents` `send_message` `report` |
 | Task board (`[board]`) | `board_list` `board_add` `board_claim` `board_heartbeat` `board_release` `board_note` `board_notes` |
 | Memory and history | `memory_*` `session_search` `session_read` `todo_write` `skill` `schedule_*` |
 | Talking to people | `ask_user` `goal_done` |
 | Code | `lsp` `security_scan` |
-| Once configured | `web_search` `browser_open` `browser_view` `browser_click` `browser_type` `browser_press` `browser_scroll` `browser_tabs` (click, fill in and submit in a background browser; sending, paying, signing in, deleting and downloading always go to the person first) `webfetch` `desktop_look` `desktop_act` (use this computer, macOS and Windows, asks every time) and MCP tools |
+| Once configured | `web_search` `browser_open` `browser_view` `browser_click` `browser_type` `browser_press` `browser_scroll` `browser_tabs` (click, fill in and submit in a background browser; sending, paying, signing in, deleting and downloading always go to the person first) `webfetch` `desktop_look` `desktop_act` (use this computer, macOS and Windows, asks every time) `run_code` (a program that calls several tools at once) and MCP tools |
 
 ## More
 

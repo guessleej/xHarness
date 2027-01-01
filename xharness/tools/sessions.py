@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .. import searchindex
 from ..context import Context, Plugin
 from ..session import SESSION_ID_RE, _events, _session_path, search_sessions
 from . import Tool, ToolContext, ToolResult, register_tools
@@ -42,7 +43,7 @@ def sessions_plugin() -> Plugin:
                 return ToolResult(f"no earlier conversation mentions {query!r}")
             lines = [f"{len(hits)} earlier conversation(s) mention {query!r} {LABEL}"]
             for hit in hits:
-                lines.append(f"- {hit['id']}  {hit['title'] or hit['preview'] or '(untitled)'}\n    …{hit['snippet']}")
+                lines.append(f"- {hit['id']}  {hit['title'] or hit['preview'] or '(untitled)'}\n    ({hit['kind']}) {hit['snippet']}")
             lines.append("Read one with session_read.")
             return ToolResult("\n".join(lines))
 
@@ -56,27 +57,26 @@ def sessions_plugin() -> Plugin:
             path = _session_path(sid, session.user)
             if not path:
                 return ToolResult(f"no conversation {sid!r} of yours", is_error=True)
-            needle = str(args.get("query") or "").strip().lower()
+            query = str(args.get("query") or "").strip()
             turns = []
             for event in _events(path):
-                if event.get("agent") not in (None, "main") or event.get("type") != "message":
-                    continue
-                role, text = event.get("role"), str(event.get("content") or "").strip()
-                if role in ("user", "assistant") and text:
-                    turns.append((role, text))
-            if needle:
-                turns = [t for t in turns if needle in t[1].lower()]
-                if not turns:
-                    return ToolResult(f"{sid} has no message containing {needle!r}")
+                for kind, text in searchindex.searchable(event):
+                    if kind == "title" or (kind == "tool" and not query):
+                        continue
+                    if not query or searchindex.contains(text, query):
+                        # A long tool output is shown around the match, or the match would be cut off.
+                        turns.append((kind, searchindex.snippet(text, query, 300, 900) if kind == "tool" else text))
+            if query and not turns:
+                return ToolResult(f"{sid} has nothing containing {query!r}")
             try:
                 offset = max(0, int(args.get("offset") or 0))
             except (TypeError, ValueError):
                 offset = 0
             out, size = [f"{sid} {LABEL}"], 0
-            for index, (role, text) in enumerate(turns[offset:], offset):
-                piece = f"[{index}] {role}: {text[:MAX_TURN_CHARS]}" + ("…" if len(text) > MAX_TURN_CHARS else "")
+            for index, (kind, text) in enumerate(turns[offset:], offset):
+                piece = f"[{index}] {kind}: {text[:MAX_TURN_CHARS]}" + ("…" if len(text) > MAX_TURN_CHARS else "")
                 if size + len(piece) > MAX_READ_CHARS:
-                    out.append(f"[more: call again with offset {index}; {len(turns) - index} message(s) left]")
+                    out.append(f"[more: call again with offset {index}; {len(turns) - index} entries left]")
                     break
                 out.append(piece)
                 size += len(piece)
@@ -85,8 +85,8 @@ def sessions_plugin() -> Plugin:
         register_tools(ctx, [
             Tool(
                 name="session_search",
-                description=("Search the person's earlier conversations for a word or phrase and list the matching "
-                             "ones with a snippet. Use when they refer to something said before (\"like last time\")."),
+                description=("Search the person's earlier conversations, including the tools used and their output, and "
+                             "list the matching ones with a snippet. Several words must all occur. Use when they refer to something said before (\"like last time\")."),
                 parameters={"type": "object", "properties": {
                     "query": {"type": "string"}, "limit": {"type": "number", "description": f"default 8, max {MAX_RESULTS}"}},
                     "required": ["query"]},
@@ -94,7 +94,7 @@ def sessions_plugin() -> Plugin:
             ),
             Tool(
                 name="session_read",
-                description="Read the requests and replies of one earlier conversation (an id from session_search), optionally only the messages containing a word.",
+                description="Read the requests and replies of one earlier conversation (an id from session_search), or with `query` only the requests, replies and tool output containing it.",
                 parameters={"type": "object", "properties": {
                     "id": {"type": "string"}, "query": {"type": "string"}, "offset": {"type": "number"}},
                     "required": ["id"]},

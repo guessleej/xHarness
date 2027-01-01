@@ -13,6 +13,10 @@ from .providers import apply_preset
 from .session import harness_home
 
 
+#: How side-effectful calls are approved, from strictest to loosest.
+APPROVAL_MODES = ("prompt", "review", "auto")
+
+
 @dataclass
 class ResolvedConfig:
     provider: dict[str, Any]
@@ -76,6 +80,10 @@ class ResolvedConfig:
     superagent: dict[str, Any] = field(default_factory=dict)
     #: [models] cloud_enabled, deny_origins: pins the web model page's policies (see modelstore.py)
     models: dict[str, Any] = field(default_factory=dict)
+    #: [auxiliary] title, compaction, review: a model of its own for a side job (see auxiliary.py)
+    auxiliary: dict[str, Any] = field(default_factory=dict)
+    #: [tools] run_code: offer the model programs that call its tools (see tools/run_code.py)
+    run_code: bool = False
     #: Names in providers that came from the web model page, not from xharness.toml
     managed: set[str] = field(default_factory=set)
 
@@ -138,8 +146,8 @@ def load_config(
     if not provider.get("model"):
         raise ValueError(f"provider {provider_name!r} has no model; set model = \"...\" (presets never choose a model for you)")
     approval = raw.get("approval", "prompt")
-    if approval not in ("prompt", "auto"):
-        raise ValueError("approval must be prompt or auto")
+    if approval not in APPROVAL_MODES:
+        raise ValueError(f"approval must be one of {', '.join(APPROVAL_MODES)}")
     return ResolvedConfig(
         provider=provider,
         provider_name=provider_name,
@@ -173,7 +181,7 @@ def load_config(
         skills=raw.get("skills", {}) or {},
         compaction=_compaction(raw.get("compaction", {}) or {}),
         sessions=raw.get("sessions", {}) or {},
-        web=raw.get("web", {}) or {},
+        web=_web(raw.get("web", {}) or {}),
         vision=raw.get("vision", {}) or {},
         jobs=raw.get("jobs", {}) or {},
         terminal=bool(raw.get("tools", {}).get("terminal", True)),
@@ -184,7 +192,27 @@ def load_config(
         routing=raw.get("routing", {}) or {},
         board=raw.get("board", {}) or {},
         superagent=raw.get("superagent", {}) or {},
+        auxiliary=_auxiliary(raw.get("auxiliary", {}) or {}, providers),
+        run_code=bool(raw.get("tools", {}).get("run_code", False)),
     )
+
+
+def _web(settings: dict[str, Any]) -> dict[str, Any]:
+    modes = settings.get("approval_modes", [])
+    if not isinstance(modes, list) or not set(modes) <= set(APPROVAL_MODES):
+        raise ValueError(f"[web] approval_modes must be a list of {', '.join(APPROVAL_MODES)}")
+    return settings
+
+
+def _auxiliary(settings: dict[str, Any], providers: dict[str, Any]) -> dict[str, str]:
+    from .auxiliary import SLOTS
+
+    for slot, name in settings.items():
+        if slot not in SLOTS:
+            raise ValueError(f"[auxiliary] has no job {slot!r}; there are: {', '.join(SLOTS)}")
+        if name not in providers:
+            raise ValueError(f"[auxiliary] {slot} = {name!r}: no such provider")
+    return dict(settings)
 
 
 def _compaction(settings: dict[str, Any]) -> dict[str, Any]:

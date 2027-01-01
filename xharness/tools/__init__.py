@@ -31,6 +31,14 @@ class ToolContext:
     #: its approvals go to the parent's policy, which may approve silently.
     #: None means nobody can be asked, which is a refusal too.
     confirm: Callable[[str], bool] | None = None
+    #: Runs another tool as the calling agent, through the same hooks, approval and audit
+    #: as a direct call (run_code.py). None where no agent is behind the call.
+    call: Callable[[str, Any], ToolResult] | None = None
+    #: Decides a call of an agent this one started, when approvals are reviewed
+    #: automatically: (tool, arguments, summary, cwd, tasks handed down) -> (allowed, why not).
+    review: Callable[[str, dict[str, Any], str, str, list[str]], tuple[bool, str]] | None = None
+    #: True once the person asked the task to stop.
+    stopping: Callable[[], bool] | None = None
 
 
 @dataclass

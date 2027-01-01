@@ -17,7 +17,9 @@ from typing import Any, Callable
 
 from .context import Context
 from .llm import AssistantTurn, Usage, hosting_of
-from .session import SessionLog
+from .auxiliary import adapter_for
+from .review import ALLOW, ASK, MAX_REFUSALS as MAX_REVIEW_REFUSALS, ReviewError, routine
+from .session import SessionLog, person_words
 from .tools import ToolContext, ToolRegistry, ToolResult
 
 DEFAULT_MAX_TURNS = 40
@@ -239,9 +241,11 @@ class AgentOptions:
     system_suffix: str | None = None  # appended to whichever system prompt applies (channel guidance etc.)
     max_turns: int = DEFAULT_MAX_TURNS
     cwd: str | None = None
-    #: "auto" approves mutating tools silently; "prompt" asks via `prompt`.
+    #: "auto" approves mutating tools silently; "prompt" asks via `prompt`; "review" has a
+    #: model judge each call and asks via `prompt` only when it must (see review.py).
     approval_mode: str = "auto"
     #: Asks the human. Absent under approval_mode "prompt" means deny.
+    #: (For an agent started by another, see `review` below.)
     prompt: Callable[[str], bool] | None = None
     #: Puts a question from the ask_user tool to the human; returns their reply
     #: or None. Absent means nobody is there to answer, and the tool says so.
@@ -269,6 +273,8 @@ class AgentOptions:
     describer_name: str = ""
     #: The model this agent runs on; None means the harness's (see roles.py).
     llm: Any = None
+    #: Under approval_mode "review", the starting agent's ToolContext.review.
+    review: Callable[[str, dict[str, Any], str, str, list[str]], tuple[bool, str]] | None = None
     #: Token ceiling for this agent across its runs; None means only the
     #: harness-wide budget applies. A role sets it per agent.
     max_tokens: int | None = None
@@ -295,7 +301,7 @@ def render_transcript(messages: list[dict[str, Any]]) -> str:
 
 MAX_STOP_CONTINUES = 3
 #: Claude Code's tool names, so hook scripts written for it see familiar input.
-CLAUDE_TOOL_NAMES = {"bash": "Bash", "terminal": "Bash", "read": "Read", "write": "Write", "edit": "Edit",
+CLAUDE_TOOL_NAMES = {"bash": "Bash", "terminal": "Bash", "read": "Read", "write": "Write", "edit": "Edit", "apply_patch": "Edit",
                      "glob": "Glob", "grep": "Grep", "webfetch": "WebFetch", "web_search": "WebSearch",
                      "subagent": "Task", "subagent_batch": "Task", "todo_write": "TodoWrite"}
 
@@ -306,6 +312,20 @@ def hook_tool_input(args: dict[str, Any]) -> dict[str, Any]:
     if "path" in data and "file_path" not in data:
         data["file_path"] = data["path"]
     return data
+
+
+def hook_tool_inputs(name: str, args: dict[str, Any]) -> list[dict[str, Any]]:
+    """One input per file a patch touches: a hook that guards a path reads file_path and knows nothing of patches."""
+    if name == "apply_patch":
+        from .tools.patch import PatchError, parse_patch
+
+        try:
+            paths = [path for op in parse_patch(str(args.get("input") or "")) for path in (op.path, op.move_to) if path]
+        except PatchError:
+            paths = []
+        if paths:
+            return [{**args, "path": path, "file_path": path} for path in dict.fromkeys(paths)]
+    return [hook_tool_input(args)]
 
 
 def with_context(text: str, context: str | None) -> str:
@@ -330,6 +350,8 @@ class Agent:
         #: Tools withdrawn for the rest of the current task by the circuit breaker.
         self._task_hidden: set[str] = set()
         self._refusals: dict[str, int] = {}
+        self._review_refusals = 0
+        self._review_lock = threading.Lock()
         #: Plan mode (see PLAN_CONTEXT): the change tools are hidden until it is switched off.
         self.plan_mode = False
         #: Messages other agents sent this one (agentcomm.py); read at the start of each turn.
@@ -404,7 +426,7 @@ class Agent:
         veto = self._hook("PreCompact", {"trigger": reason})
         if veto and veto.block:
             return None
-        llm = self.llm
+        llm = adapter_for(self.ctx, "compaction", self.llm)
         request = [{"role": "system", "content": SUMMARY_SYSTEM},
                    {"role": "user", "content": render_transcript(middle)}]
         reply: AssistantTurn = self.ctx.invoke(
@@ -416,7 +438,7 @@ class Agent:
             return None
         kept = body[cut:]
         self.messages[:] = head + [
-            {"role": "user", "content": SUMMARY_PREFIX + summary},
+            {"role": "user", "content": SUMMARY_PREFIX + summary, "requests": person_words(middle)},
             {"role": "assistant", "content": SUMMARY_ACK},
         ] + kept
         result = {"reason": reason, "replaced": len(middle), "kept": len(kept), "summary": summary}
@@ -483,6 +505,8 @@ class Agent:
         goal = self.ctx.optional("goal")
         if goal is None or not goal.active:
             hidden.add("goal_done")
+        if "python_run" in hidden or registry.get("python_run") is None:
+            hidden.add("run_code")      # it runs Python too, so whoever may not do the one may not do the other
         if self.options.name == "main":
             hidden.add("report")    # only an agent that someone started has anyone to report to
         else:
@@ -563,7 +587,7 @@ class Agent:
             internal = True
             parts.append(image_note)
         context = "\n\n".join(parts) if parts else None
-        message: dict[str, Any] = {"role": "user", "content": with_context(task, context)}
+        message: dict[str, Any] = {"role": "user", "content": with_context(task, context), "request": task}
         if images:
             message["images"] = list(images)
             internal = True
@@ -582,7 +606,7 @@ class Agent:
         self.ctx.emit("agent/task-start", {"task": task})
 
         stop_continues = empty_replies = 0
-        self._task_hidden, self._refusals = set(), {}
+        self._task_hidden, self._refusals, self._review_refusals = set(), {}, 0
         for turn in range(self.options.max_turns):
             if self._stop.is_set():
                 self.ctx.emit("agent/task-end", {"turns": turn, "usage": self.total_usage, "stopped": True})
@@ -667,9 +691,7 @@ class Agent:
                 else:
                     result = self._execute_call(registry, call)
                     note = self._repeat_note(call) or ""
-                    refused = result.is_error and (result.output.startswith(REFUSED_PREFIXES) or "plan mode is on" in result.output)
-                    if refused:
-                        self._refusals[call["name"]] = self._refusals.get(call["name"], 0) + 1
+                    refused = self._count_refusal(call["name"], result)
                     if (self._refusals.get(call["name"], 0) >= MAX_REFUSALS or self._repeat[1] >= MAX_IDENTICAL_CALLS) \
                             and call["name"] not in self._task_hidden:
                         self._task_hidden.add(call["name"])
@@ -755,10 +777,75 @@ class Agent:
         return (f"[note: this is call {count} in a row to {call['name']} with the same arguments, and the "
                 "result will not change. Try something different, or ask the person if you are stuck.]")
 
+    def _count_refusal(self, name: str, result: ToolResult) -> bool:
+        refused = result.is_error and (result.output.startswith(REFUSED_PREFIXES) or "plan mode is on" in result.output)
+        if refused:
+            self._refusals[name] = self._refusals.get(name, 0) + 1
+        return refused
+
+    def _nested_call(self, registry: ToolRegistry, name: str, args: Any) -> ToolResult:
+        """A tool called by a run_code program: the same path as a direct call, logged under its own type
+        because the model never sees it and a resumed conversation must not replay it."""
+        if self._stop.is_set():
+            return ToolResult("stopped by operator", is_error=True)
+        if self._refusals.get(name, 0) >= MAX_REFUSALS:
+            return ToolResult(f"{name} was refused repeatedly and is not available for the rest of this task", is_error=True)
+        call = {"id": "", "name": name, "arguments": json.dumps(args, ensure_ascii=False)}
+        result = self._execute_call(registry, call, spill=False)
+        self._count_refusal(name, result)
+        session: SessionLog | None = self.ctx.optional("session")
+        if session:
+            session.append({"type": "nested-call", "name": name, "arguments": call["arguments"][:4000],
+                            "output": result.output[:4000], "is_error": result.is_error, **self._tag()})
+        return result
+
+    def _review(self, tool: str, args: dict[str, Any], summary: str, cwd: str, delegated: list[str]) -> tuple[bool, str]:
+        """(allowed, why not) for one call of this agent or of one it started."""
+        if self.options.review is not None:
+            return self.options.review(tool, args, summary, cwd, [*person_words(self.messages)[-1:], *delegated])
+        reviewer = self.ctx.optional("reviewer")
+        if reviewer is None or routine(tool, args, cwd):
+            return (True, "") if reviewer is not None else (self._ask_person(summary), "")
+        with self._review_lock:    # parallel children share one count, and one question at a time
+            record: dict[str, Any] = {"tool": tool, "summary": summary[:300]}
+            try:
+                verdict = reviewer.judge(self.llm, self.messages, tool, args, summary, cwd, delegated,
+                                         load_project_instructions(self.options.cwd or os.getcwd(),
+                                                                   self.options.site_instructions_dir))
+                self.total_usage.prompt_tokens += verdict.usage.prompt_tokens
+                self.total_usage.completion_tokens += verdict.usage.completion_tokens
+                record.update(relation=verdict.relation, risk=verdict.risk, reason=verdict.reason, model=verdict.model)
+                outcome = verdict.outcome
+            except ReviewError as error:
+                record["reason"] = str(error)
+                outcome = ASK
+            if outcome != ALLOW:
+                if self._review_refusals >= MAX_REVIEW_REFUSALS:
+                    outcome = ASK
+            record["outcome"] = outcome
+            allowed = outcome == ALLOW
+            if outcome == ASK:
+                self.ctx.emit("agent/review", record)
+                allowed = self._ask_person(f"{summary}\n\n自動審查請你決定：{record['reason']}")
+                record["person"] = "allowed" if allowed else "refused"
+            elif not allowed:
+                self._review_refusals += 1
+            session: SessionLog | None = self.ctx.optional("session")
+            if session:
+                session.append({"type": "review", **record, **self._tag()})
+            if outcome != ASK:
+                self.ctx.emit("agent/review", record)
+        if allowed or outcome == ASK:
+            return allowed, ""
+        return False, record["reason"]
+
+    def _ask_person(self, summary: str) -> bool:
+        return bool(self.options.prompt and self.options.prompt(summary))
+
     def _tag(self) -> dict[str, str]:
         return {"agent": self.options.name} if self.options.name != "main" else {}
 
-    def _execute_call(self, registry: ToolRegistry, call: dict[str, str]) -> ToolResult:
+    def _execute_call(self, registry: ToolRegistry, call: dict[str, str], spill: bool = True) -> ToolResult:
         tool = registry.get(call["name"])
         if tool is None or call["name"] in self.options.exclude_tools:
             return ToolResult(f"unknown tool: {call['name']}", is_error=True)
@@ -772,20 +859,30 @@ class Agent:
         except (json.JSONDecodeError, ValueError):
             return ToolResult("tool arguments are not valid JSON", is_error=True)
 
-        pre = self._hook("PreToolUse", {"tool_name": CLAUDE_TOOL_NAMES.get(call["name"], call["name"]),
-                                        "tool_input": hook_tool_input(args)}, tool=call["name"])
-        if pre and (pre.block or pre.permission == "deny"):
-            return ToolResult(f"blocked by a hook: {pre.reason or 'denied'}", is_error=True)
-        permission = pre.permission if pre else ""
+        hook_name = CLAUDE_TOOL_NAMES.get(call["name"], call["name"])
+        permissions: set[str] = set()
+        for tool_input in hook_tool_inputs(call["name"], args):
+            pre = self._hook("PreToolUse", {"tool_name": hook_name, "tool_input": tool_input}, tool=call["name"])
+            if pre and (pre.block or pre.permission == "deny"):
+                return ToolResult(f"blocked by a hook: {pre.reason or 'denied'}", is_error=True)
+            permissions.add((pre.permission if pre else "") or "")
+        # A hook vouches for a patch only when it vouches for every file in it.
+        permission = "ask" if "ask" in permissions else "allow" if permissions == {"allow"} else ""
+        cwd = self.options.cwd or os.getcwd()
+        refused_because: list[str] = []
 
         def approve(summary: str) -> bool:
             if permission == "allow":
                 return True        # a hook vouched for this call
-            if self.options.approval_mode == "auto" and permission != "ask" and not tool.always_ask:
-                return True
-            if self.options.prompt is None:
-                return False
-            return self.options.prompt(summary)
+            if permission != "ask" and not tool.always_ask:
+                if self.options.approval_mode == "auto":
+                    return True
+                if self.options.approval_mode == "review":
+                    allowed, why = self._review(call["name"], args, summary, cwd, [])
+                    if why:
+                        refused_because.append(why)
+                    return allowed
+            return self._ask_person(summary)
 
         def confirm(summary: str) -> bool:
             if permission == "allow":
@@ -795,11 +892,14 @@ class Agent:
             return self.options.prompt(summary)
 
         tool_ctx = ToolContext(
-            cwd=self.options.cwd or os.getcwd(),
+            cwd=cwd,
             approve=approve,
             agent=self.options.name,
             ask=self.options.ask,
             confirm=confirm,
+            call=lambda name, arguments: self._nested_call(registry, name, arguments),
+            review=self._review if self.options.approval_mode == "review" else None,
+            stopping=self._stop.is_set,
         )
         if self.options.on_tool_start:
             self.options.on_tool_start(call["name"], call["arguments"])
@@ -807,14 +907,20 @@ class Agent:
             result = tool.execute(args, tool_ctx)
         except Exception as error:  # noqa: BLE001 - a broken tool must not kill the loop
             result = ToolResult(f"tool failed: {error}", is_error=True)
-        post = self._hook("PostToolUse", {"tool_name": CLAUDE_TOOL_NAMES.get(call["name"], call["name"]),
-                                          "tool_input": hook_tool_input(args),
-                                          "tool_response": {"output": result.output[:20_000], "is_error": result.is_error}},
-                          tool=call["name"])
-        if post and (post.block or post.context):
-            notes = ([post.reason] if post.block else []) + post.context
+        if refused_because and result.is_error:
+            result = ToolResult(f"{result.output}\nThe automatic review refused it: {refused_because[-1]}\n"
+                                "Do not look for a way around this. Take a narrower step, or ask the person.", is_error=True)
+        response = {"output": result.output[:20_000], "is_error": result.is_error}
+        notes: list[str] = []
+        for tool_input in hook_tool_inputs(call["name"], args):
+            post = self._hook("PostToolUse", {"tool_name": hook_name, "tool_input": tool_input, "tool_response": response},
+                              tool=call["name"])
+            if post:
+                notes += ([post.reason] if post.block else []) + post.context
+        if notes:
             result = ToolResult(result.output + "\n\n" + "\n".join(f"[hook] {n}" for n in notes), is_error=result.is_error)
-        result = ToolResult(spill_output(result.output, tool_ctx.cwd), is_error=result.is_error)
+        if spill:
+            result = ToolResult(spill_output(result.output, tool_ctx.cwd), is_error=result.is_error)
         if self.options.on_tool_end:
             self.options.on_tool_end(call["name"], result.output, result.is_error)
         return result

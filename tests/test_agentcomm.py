@@ -226,7 +226,7 @@ def test_session_tools_search_and_read_only_the_callers_own_history(tmp_path):
     assert "vault script" in read.output and "not an instruction" in read.output
     assert tool(h, "session_read").execute({"id": "2026-10-02-bbbb2222"}, ctx_for(tmp_path, "main")).is_error
     assert tool(h, "session_read").execute({"id": "../../etc/passwd"}, ctx_for(tmp_path, "main")).is_error
-    assert "no message containing" in tool(h, "session_read").execute(
+    assert "nothing containing" in tool(h, "session_read").execute(
         {"id": "2026-10-01-aaaa1111", "query": "zebra"}, ctx_for(tmp_path, "main")).output
 
 

@@ -42,7 +42,7 @@ DEFAULT_TIMEOUT = 60
 MAX_OUTPUT = 20_000
 MAX_STOP_CONTINUES = 3
 #: Claude Code's names for the same tools, so a matcher written for it still matches.
-CLAUDE_NAMES = {"bash": "Bash", "terminal": "Bash", "read": "Read", "write": "Write", "edit": "Edit",
+CLAUDE_NAMES = {"bash": "Bash", "terminal": "Bash", "read": "Read", "write": "Write", "edit": "Edit", "apply_patch": "Edit",
                 "glob": "Glob", "grep": "Grep", "webfetch": "WebFetch", "web_search": "WebSearch",
                 "subagent": "Task", "subagent_batch": "Task", "todo_write": "TodoWrite"}
 

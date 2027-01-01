@@ -70,8 +70,13 @@
   寫入限制在工作目錄與暫存目錄，可選擇一併斷網。`auto` 模式下沒有後端時，指令以執行者
   完整權限運作、審批策略是唯一防線——必須硬保證圈住的環境請設 `mode = "require"`。
   在無沙箱的主機上用 `--approve auto` 跑不受信任的任務明確不在威脅模型內。
-- **MCP server 是程式碼。** 設定進來的 MCP server 以使用者權限跑在子行程、不在 bash
-  沙箱內。設定它跟載入插件一樣是信任決策；其非唯讀工具仍受審批策略管，起不來的
+- **自動審查會看錯。** 「自動審查」讓模型判斷有副作用的動作。模型只負責分類，放不放行由程式裡的
+  對照表決定：高風險一定問人，與交代的事無關的一律擋下，審查失敗就交給人。工具輸出與網頁內容
+  不會被當成本人說的話。它減少詢問次數，不取代沙箱。
+- **MCP server是程式碼。** 用指令啟動的MCP server以使用者權限跑在子行程、不在bash
+  沙箱內，只能由設定檔或命令列加入，網頁上加不了。遠端MCP server看得到送給它的參數：
+  公司以外的一律要https，不跟隨轉址，金鑰與登入權杖以AES-256-GCM加密後才存檔、不回顯，
+  換主機就作廢。OAuth登入按人分開。設定它跟載入插件一樣是信任決策；其非唯讀工具仍受審批策略管，起不來的
   server 會在啟動時被略過，不會被默默信任。
 - **插件就是程式。** 插件模組以完整直譯器權限執行。只載入信任的路徑。
 - **Session 記錄是明文。** 它繼承 `$XHARNESS_HOME` 的目錄權限；
@@ -102,7 +107,7 @@
 - 邊界輸入驗證：URL scheme 白名單、tool 參數 JSON 驗證、session JSONL 容錯解析、
   輸出上限與逾時。
 - 每個 `# nosec` 抑制都要在現場附理由註解，並在本文件登錄
-  （現有：`tools/bash.py` 的 `B404`/`B603`/`B607`——執行指令就是該工具的本職；
+  （現有：`tools/bash.py`的`B404`/`B603`/`B607`——執行指令就是該工具的本職；`tools/run_code.py`的`B404`/`B603`——執行核准過的程式是該工具本職，argv固定、不經shell；`mcp.py`的`B404`/`B603`——啟動管理者設定的MCP指令，不經shell；`mcp.py`與`mcp_oauth.py`的`B310`——網址已由`clean_server_url`、`check_url`驗證；`mcp_oauth.py`的`B105`——OAuth公開用戶端的欄位值`none`，不是密碼；`searchindex.py`的`B608`——SQL只有佔位符數量會變，值一律以參數傳入；
   `llm.py` 的 `B310`——scheme 已在建構時驗證；`tools/security.py` 的 `B404`/`B603`——呼叫掃描器是該工具本職，argv 固定且有逾時；`evals.py` 的 `B404`/`B603`——`command` 檢查是案例作者的程式碼、在用完即丟的工作區執行；`desktop.py` 的 `B110`——關閉時銷毀可能已關閉的原生視窗屬預期行為，沒有可回復之處；`cli.py`與`channels.py`的`B105`——`WEB_TOKEN_SECRET`與`KEY_SECRET_PATH`是compose掛載權杖與金鑰的路徑，不是機密本身；`sandbox.py` 的 `B404`/`B603`/`B108`——後端功能探測與 bwrap 的 /tmp bind 目標，探測 argv 固定；`tools/jobs.py` 與 `tools/terminal.py` 的 `B404`/`B603`、`tools/powershell.py` 的 `B404`/`B603`/`B108`（持續 PowerShell 的指令檔放在 /tmp 下的私有目錄，沙箱只開放 /tmp 可寫）——執行經核准的指令（在背景，或在一直開著的 shell 裡）是這兩個工具的本職，審批與沙箱與 bash 相同；`tools/jobs.py` 的 `B110`——畫面監聽失敗不能連帶讓執行中的背景工作中斷；`hooks.py` 的 `B404`/`B602`/`B603`——hooks 是操作者自己設定檔裡自己的指令，shell 語法是 Claude Code hook 協定的一部分（工作中的專案永遠不能註冊 hook）；`lsp.py` 的 `B404`/`B603`/`B110`——設定或常見的語言伺服器執行檔、argv 固定，關閉中的伺服器關閉失敗不影響任何事；`schedule.py` 的 `B110`——畫面監聽失敗不能讓提醒停擺；`winlow.py` 的 `B404`/`B603`——用系統的 icacls.exe（完整路徑、argv 固定、有逾時）替工作目錄加上低完整性標籤；`tools/chart.py` 的 `B404`/`B603`——把剛寫好的 SVG 交給 rsvg-convert 轉 PNG，argv 固定、不經 shell、有逾時，路徑已限定在工作目錄內；`tools/python_run.py` 的 `B404`/`B603`——執行經核准的 Python 片段是這個工具的本職，argv 固定、不經 shell、有逾時與記憶體上限，機密環境變數不傳給子行程；`tools/browser.py` 的 `B310`——camofox 位址由操作者設定，設定時已限定 http 或 https，要開的網頁網址也只收 http 或 https；`hall.py` 的 `B310`——加入的一方開啟邀請碼裡的主機網址，`parse_invite` 已限定只能是 http 或 https；`tools/desktop_control.py` 與 `tools/desktop_mac.py` 的 `B404`/`B603`（`tools/desktop_win.py` 不開子行程、沒有 nosec）——執行本套件自己的後端程式與 osascript、screencapture、sips、open 等固定系統工具，argv 固定、不經 shell、有逾時，每個動作都先經人核准；`isolation.py` 與 `board.py` 的 `B404`/`B603`/`B607`——git 固定 argv 不經 shell，`check`／`verify` 指令與 bash 工具相同，先經審批、在沙箱內執行、有逾時；`superagent/github.py` 的 `B404`/`B603`/`B607`——git 固定 argv 不經 shell（clone、fetch、worktree、push），權杖只放在子行程的環境變數；`B310`——GitHub API 位址在設定時限定為 https，送出前再檢查網址仍在同一主機下）。
 
 ### 階段四：驗證

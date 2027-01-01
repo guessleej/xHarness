@@ -42,21 +42,25 @@
 
 `OpenAIAdapter` 講 OpenAI chat-completions 線上格式（`stream: true`），用標準函式庫（`urllib` + 逐行迭代）解析 SSE。tool-call 增量依 index 累積；伺服器送 `stream_options.include_usage` 時從最後一個 chunk 取得用量。憑證每次請求時才從設定檔指名的環境變數（`api_key_env`）解析，設定檔裡不放任何密鑰。
 
-## 與大型 harness 的對照
+## 與DeepSeek Harness的對照
 
-拿一個大型插件式 harness（DeepSeek 的 dsh，2026-08 快照）當尺，看 xHarness 的規模定位：
+功能與操作介面以DeepSeek Harness（dsh）為對標對象。下表以dsh 0.4.1-alpha.1為準，依據是它的原始碼與發行說明；兩套沒有做過效能比較。
 
 | | dsh | xHarness |
 |---|---|---|
-| 語言 | TypeScript | Python（3.11+，純標準函式庫） |
-| 規模 | 約 56.5 萬行、227 個套件 | 約 17,500 行（不含 7,900 行測試）、1 個套件 |
-| 插件執行期 | Cordis（服務、型別化事件、HMR、fiber） | `Context`（服務、事件、中介層、scope 回捲） |
-| 組合方式 | profile、bundle、分層 YAML patch | 一個 preset 函式 + TOML 插件清單 |
-| 供應端 | adapter 註冊表、型錄、模型探索 | 一個 OpenAI 相容 adapter |
-| 沙箱 | bwrap / Landlock / Seatbelt / ACL，fail-closed | Seatbelt（macOS）/ bwrap（Linux）；`require` 模式 fail-closed，`auto` 無後端時退回審批策略 |
-| 介面 | Web 應用 | CLI、Web UI、原生桌面視窗、Telegram |
+| 語言 | TypeScript | Python 3.11以上，執行期只用標準函式庫 |
+| 規模 | 約213萬行TypeScript（含測試與產生檔） | 約3.8萬行，另有測試約1.5萬行 |
+| 一次呼叫多個工具 | `run_code` | `run_code`，程式裡每個呼叫各自走審批、掛鉤與稽核 |
+| 動作審批 | 逐次詢問、自動審查、全部放行 | 相同；自動審查由模型分類、由程式裡的對照表決定，高風險一定問人 |
+| 修改檔案 | `apply_patch`等 | `write`、`edit`、`apply_patch`（多檔，全部成功才寫入） |
+| 雜務模型 | 各自指定 | 取名、整理、審查各自指定 |
+| 找以前的交談 | 全文索引 | SQLite索引，含工具輸出；只看得到自己的 |
+| MCP | 本機指令、遠端、OAuth、匯入設定、resources | 相同；OAuth登入按人分開 |
+| 介面 | 網頁 | 網頁、命令列、桌面視窗、編輯器（ACP）、Telegram |
 
-重點不是對等，而是：架構核心——掛在共享 context 上、效果可回捲的插件；可攔截的模型呼叫接縫；只增不改的 session 記錄——可以塞進一個開發者審計得完的套件裡。對地端部署來說這很重要：每一行會碰網路的程式碼都必須可被審查。
+還沒補上的：從中途分支與側欄對話、重開後自動續跑、任務時間線、一個工作區多個資料夾；外掛管理頁與市集、官方連接器、SDK、SSH遠端執行；程式審閱頁、檔案與Office預覽、網頁終端機、語音、多語系、手機掃碼配對。
+
+刻意不做的：把使用資料送回廠商的功能。地端部署不該有這條路。
 
 ## 已知限制
 

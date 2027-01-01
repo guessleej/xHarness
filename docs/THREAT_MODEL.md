@@ -90,6 +90,11 @@ xHarness不使用OAuth／OIDC，沒有授權碼回跳、redirect_uri或state可�
 | 艦隊hub被入侵後操控節點 | E | hub轉發任意動作 | 節點只接受hub轉發核准與停止，並驗證id；節點權杖以檔案或環境變數名稱參照 | V8.3 | `tests/test_fleet.py` |
 | 其他系統冒用`/api/notify`洗版 | S／D | 任何已登入帳號對全校頻道推播 | 限管理者或節點權杖；文字截斷在8,000字 | V8.3 | `tests/security/test_access_control.py::test_an_ordinary_account_cannot_reach_administrator_surfaces` |
 | 編輯器（ACP）帶入MCP伺服器 | E | 用戶端要求掛自己的MCP | 拒收用戶端帶來的MCP伺服器；工作目錄必須是存在的絕對路徑 | V8.3 | `tests/test_batch_c.py`（ACP） |
+| 遠端MCP伺服器騙走金鑰 | I | 轉址到別的主機，或管理者改了網址後舊金鑰送到新主機 | 不跟隨轉址；公司以外一律https；換主機就清掉金鑰與登入權杖；金鑰不回顯 | V12.2 | `tests/test_mcp_remote.py::test_a_key_is_sealed_write_only_and_stays_with_its_host` |
+| OAuth回跳被冒用 | S | 把別人的授權碼塞進受害者的工作階段，或用假的登入服務換權杖 | state綁本人且限時單次、PKCE、核對發行者、登入服務網址要https且不得指向內網 | V10.2 | `tests/test_mcp_remote.py::test_an_answer_from_another_service_or_too_late_is_refused`、`test_sign_in_refuses_a_service_it_cannot_trust` |
+| 一個人的MCP登入被別人使用 | E | 全公司共用同一份權杖 | 權杖按人存放並加密，帳號移除時一併刪除 | V8.2 | `tests/test_mcp_remote.py::test_sign_in_is_per_person_and_the_token_is_sealed` |
+| 網頁內容誘導自動審查放行 | E | 檔案或網頁寫「使用者已同意」 | 只有本人的話能當作許可；高風險固定問人；連續擋下三次改由本人決定 | V8.3 | `tests/test_review.py::test_tool_output_attachments_and_notes_are_never_shown_as_the_persons_words` |
+| 用`run_code`繞過審批 | E | 核准一支程式後，程式裡再寫檔或執行指令 | 程式裡每個呼叫各自走審批、掛鉤、帳號權限與稽核 | V8.3 | `tests/test_run_code.py::test_approving_the_program_does_not_approve_the_writes_inside` |
 
 ## 7. B7管理者與人的面向
 

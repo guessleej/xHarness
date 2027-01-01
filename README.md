@@ -70,6 +70,15 @@ XHARNESS_BASE_URL=http://localhost:8080/v1 XHARNESS_MODEL=your-model ./.venv/bin
 - **對外寫入預設每一則都要核准**，在網頁或 Telegram 按。群組回覆上限 100 字。
 - 網頁「常駐代理」頁上方是設定步驟，下面依序是待處理、工單、事件（每則訊息去了哪裡）與設定；看門狗在代理之外盯著卡住或繞圈的工作。
 
+## 接上外部工具（MCP）
+
+GitHub、Notion這類系統的MCP伺服器可以接進來，工具名稱是`mcp__代號__工具`，有副作用的照樣走審批。
+
+- **網頁**：「團隊」的「接外部工具」。管理者貼網址就能加入，也可以匯入Claude、Codex、Cursor設定過的；要登入的伺服器由每個人各自登入，做的事記在本人名下。
+- **命令列**：`xharness mcp add 代號 https://…/mcp`、`list`、`test`、`login`、`logout`、`import`、`enable`、`disable`、`remove`。要在本機啟動指令的伺服器只能從這裡或設定檔加入。
+
+公司以外的伺服器一律要https；金鑰與登入權杖加密存放，不會再顯示。新開的交談才會用到剛接好的工具。
+
 ## 把工具開給其他 agent（MCP）
 
 `xharness mcp-serve` 以 stdio 的 MCP 伺服器提供瀏覽器、`python_run` 與桌面操作工具，Claude Code 等 MCP 用戶端可以直接呼叫。一般動作由用戶端自己的核准把關；送出、付款這類動作與桌面操作，會用 MCP 的 elicitation 再問一次人，用戶端不支援就拒絕。`[mcp_serve] tools = [...]` 可改要提供哪些工具。
@@ -86,13 +95,13 @@ claude mcp add xharness -- xharness mcp-serve
 
 | 類別 | 工具 |
 |---|---|
-| 檔案與指令 | `read` `write` `edit` `glob` `grep` `bash` `python_run`（算數字用程式算，不帶機密環境變數）`chart`（長條、橫條、折線圖，公司色盤）`terminal` `powershell` `job_*` |
+| 檔案與指令 | `read` `write` `edit` `apply_patch`（一次改多個檔，全部成功才寫入）`glob` `grep` `bash` `python_run`（算數字用程式算，不帶機密環境變數）`chart`（長條、橫條、折線圖，公司色盤）`terminal` `powershell` `job_*` |
 | 代理 | `subagent` `subagent_batch` `ralph` `workflow`（皆可 `isolate` 獨立工作區＋`check` 整合閘門）`discussion` `list_agents` `send_message` `report` |
 | 任務板（`[board]`） | `board_list` `board_add` `board_claim` `board_heartbeat` `board_release` `board_note` `board_notes` |
 | 記憶與對話 | `memory_*` `session_search` `session_read` `todo_write` `skill` `schedule_*` |
 | 與人互動 | `ask_user` `goal_done` |
 | 程式碼 | `lsp` `security_scan` |
-| 設定後才有 | `web_search` `browser_open` `browser_view` `browser_click` `browser_type` `browser_press` `browser_scroll` `browser_tabs`（在背景瀏覽器裡點、填、送出；送出、付款、登入、刪除、下載一律先問人）`webfetch` `desktop_look` `desktop_act`（操作這台電腦，macOS 與 Windows，每次都問人）與 MCP 工具 |
+| 設定後才有 | `web_search` `browser_open` `browser_view` `browser_click` `browser_type` `browser_press` `browser_scroll` `browser_tabs`（在背景瀏覽器裡點、填、送出；送出、付款、登入、刪除、下載一律先問人）`webfetch` `desktop_look` `desktop_act`（操作這台電腦，macOS 與 Windows，每次都問人）`run_code`（寫一支程式一次呼叫多個工具）與 MCP 工具 |
 
 ## 更多
 

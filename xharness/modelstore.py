@@ -47,7 +47,7 @@ def store_path() -> str:
     return os.environ.get("XHARNESS_MODELS_FILE") or os.path.join(harness_home(), STORE_FILE)
 
 
-def _ca_pem(value: Any) -> str:
+def check_ca_pem(value: Any) -> str:
     """The server's own CA, for an endpoint on a private CA: verification stays on and trusts it as well."""
     text = str(value or "").strip()
     if not text:
@@ -173,6 +173,21 @@ class ModelStore:
             self._save(data)
         return self.settings()
 
+    def auxiliary(self) -> dict[str, str]:
+        """Side job -> model name, as chosen on the page (see auxiliary.py)."""
+        return dict(self._load()["settings"].get("auxiliary") or {})
+
+    def set_auxiliary(self, slot: str, name: str) -> dict[str, str]:
+        with self.lock:
+            data = self._load()
+            chosen = data["settings"].setdefault("auxiliary", {})
+            if name:
+                chosen[slot] = name
+            else:
+                chosen.pop(slot, None)
+            self._save(data)
+        return self.auxiliary()
+
     def blocked(self, row: dict[str, Any], settings: dict[str, Any] | None = None) -> str:
         """Why a stored model cannot be used right now, or "" when it can."""
         settings = settings or self.settings()
@@ -280,7 +295,7 @@ class ModelStore:
             "vision": bool(fields.get("vision")),
             "price_in": _number(fields.get("price_in"), "輸入價格", high=1e6),
             "price_out": _number(fields.get("price_out"), "輸出價格", high=1e6),
-            "ca_pem": _ca_pem(fields.get("ca_pem")),
+            "ca_pem": check_ca_pem(fields.get("ca_pem")),
         }
         detected = origin_of(preset, model)
         chosen = str(fields.get("origin") or "")

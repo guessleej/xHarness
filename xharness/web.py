@@ -19,6 +19,7 @@ from __future__ import annotations
 import difflib
 import inspect
 import ipaddress
+import itertools
 import json
 import os
 import re
@@ -37,7 +38,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from . import __version__
 from .agent import Agent, AgentOptions
-from .config import ResolvedConfig
+from .config import APPROVAL_MODES, ResolvedConfig
 from .context import Harness
 from .fleet import forward, load_nodes, node_name, poll_all, poll_usage_all
 from .identity import User, UserStore
@@ -67,15 +68,24 @@ from .plan_desk import Download, PlanDesk, PlanError
 from .channels import EVENTS as CHANNEL_EVENTS, TYPES as CHANNEL_TYPES, ChannelError, ChannelHub, crypto_available
 from .telemetry import BudgetExceeded
 from .llm import endpoint_host, make_adapter
+from .auxiliary import SLOTS, choices as auxiliary_choices
+from .mcp import McpError
+from .mcpstore import McpStore, McpStoreError, add_remote, clean_server_url, found_files, needs_sign_in, parse_settings, read_file
 from .modelstore import ModelError, ModelStore, clean_url, where_of
 from .providers import ORIGINS, PRESETS, chat_test, probe_provider
 from .tools import fs
 from .tools.browser import MAX_RESULTS as SEARCH_MAX_RESULTS, Browser
+from .tools.patch import PatchError, parse_patch, plan as plan_patch
 
 #: `POST /api/tools/web_search`: how long a query may be, and how many searches run at once
 #: (each one opens tabs in the one shared browser).
 MAX_SEARCH_QUERY = 300
 MAX_DELETE_CHATS = 200
+#: "auto" is offered only where the operator asked for it: on a shared server it is a decision about the machine.
+DEFAULT_ACCESS_MODES = ("prompt", "review")
+#: Where another site sends the browser back to after a sign-in to an MCP server.
+MCP_CALLBACK = "/mcp/callback"
+MAX_MCP_FLOWS = 10
 SEARCH_SLOTS = threading.BoundedSemaphore(2)
 
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
@@ -106,51 +116,60 @@ FAVICON_SVG = (
 )
 
 
-def preview_change(name: str, raw_args: str, cwd: str) -> dict[str, Any] | None:
-    """What a write or edit is about to do to a file, as a unified diff.
+def preview_changes(name: str, raw_args: str, cwd: str) -> list[dict[str, Any]]:
+    """What a write, edit or apply_patch is about to do, one unified diff per file.
 
     Called when the tool starts, before its approval: the person deciding sees
-    the lines that will change, not just "write: notes.md". Returns None when
-    there is nothing to show (another tool, bad arguments, or an edit whose
-    old_string is not in the file -- the tool will refuse it anyway).
+    the lines that will change, not just "write: notes.md". Empty when there is
+    nothing to show (another tool, bad arguments, or an edit that does not fit
+    the file -- the tool will refuse it anyway).
     """
-    if name not in ("write", "edit"):
-        return None
+    if name not in ("write", "edit", "apply_patch"):
+        return []
     try:
         args = json.loads(raw_args or "{}")
     except json.JSONDecodeError:
-        return None
-    path = str(args.get("path") or "") if isinstance(args, dict) else ""
+        return []
+    if not isinstance(args, dict):
+        return []
+    if name == "apply_patch":
+        try:
+            files = plan_patch(parse_patch(str(args.get("input") or "")), cwd)
+        except PatchError:
+            return []
+        return [_change(file.path, file.before, file.after, cwd) for file in files]
+    path = str(args.get("path") or "")
     if not path:
-        return None
+        return []
     full = path if os.path.isabs(path) else os.path.join(cwd, path)
-    shown = os.path.relpath(full, cwd) if os.path.realpath(full).startswith(os.path.realpath(cwd) + os.sep) else full
-    change: dict[str, Any] = {"path": shown, "created": False, "added": 0, "removed": 0, "diff": [], "truncated": False}
     try:
         if os.path.getsize(full) > MAX_CHANGE_SOURCE_BYTES:
-            change["note"] = "檔案太大，不顯示差異"
-            return change
+            return [{**_change(full, "", "", cwd), "note": "檔案太大，不顯示差異"}]
         with open(full, encoding="utf-8", errors="replace") as handle:
-            before = handle.read()
+            before: str | None = handle.read()
     except FileNotFoundError:
-        before, change["created"] = "", True
+        before = None
     except OSError:
-        return None
+        return []
     if name == "write":
-        after = str(args.get("content") or "")
-    else:
-        old, new = str(args.get("old_string") or ""), str(args.get("new_string") or "")
-        if not old or old == new or old not in before:
-            return None   # the tool refuses these; there is nothing to preview
-        after = before.replace(old, new) if args.get("replace_all") else before.replace(old, new, 1)
+        return [_change(full, before, str(args.get("content") or ""), cwd)]
+    old, new = str(args.get("old_string") or ""), str(args.get("new_string") or "")
+    if before is None or not old or old == new or old not in before:
+        return []   # the tool refuses these; there is nothing to preview
+    return [_change(full, before, before.replace(old, new) if args.get("replace_all") else before.replace(old, new, 1), cwd)]
+
+
+def _change(full: str, before: str | None, after: str | None, cwd: str) -> dict[str, Any]:
+    """One file's diff for the page; None means the file does not exist on that side."""
+    shown = os.path.relpath(full, cwd) if os.path.realpath(full).startswith(os.path.realpath(cwd) + os.sep) else full
     # [2:] drops the ---/+++ file headers; the path is shown separately.
-    lines = list(difflib.unified_diff(before.splitlines(), after.splitlines(), lineterm="", n=3))[2:]
-    change["added"] = sum(1 for line in lines if line.startswith("+"))
-    change["removed"] = sum(1 for line in lines if line.startswith("-"))
-    change["truncated"] = len(lines) > MAX_DIFF_LINES
-    # The same masking as every other surface: a diff of an .env is still an .env.
-    change["diff"] = [scrub(line[:MAX_DIFF_LINE_CHARS]) for line in lines[:MAX_DIFF_LINES]]
-    return change
+    lines = list(difflib.unified_diff((before or "").splitlines(), (after or "").splitlines(), lineterm="", n=3))[2:]
+    return {"path": shown, "created": before is None, "deleted": after is None,
+            "added": sum(1 for line in lines if line.startswith("+")),
+            "removed": sum(1 for line in lines if line.startswith("-")),
+            "truncated": len(lines) > MAX_DIFF_LINES,
+            # The same masking as every other surface: a diff of an .env is still an .env.
+            "diff": [scrub(line[:MAX_DIFF_LINE_CHARS]) for line in lines[:MAX_DIFF_LINES]]}
 
 
 def is_admin(principal: Any) -> bool:
@@ -316,6 +335,7 @@ class Conversation:
             "provider": self.provider,
             "model": getattr(self.harness.ctx.optional("llm"), "model", ""),
             "requests": self.requests,
+            "access": self.agent.options.approval_mode,
             "plan_mode": bool(getattr(self.agent, "plan_mode", False)),
             "goal": (self.harness.ctx.optional("goal").public() if self.harness.ctx.optional("goal") else None),
             "jobs": [job.public() for job in (self.harness.ctx.optional("jobs").jobs.values()
@@ -403,6 +423,9 @@ class WebApp:
         self.retired_models: set[str] = set()
         self.model_store = ModelStore(getattr(config, "models", {}) or {},
                                       reserved=[name for name in config.providers if name not in managed])
+        self.mcp_store = McpStore(getattr(config, "mcp_servers", None) or {})
+        #: Sign-ins to MCP servers that are under way, by OAuth state.
+        self.mcp_flows: dict[str, dict[str, Any]] = {}
         self.file_rules = workspace.FileRules.from_config(getattr(config, "files", None))
         #: Recorded for the security self-check, which has to know how we are exposed.
         self.bound_host: str | None = None
@@ -523,6 +546,79 @@ class WebApp:
             "strangers": strangers,
         }
 
+    def access_modes(self) -> list[str]:
+        """How much a conversation may do unasked, for the menu under the message box: what the server was
+        started with, plus [web] approval_modes."""
+        offered = (getattr(self.config, "web", None) or {}).get("approval_modes", DEFAULT_ACCESS_MODES)
+        return [mode for mode in APPROVAL_MODES if mode in offered or mode == self.approval_mode]
+
+    def set_access(self, conv: Conversation, mode: str) -> bool:
+        """Takes effect at the next action, also in the middle of a task."""
+        if mode not in self.access_modes():
+            return False
+        if conv.agent.options.approval_mode != mode:
+            conv.agent.options.approval_mode = mode
+            conv.push({"type": "access", "mode": mode})
+            session = conv.harness.ctx.optional("session")
+            if session:
+                session.append({"type": "access", "mode": mode})
+        return True
+
+    def mcp_overview(self, viewer: Any) -> dict[str, Any]:
+        """The MCP servers as this person sees them; where to import from is the administrator's business."""
+        admin = is_admin(viewer)
+        rows = self.mcp_store.list(principal_name(viewer))
+        if not admin:
+            kept = ("name", "label", "external", "auth", "enabled", "signed_in", "signed_in_at")
+            rows = [{key: row[key] for key in kept} for row in rows if row["enabled"]]
+        return {"admin": admin, "servers": rows, "sources": [{"source": f["source"], "label": f["label"]} for f in found_files()]
+                if admin else [], "encryption": crypto_available()}
+
+    def mcp_sign_in(self, name: str, owner: str | None, origin: str) -> str:
+        """Start a sign-in and remember it until the person comes back; returns the address to send them to."""
+        url, state, flow = self.mcp_store.begin(name, owner, origin + MCP_CALLBACK)
+        with self.lock:
+            now = time.time()
+            self.mcp_flows = {key: value for key, value in self.mcp_flows.items() if value["until"] > now}
+            if sum(value["user"] == flow["user"] for value in self.mcp_flows.values()) >= MAX_MCP_FLOWS:
+                raise McpStoreError("同時進行的登入太多，請先完成或等十分鐘。")
+            self.mcp_flows[state] = flow
+        return url
+
+    def mcp_finish(self, owner: str | None, answer: dict[str, Any]) -> str:
+        """The person is back from the other site. The sign-in counts only for who started it, and once."""
+        with self.lock:
+            flow = self.mcp_flows.get(str(answer.get("state") or ""))
+            if flow is None or flow["user"] != (owner or ""):
+                raise McpStoreError("找不到這次登入的紀錄，請回到「外部工具」頁再按一次「登入」。")
+            del self.mcp_flows[str(answer["state"])]
+        if not answer.get("code"):
+            raise McpStoreError(f"登入沒有完成：{str(answer.get('error') or '沒有收到代碼')[:200]}")
+        self.mcp_store.finish(flow, str(answer["code"]), str(answer.get("iss") or ""))
+        return flow["name"]
+
+    def mcp_import(self, body: dict[str, Any], who: str) -> dict[str, Any]:
+        """Servers from another program's settings: a preview without `pick`, the picked ones added with it."""
+        text = str(body.get("text") or "")
+        rows = parse_settings(text) if text.strip() else read_file(str(body.get("source") or ""))
+        taken = {row["name"] for row in self.mcp_store.list(None)}
+        pick = body.get("pick")
+        if not isinstance(pick, list):
+            return {"found": [{"name": row["name"], "where": row.get("url") or os.path.basename(row.get("command") or ""),
+                               "headers": sorted(row.get("headers") or {}),
+                               "problem": row.get("problem") or ("這是在本機執行的指令，只能在伺服器上用xharness mcp import匯入"
+                                                                 if row.get("command") else
+                                                                 "已經有同樣代號的伺服器" if row["name"] in taken else "")} for row in rows]}
+        added = [add_remote(self.mcp_store, row, who) for row in rows
+                 if row["name"] in pick and row.get("url") and not row.get("problem") and row["name"] not in taken]
+        return {"ok": True, "added": added}
+
+    def reset_tools(self) -> None:
+        """The next look at the tool list builds it anew."""
+        probe, self._probe = getattr(self, "_probe", None), None
+        if probe is not None:
+            probe.dispose()
+
     def model_overview(self) -> dict[str, Any]:
         """The model page: models added here (never their keys) and the ones from xharness.toml."""
         managed = self.config.managed
@@ -547,6 +643,9 @@ class WebApp:
             "origins": ORIGINS,
             "models": self.model_store.list(),
             "file_models": file_models,
+            "auxiliary": [{"slot": slot, "label": label, "model": auxiliary_choices(self.config).get(slot, ""),
+                           "locked": slot in (getattr(self.config, "auxiliary", None) or {})} for slot, label in SLOTS.items()],
+            "usable": list(self.config.providers),
             "default": self.config.provider_name,
             "routed": sorted((self.config.routing or {}).get("models") or {}) if routing_on(self.config) else None,
         }
@@ -628,6 +727,7 @@ class WebApp:
         provider: str | None = None,
         cwd: str | None = None,
         chat: dict[str, Any] | None = None,
+        access: str | None = None,
     ) -> Conversation:
         if resume:
             # A session still open in a live conversation is that conversation: a second
@@ -644,6 +744,8 @@ class WebApp:
         logged = SessionLog.load(resume, principal_name(user)) if resume else []
         initial = messages_from_events(logged)
         chat = (chats.from_events(logged) if resume else chat) or {"kind": "assistant"}
+        wanted = access or next((str(e.get("mode")) for e in reversed(logged) if e.get("type") == "access"), "")
+        mode = wanted if wanted in self.access_modes() else self.approval_mode
         holder: dict[str, Conversation] = {}
         cwd = cwd or workspace.ensure(principal_name(user))
         role = None
@@ -676,14 +778,17 @@ class WebApp:
         if chat["kind"] == "group":
             hidden -= {"subagent", "subagent_batch"}    # a lead hands out work whatever its own tool list says
         describer = describer_from_config(self.config)
-        #: Tool calls run one at a time, so the latest started call is the one
-        #: an approval, a change preview or a tool_end belongs to.
-        calls = {"current": 0}
+        #: Calls under way, innermost last. They run one at a time, so an approval, a change
+        #: preview or a tool_end belongs to the last one; a run_code program's calls sit on top of it.
+        calls: list[int] = []
+        numbers = itertools.count(1)
 
         def tool_start(name: str, args: str) -> None:
-            calls["current"] += 1
             conv = holder["conv"]
-            conv.push({"type": "tool_start", "call": calls["current"], "name": name, "args": args[:2000], "usage": conv.usage()})
+            parent = calls[-1] if calls else None
+            calls.append(next(numbers))
+            conv.push({"type": "tool_start", "call": calls[-1], "parent": parent, "name": name, "args": args[:2000],
+                       "usage": conv.usage()})
             if name == "read" and chat["kind"] == "group":
                 try:
                     path = str(json.loads(args or "{}").get("path") or "")
@@ -694,16 +799,16 @@ class WebApp:
             try:
                 # Without accounts there is no per-user workspace and the agent
                 # works in the server's directory.
-                change = preview_change(name, args, cwd or os.getcwd())
+                changes = preview_changes(name, args, cwd or os.getcwd())
             except Exception as error:  # noqa: BLE001 - a preview is cosmetic and must never stop the task
                 print(f"[xharness] change preview failed: {error}", file=sys.stderr)
-                change = None
-            if change:
-                conv.push({"type": "change", "call": calls["current"], "tool": name, **change})
+                changes = []
+            for change in changes:
+                conv.push({"type": "change", "call": calls[-1], "tool": name, **change})
 
         def tool_end(name: str, output: str, is_error: bool) -> None:
             holder["conv"].push(
-                {"type": "tool_end", "call": calls["current"], "name": name, "ok": not is_error, "output": output[:2000]}
+                {"type": "tool_end", "call": calls.pop(), "name": name, "ok": not is_error, "output": output[:2000]}
             )
 
         def ask(question: str, options: list[dict[str, str]], meta: dict[str, str] | None = None) -> str | None:
@@ -734,7 +839,7 @@ class WebApp:
             approval_id = secrets.token_hex(4)
             approval = Approval(summary=summary)
             conv.approvals[approval_id] = approval
-            conv.push({"type": "approval_request", "id": approval_id, "call": calls["current"], "summary": summary})
+            conv.push({"type": "approval_request", "id": approval_id, "call": calls[-1] if calls else None, "summary": summary})
             self.announce(conv, "approval", summary, approval_id)
             approval.event.wait(APPROVAL_TIMEOUT_SECONDS)
             if approval.decision is None:
@@ -753,7 +858,7 @@ class WebApp:
                 system_prompt=self.config.system_prompt,
                 system_suffix=extra_system,
                 max_turns=self.config.max_turns or AgentOptions.max_turns,
-                approval_mode=self.approval_mode,
+                approval_mode=mode,
                 project_instructions=self.config.project_instructions,
                 prompt=prompt,
                 ask=ask,
@@ -774,6 +879,10 @@ class WebApp:
         holder["conv"] = conv
         if session and not resume and chat["kind"] != "assistant":
             session.append({"type": "chat", **chat})
+        if session and access and mode != self.approval_mode:
+            session.append({"type": "access", "mode": mode})
+        harness.ctx.on("agent/review", lambda record: conv.push(
+            {"type": "review", "call": calls[-1] if calls else None, **record}))
 
         def child_start(payload: Any) -> None:
             name, task = str(payload.get("name")), str(payload.get("task") or "")
@@ -1336,7 +1445,7 @@ class WebApp:
         """Every tool an agent here would get, grouped by source; the probe harness is
         built once. A restricted tier is shown its own list, not everyone's."""
         with self.lock:
-            convs = list(self.conversations.values())
+            convs = [c for c in self.conversations.values() if c.user == principal_name(user)]
         harness = convs[0].harness if convs else getattr(self, "_probe", None)
         if harness is None:
             harness = self.harness_factory(None)
@@ -1353,7 +1462,7 @@ class WebApp:
             for tool in registry.list()
         ]
         servers = []
-        for name in (getattr(self.config, "mcp_servers", None) or {}):
+        for name in (row["name"] for row in self.mcp_store.list(principal_name(user)) if row["enabled"]):
             count = sum(1 for item in items if item["server"] == name)
             servers.append({"name": name, "tools": count, "ok": count > 0})
         denied = set(getattr(user, "denied_tools", ()) or ())
@@ -1590,7 +1699,9 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
             super().log_request(code, size)
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - stdlib signature
-            sys.stderr.write(f"[web] {self.address_string()} {format % args}\n")
+            # A sign-in to an MCP server comes back with its one-time code in the address.
+            line = re.sub(re.escape(MCP_CALLBACK) + r"\?\S*", MCP_CALLBACK, format % args)
+            sys.stderr.write(f"[web] {self.address_string()} {line}\n")
 
         # --- helpers -------------------------------------------------------
         def _json(self, status: int, payload: Any, cookie: str | None = None) -> None:
@@ -1733,6 +1844,11 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                     return
                 self._html(INDEX_HTML)
                 return
+            if url.path == MCP_CALLBACK:
+                # The page signs in as usual and hands the code over itself: after the detour through the
+                # other site the SameSite cookie is not on this request, so nobody is known here yet.
+                self._html(INDEX_HTML)
+                return
             if parts in (["favicon.svg"], ["favicon.ico"]):
                 data = FAVICON_SVG.encode("utf-8")
                 self.send_response(200)
@@ -1769,6 +1885,7 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                     "model": app.config.provider["model"],
                     "base_url": app.config.provider["base_url"],
                     "approval": app.approval_mode,
+                    "access_modes": app.access_modes(),
                     "sandbox": sandbox,
                     "auth": bool(token),
                     "identity": app.users.enabled,
@@ -1889,6 +2006,12 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 if not self._admin_only():
                     return
                 self._json(200, app.channel_overview())
+                return
+            if parts[1:] == ["mcp"]:
+                try:
+                    self._json(200, app.mcp_overview(self.principal))
+                except McpStoreError as error:
+                    self._json(500, {"error": str(error)})
                 return
             if parts[1:] == ["model-providers"]:
                 if not self._admin_only():
@@ -2037,6 +2160,9 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                     return
                 self._manage_channel(body)
                 return
+            if parts[1:] == ["mcp"]:
+                self._manage_mcp(body)
+                return
             if parts[1:] == ["model-providers"]:
                 if not self._admin_only():
                     return
@@ -2148,7 +2274,8 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 owner = self.principal if isinstance(self.principal, User) else None
                 try:
                     conv = app.create(str(resume) if resume else None, user=owner,
-                                      provider=str(body["provider"]) if body.get("provider") else None)
+                                      provider=str(body["provider"]) if body.get("provider") else None,
+                                      access=str(body["access"]) if body.get("access") else None)
                 except Exception as error:  # noqa: BLE001 - reported to the caller
                     self._json(400, {"error": str(error)})
                     return
@@ -2210,6 +2337,13 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                         self._json(404, {"error": "unknown command"})
                         return
                     self._json(200, {"ok": result.ok, "text": result.text, "action": result.action, "data": result.data})
+                    return
+                if parts[3] == "access":
+                    mode = str(body.get("mode") or "")
+                    ok = app.set_access(conv, mode)
+                    if ok:
+                        app.users.audit("access-mode", principal_name(self.principal) or "operator", True, mode)
+                    self._json(200 if ok else 400, {"ok": ok} if ok else {"error": "這台伺服器不開放這種存取方式。"})
                     return
                 if parts[3] == "model":
                     result = app.command(conv, "/model " + str(body.get("provider") or ""), self.principal)
@@ -2478,6 +2612,8 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                     return
                 if action == "disable":
                     ok = app.users.remove(name)
+                    if ok:
+                        app.mcp_store.forget_person(name)
                     self._json(200 if ok else 404, {"ok": ok})
                     return
             except ValueError as error:
@@ -2531,6 +2667,62 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 self._json(400, {"error": scrub(error)})
                 return
             self._json(400, {"error": "action must be save, enable, disable, delete, test, authorize or import"})
+
+        def _manage_mcp(self, body: dict[str, Any]) -> None:
+            """MCP servers: everybody signs in and out as themselves, administrators change the list."""
+            action, name = str(body.get("action") or ""), str(body.get("name") or "")[:40]
+            who, owner, store = principal_name(self.principal) or "operator", principal_name(self.principal), app.mcp_store
+            if action not in ("signin", "finish", "signout") and not self._admin_only():
+                return
+            try:
+                if action == "signin":
+                    self._json(200, {"url": app.mcp_sign_in(name, owner, self._own_origin(body.get("origin")))})
+                    return
+                if action == "finish":
+                    name = app.mcp_finish(owner, body)
+                    result: dict[str, Any] = {"ok": True, "name": name}
+                elif action == "signout":
+                    store.sign_out(name, owner)
+                    result = {"ok": True}
+                elif action in ("create", "update"):
+                    form = body.get("server") if isinstance(body.get("server"), dict) else {}
+                    token = body.get("token")
+                    store.save(name, form, who, create=action == "create", token=None if token is None else str(token),
+                               headers=body.get("headers"))
+                    result = {"ok": True}
+                elif action in ("enable", "disable"):
+                    store.set_enabled(name, action == "enable")
+                    result = {"ok": True}
+                elif action == "delete":
+                    store.delete(name)
+                    result = {"ok": True}
+                elif action == "test":
+                    tools = store.test(name, owner)
+                    result = {"ok": True, "tools": [{"name": str(t["name"]), "description": str(t.get("description") or "")[:300],
+                                                     "read_only": bool((t.get("annotations") or {}).get("readOnlyHint"))} for t in tools]}
+                elif action == "check":
+                    form = body.get("server") if isinstance(body.get("server"), dict) else {}
+                    self._json(200, {"sign_in": needs_sign_in(clean_server_url(form.get("url")), str(form.get("ca_pem") or ""))})
+                    return
+                elif action == "import":
+                    result = app.mcp_import(body, who)
+                else:
+                    self._json(400, {"error": "action must be signin, finish, signout, create, update, enable, disable, "
+                                              "delete, test, check or import"})
+                    return
+                app.reset_tools()
+                app.users.audit(f"mcp-{action}", who, True, name or ",".join(result.get("added") or []))
+                self._json(200, result)
+            except (McpStoreError, McpError, ChannelError, OSError, ValueError) as error:
+                app.users.audit(f"mcp-{action}", who, False, f"{name} {scrub(error)}"[:200])
+                self._json(400, {"error": scrub(error)})
+
+        def _own_origin(self, value: Any) -> str:
+            """The address this page is open at, as it says itself, accepted only when it is the one it reached us by."""
+            parts = urlsplit(str(value or ""))
+            if parts.scheme not in ("http", "https") or parts.netloc.lower() != (self.headers.get("Host") or "").strip().lower():
+                raise McpStoreError("網址對不上這台伺服器，請重新整理頁面再試。")
+            return f"{parts.scheme}://{parts.netloc}"
 
         def _manage_model(self, body: dict[str, Any]) -> None:
             action = str(body.get("action") or "")
@@ -2592,6 +2784,16 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                                     f"雲端模型{'開放' if saved['cloud_enabled'] else '關閉'}；拒絕來源{','.join(saved['deny_origins']) or '無'}")
                     self._json(200, saved)
                     return
+                if action == "auxiliary":
+                    slot = str(body.get("slot") or "")
+                    if slot not in SLOTS or (name and name not in app.config.providers):
+                        raise ModelError("沒有這件雜務或這個模型。")
+                    if slot in (getattr(app.config, "auxiliary", None) or {}):
+                        raise ModelError("這件雜務的模型由設定檔[auxiliary]決定，網頁上不能改。")
+                    store.set_auxiliary(slot, name)
+                    app.users.audit("model-auxiliary", who, True, f"{slot} {name or '跟著交談'}")
+                    self._json(200, {"ok": True})
+                    return
                 if action == "test":
                     ok, text, ms = chat_test(store.entry(name))
                     saved = store.record_test(name, ok, ms, scrub(text))
@@ -2614,7 +2816,7 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 app.users.audit(f"model-{action or 'unknown'}", who, False, f"{name} {scrub(error)}"[:200])
                 self._json(400, {"error": scrub(error)})
                 return
-            self._json(400, {"error": "action must be create, update, key, restore_key, enable, disable, delete, settings, test or probe"})
+            self._json(400, {"error": "action must be create, update, key, restore_key, enable, disable, delete, settings, auxiliary, test or probe"})
 
     return Handler
 
@@ -2821,6 +3023,7 @@ svg.i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stro
 .tab .cnt{font-size:15px;font-weight:700;background:var(--brand);color:#fff;border-radius:99px;padding:0 7px;line-height:20px}
 .tab .cnt[hidden]{display:none}
 .grow{flex:1}
+#model-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .modelchip{display:flex;align-items:center;gap:8px;font-size:15px;color:var(--ink-2);padding:6px 12px;border-radius:99px;background:var(--surface-2);
   max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-right:4px}
 .live{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none;box-shadow:0 0 0 3px var(--ok-tint)}
@@ -3011,7 +3214,6 @@ body:not(.landing) .landing{display:none}
 .qfile{display:flex;align-items:center;gap:6px;font-size:15px;padding:3px 6px 3px 10px;border-radius:99px;background:var(--surface-2);color:var(--ink-2)}
 .qfile button{border:0;background:transparent;color:var(--ink-3);cursor:pointer;width:20px;height:20px;border-radius:50%;display:grid;place-items:center}
 .qfile button:hover{color:var(--brand);background:var(--tint)}
-.modepill{font-size:15px;color:var(--ink-3);padding:4px 10px;border-radius:99px;background:var(--surface-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sendbtn{width:38px;height:38px;border-radius:12px;border:0;cursor:pointer;background:var(--brand);color:#fff;display:grid;place-items:center;flex:none;transition:background .2s,transform .15s}
 .sendbtn:hover{background:var(--brand-dk)}
 .sendbtn:disabled{opacity:.4;cursor:not-allowed}
@@ -3048,6 +3250,9 @@ body:not(.landing) .landing{display:none}
   appearance:none;-webkit-appearance:none;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);
   background-position:calc(100% - 13px) 52%,calc(100% - 9px) 52%;background-size:4px 4px;background-repeat:no-repeat}
 .planbtn{font-size:15px;font-weight:600;padding:4px 11px;border-radius:99px;border:0;cursor:pointer;background:var(--surface-2);color:var(--ink-2);white-space:nowrap}
+.accesssel.auto{background-color:var(--warn-tint);color:var(--warn)}
+.substeps{margin-left:32px}
+.step .rv{font-size:15px;color:var(--ink-3);white-space:nowrap}.step .rv.refuse{color:var(--brand)}.step .rv.ask{color:var(--warn)}
 .planbtn:hover{background:var(--tint);color:var(--ink)}
 .planbtn.on{background:var(--warn-tint);color:var(--warn)}
 body.plan-on .composer{box-shadow:0 0 0 3px var(--warn-tint),var(--shadow)}
@@ -3153,8 +3358,6 @@ button.tile:hover{background:rgba(255,255,255,.12)}
 .page{flex:1;overflow-y:auto;min-height:0}
 .page-in{padding:0 var(--gut) 48px}
 .page-head{display:flex;align-items:center;gap:12px 20px;flex-wrap:wrap}
-.page-head h1{margin:0;font-size:32px;line-height:1.25;font-weight:800;letter-spacing:-.3px}
-.page-head p{margin:6px 0 0;font-size:16px;max-width:62em}
 .page-head .grow{min-width:20px}
 body:not(.view-chat) .conv,body:not(.view-chat) .review{display:none}
 body:not(.view-fleet) #fleet{display:none}
@@ -3162,7 +3365,6 @@ body:not(.view-admin) #admin{display:none}
 body:not(.view-agent) #agent{display:none}
 body:not(.view-team) #team{display:none}
 body:not(.view-group) #groupnew{display:none}
-.page-in.narrow>:not(.page-head){max-width:820px}
 .chathead{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:10px 4px 12px}
 .chathead .eyebrow{display:none}
 .chathead h1{margin:2px 0 2px;font-size:28px;line-height:1.25}
@@ -3438,6 +3640,12 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
 body:not(.view-desk) #desk{display:none}
 body:not(.view-rules) #rules{display:none}
 body:not(.view-plans) #plans{display:none}
+body:not(.view-mcp) #mcp{display:none}
+#mcp-list{margin-top:14px}
+.mcptools{display:flex;flex-direction:column;gap:6px;max-height:260px;overflow:auto;background:var(--surface-2);border-radius:12px;padding:10px 12px}
+.mcptools .t{font-size:15px;color:var(--ink-2)}.mcptools .t b{font-family:var(--mono);color:var(--ink)}
+.auxrow{display:grid;grid-template-columns:minmax(140px,200px) minmax(200px,360px) 1fr;gap:8px 14px;align-items:center;margin:8px 0}
+.auxrow .m{font-size:15px;color:var(--ink-2)}
 .plangrid{display:grid;grid-template-columns:340px minmax(0,1fr);gap:20px;align-items:start;margin-top:14px}
 .plan-side{position:sticky;top:0}
 .plan-side .rbar{margin-bottom:10px}
@@ -3669,6 +3877,7 @@ body{--rail-w:280px}
 .rl-b:hover{background:var(--surface-2)}
 .ri.on .rl-b{background:var(--tint)}
 .ri.on .rl-t b{color:var(--brand-dk)}
+[data-theme=dark] .ri.on .rl-t b{color:#ff8f94}
 .rl-n{flex:none;width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:var(--surface-3);color:var(--ink-2);font-size:15px;font-weight:800}
 .rl-n .ck{display:none;width:17px;height:17px;stroke:currentColor;stroke-width:2.6;fill:none;stroke-linecap:round;stroke-linejoin:round}
 .rl-d:empty::before{content:'';display:block;width:8px;height:8px;border-radius:50%;background:currentColor}
@@ -3760,15 +3969,13 @@ body{--rail-w:280px}
   :root{--gut:14px}
   .page-in{padding-bottom:32px}
   .page-head{padding-top:20px;padding-bottom:18px;margin-bottom:16px}
-  .page-head h1{font-size:24px}
   .chrow{grid-template-columns:1fr}.chrow>label{padding-top:0}
   .m-user>div{max-width:92%}
-  .modepill{display:none}
+  .auxrow{grid-template-columns:1fr}
   .tbl{display:block;overflow-x:auto;white-space:nowrap}
   .chk{flex-direction:column;gap:8px}
 }
 /* ---- stat tiles in the dark band ------------------------------------------------- */
-.page-head h1{font-size:clamp(30px,2.2vw,40px)}
 .page-head>div:first-child{flex:1 1 320px;min-width:0}
 .page-head>.grow{display:none}
 @media (max-width:1023px){.who-wrap{margin-left:auto}}
@@ -3779,18 +3986,45 @@ body{--rail-w:280px}
   transition:background .2s,transform .2s var(--ease)}
 button.htile{cursor:pointer}
 button.htile:hover{background:rgba(255,255,255,.13);transform:translateY(-2px)}
-.htile .hi{flex:none;width:46px;height:46px;border-radius:13px;display:grid;place-items:center;color:var(--c);background:color-mix(in srgb,var(--c) 22%,transparent)}
-.htile .hi svg{width:23px;height:23px}
-.htile .hx{min-width:0}
-.htile .hn{display:block;font-size:32px;font-weight:800;line-height:1.1;font-variant-numeric:tabular-nums;white-space:nowrap}
 .htile .hl{display:block;font-size:15px;color:#c3ccd7;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .htile.hot .hn{color:#ffb1b4}
 
 /* ---- chat list as a page: band on top, one card per section ----------------------- */
 .landing{max-width:none;margin:0;padding:0 var(--gut) 16px}
-.chathead.page-head{margin:0 calc(-1*var(--gut)) 22px}
-.chathead.page-head p{color:#ffd28a;font-size:15px;font-weight:700;margin-top:6px}
-.lsearch{max-width:560px;margin:0 0 16px;background:var(--surface);box-shadow:var(--shadow-xs)}
+
+/* ---- two kinds of page head ------------------------------------------------------
+   The desk and each area's first page keep the dark band, two rows at most: title, one line of
+   explanation and the actions, then the numbers. Every other page has a plain light title row. */
+.page-head{--side:calc(var(--gut) + max(0px,(100% - 1440px)/2));gap:10px 14px;padding:16px var(--side) 18px;margin-bottom:20px}
+.page-in>*:not(.page-head),div.landing>*:not(.page-head){width:100%;max-width:1440px;margin-left:auto;margin-right:auto;box-sizing:border-box}
+.page-head h1{margin:0;font-size:20px;line-height:1.4;font-weight:700;letter-spacing:0;white-space:nowrap}
+.page-head p,.chathead.page-head p{font-size:16px;margin:0;font-weight:400}
+.page-head>div:first-child{display:flex;align-items:baseline;flex-wrap:wrap;align-content:center;gap:2px 14px}
+.page-head .btn{order:2}
+.nextline{flex:0 1 auto;order:1;margin:0;font-size:15px}
+.htiles{order:3;gap:10px;margin-top:2px;grid-template-columns:repeat(4,minmax(0,1fr))}
+.htile{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;padding:9px 14px;border-radius:12px;box-shadow:none}
+.htile .hi{display:grid;place-items:center;color:var(--c)}
+.htile .hi svg{width:18px;height:18px}
+.htile .hx{display:contents}
+.htile .hl{order:1;margin:0}
+.htile .hn{order:2;font-size:20px;font-weight:700;line-height:1.1;font-variant-numeric:tabular-nums;white-space:nowrap}
+@media (max-width:1023px){.htiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:640px){.page-head>div:first-child{flex-basis:100%}.page-head:not(.plain) p{display:none}}
+.page-head.plain{background:none;color:var(--ink);overflow:visible;padding-bottom:0;margin-bottom:16px}
+.page-head.plain::before,.page-head.plain::after{content:none}
+.page-head.plain h1{color:var(--ink)}
+.page-head.plain p{color:var(--ink-2);flex-basis:100%}
+.page-head.plain :is(.btn:not(.primary),select,input){background:var(--surface);color:var(--ink);box-shadow:var(--shadow-xs)}
+.page-head.plain .nextline{color:var(--ink-2)}
+.page-head.plain .nextline .nl-dot{background:var(--brand);box-shadow:none}
+.page-head.plain .htile{background:var(--surface);color:var(--ink);box-shadow:var(--shadow-xs)}
+.page-head.plain .htile .hl{color:var(--ink-2)}
+.page-head.plain .htile.hot .hn{color:var(--brand)}
+#adm-eb{display:none}
+.page-in.narrow>*:not(.page-head){width:min(820px,100%);margin-left:max(0px,calc((100% - 1440px)/2))}
+div.landing>.lsearch{width:min(560px,100%);margin:0 auto 16px max(0px,calc((100% - 1440px)/2))}
+.lsearch{background:var(--surface);box-shadow:var(--shadow-xs)}
 .landing .clist{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:18px;align-items:start;padding-bottom:14px}
 .landing .clist>:not(.csec){grid-column:1/-1}
 .landing .csec{background:var(--surface);border-radius:18px;box-shadow:var(--shadow-sm);padding:8px 10px 10px;min-width:0}
@@ -3798,6 +4032,7 @@ button.htile:hover{background:rgba(255,255,255,.13);transform:translateY(-2px)}
 
 /* ---- desk: what waits for the person comes first ----------------------------------- */
 .deskgrid{grid-template-columns:minmax(340px,34%) minmax(0,1fr);gap:24px}
+.deskgrid .sect:first-child{margin-top:0}
 @media (max-width:1100px){.deskgrid{grid-template-columns:minmax(0,1fr)}}
 .dempty p{margin:0 0 14px}
 .dsteps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:18px}
@@ -3820,20 +4055,8 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
 .rep .b:nth-child(6n+1) .n{color:var(--sp-1)}.rep .b:nth-child(6n+2) .n{color:var(--sp-2)}.rep .b:nth-child(6n+3) .n{color:var(--sp-3)}
 .rep .b:nth-child(6n+4) .n{color:var(--sp-4)}.rep .b:nth-child(6n+5) .n{color:var(--sp-5)}.rep .b:nth-child(6n) .n{color:var(--sp-6)}
 
-@media (max-height:760px) and (min-width:641px){
-  .page-head{padding-top:20px;padding-bottom:18px;margin-bottom:18px}
-  .htiles{margin-top:12px}
-  .htile{padding:10px 14px}
-  .htile .hi{width:38px;height:38px}
-  .htile .hn{font-size:24px}
-}
 @media (max-width:640px){
   .chk{align-items:stretch}
-  .htiles{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px}
-  .htile{padding:10px 12px;gap:10px}
-  .htile .hi{width:34px;height:34px;border-radius:10px}
-  .htile .hi svg{width:18px;height:18px}
-  .htile .hn{font-size:22px}
 }
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation:none!important;transition:none!important}
@@ -3947,7 +4170,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       </div>
       <div class="scroller" id="scroller">
         <div class="landing" id="landing">
-          <div class="chathead page-head">
+          <div class="chathead page-head plain">
             <div><div class="eyebrow" id="hero-eyebrow">xHarness</div><h1 id="hero-title">交談</h1>
               <p id="hero-sub" hidden></p></div>
             <span class="grow"></span>
@@ -3981,7 +4204,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
             <input type="file" id="file-input" multiple hidden>
             <button class="planbtn" id="btn-plan" type="button" title="計畫模式：模型只查看、提出計畫，你核准後才動手">計畫模式</button>
             <select class="modelsel" id="model-select" aria-label="這段對話使用的模型" title="這段對話使用的模型" hidden></select>
-            <span class="modepill" id="modepill">有副作用的動作會先問你</span>
+            <select class="modelsel accesssel" id="access-select" aria-label="這段交談不問你就能做到哪裡"></select>
             <span class="grow"></span>
             <button class="sendbtn" id="btn-send" title="送出" aria-label="送出">
               <svg class="i" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
@@ -4014,7 +4237,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
 
     <section class="page" id="desk">
       <div class="page-in">
-        <div class="page-head"><div><h1>調度台</h1><p>你交代的工作由群組分頭去做；只有組員拿不定主意、規則沒寫到的，才會來「等你判斷」。</p></div>
+        <div class="page-head"><div><h1>調度台</h1><p>拿不定主意的事，都在這裡等你判斷。</p></div>
           <span class="grow"></span>
           <button class="btn" id="desk-group">開群組</button>
           <button class="btn primary" id="desk-new">交代一件事</button>
@@ -4033,7 +4256,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     </section>
     <section class="page" id="plans">
       <div class="page-in">
-        <div class="page-head"><div><h1>行動計畫</h1><p>會議討論完，主持人把結論寫成有先後、有負責人、有完成標準的步驟；召集人確認後發出，每個人照順序做完。</p></div>
+        <div class="page-head plain"><div><h1>行動計畫</h1><p>會議討論完，主持人把結論寫成有先後、有負責人、有完成標準的步驟；召集人確認後發出，每個人照順序做完。</p></div>
           <span class="grow"></span>
           <button class="btn primary" id="plan-meet">開會訂計畫</button>
           <div class="htiles" id="plan-tiles"></div></div>
@@ -4051,7 +4274,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     </section>
     <section class="page" id="rules">
       <div class="page-in">
-        <div class="page-head"><div><h1>規則與經驗</h1><p>同仁每一次判斷例外，都可以記成一條規則；之後群組的組長與組員做事前先查這裡，照規則辦的不再來問。人請假，判斷還在。</p></div>
+        <div class="page-head plain"><div><h1>規則與經驗</h1><p>同仁每一次判斷例外，都可以記成一條規則；之後群組的組長與組員做事前先查這裡，照規則辦的不再來問。人請假，判斷還在。</p></div>
           <span class="grow"></span>
           <button class="btn primary" id="rule-add">新增規則</button></div>
         <div id="rule-form"></div>
@@ -4063,9 +4286,20 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
         <div class="rlist" id="rule-list"></div>
       </div>
     </section>
+    <section class="page" id="mcp">
+      <div class="page-in">
+        <div class="page-head plain"><div><h1>外部工具</h1><p>接上GitHub、Notion這類系統的MCP伺服器，助理與同事就能直接在裡面做事。新開的交談才會用到。</p></div>
+          <span class="grow"></span>
+          <button class="btn" id="mcp-import" hidden>匯入設定</button>
+          <button class="btn primary" id="mcp-add" hidden>新增伺服器</button></div>
+        <div id="mcp-alerts"></div>
+        <div class="chform" id="mcp-form" hidden></div>
+        <div class="chgrid" id="mcp-list"></div>
+      </div>
+    </section>
     <section class="page" id="team">
       <div class="page-in">
-        <div class="page-head"><div><h1>同事</h1><p>每位同事有自己負責的事、用的模型與能用的工具。跟他一對一講話，或拉幾位同事開群組。</p></div>
+        <div class="page-head"><div><h1>同事</h1><p>每位同事負責一件事，有自己的模型與工具。</p></div>
           <span class="grow"></span>
           <button class="btn" id="btn-team-group">開群組</button>
           <button class="btn primary" id="btn-addmate">新增同事</button></div>
@@ -4075,13 +4309,13 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     </section>
     <section class="page" id="groupnew">
       <div class="page-in narrow">
-        <div class="page-head"><div><h1>開群組</h1><p>挑一位組長和幾位組員。你在群組裡交代的事，由組長拆開分給組員去做，再整合成果回覆你。</p></div></div>
+        <div class="page-head plain"><div><h1>開群組</h1><p>挑一位組長和幾位組員。你在群組裡交代的事，由組長拆開分給組員去做，再整合成果回覆你。</p></div></div>
         <div class="chform" id="group-form"></div>
       </div>
     </section>
     <section class="page" id="fleet">
       <div class="page-in">
-        <div class="page-head"><div><h1>艦隊</h1><p>每台機器上的任務一次看完：誰在跑、誰在等你、用了多少。可以直接在這裡審批或停止。</p></div>
+        <div class="page-head"><div><h1>機器</h1><p>誰在跑、誰在等你，直接在這裡核准或停止。</p></div>
           <div class="htiles" id="kpis"></div></div>
         <div class="sect" id="local-head"></div>
         <div class="grid" id="fleet-grid"></div>
@@ -4106,7 +4340,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
 
     <section class="page" id="agent">
       <div class="page-in">
-        <div class="page-head"><div><h1>常駐代理</h1><p>代理自己聽GitHub與群組的事件，接下的工作交給各自隔離的工作代理去做；只有要你決定、要你驗收時才叫你。</p></div>
+        <div class="page-head plain"><div><h1>常駐代理</h1><p>代理自己聽GitHub與群組的事件，接下的工作交給各自隔離的工作代理去做；只有要你決定、要你驗收時才叫你。</p></div>
           <span class="grow"></span>
           <span class="pill" id="ag-mode"></span>
           <button class="btn sm" id="ag-pause">暫停</button></div>
@@ -4133,7 +4367,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
 
     <section class="page" id="admin">
       <div class="page-in">
-        <div class="page-head"><div><div class="eyebrow" id="adm-eb">管理</div><h1 id="adm-h1">加入模型</h1><p id="adm-p"></p></div>
+        <div class="page-head plain"><div><div class="eyebrow" id="adm-eb">管理</div><h1 id="adm-h1">加入模型</h1><p id="adm-p"></p></div>
 </div>
 
         <div id="adm-mdl">
@@ -4144,6 +4378,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
           <div class="chform" id="md-form" hidden></div>
           <div class="chgrid" id="md-list"></div>
           <div id="md-file"></div>
+          <div class="chform" id="md-aux"></div>
         </div>
 
         <div id="adm-sec" hidden>
@@ -4317,6 +4552,19 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   function cells(line){return line.trim().replace(/^\||\|$/g,'').split('|').map(c=>c.trim());}
   function md(src){
     const frag=document.createDocumentFragment(),lines=(src||'').replace(/\r/g,'').split('\n');let i=0;
+    const depth=ln=>ln.match(/^\s*/)[0].replace(/\t/g,'    ').length,numbered=ln=>/^\s*\d/.test(ln);
+    function list(){
+      const at=depth(lines[i]),ordered=numbered(lines[i]),el=h(ordered?'ol':'ul');let li=null;
+      // Items are often a paragraph apart, which starts a new list: keep the number the text gave.
+      if(ordered)el.start=parseInt(lines[i],10);
+      while(i<lines.length&&LIST.test(lines[i])){
+        const ln=lines[i],d=depth(ln);
+        if(li&&d>at+1){li.appendChild(list());continue;}
+        if(li&&(d<at||numbered(ln)!==ordered))break;
+        li=h('li');inline(li,ln.replace(LIST,''));el.appendChild(li);i++;
+      }
+      return el;
+    }
     while(i<lines.length){
       const ln=lines[i];
       const fence=ln.match(/^\s*```/);
@@ -4329,9 +4577,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
         table.appendChild(head);i+=2;
         while(i<lines.length&&TROW.test(lines[i])){const tr=h('tr');cells(lines[i]).forEach(c=>{const td=h('td');inline(td,c);tr.appendChild(td);});table.appendChild(tr);i++;}
         wrap.appendChild(table);frag.appendChild(wrap);continue;}
-      if(LIST.test(ln)){const ordered=/^\s*\d/.test(ln),list=h(ordered?'ol':'ul');
-        while(i<lines.length&&LIST.test(lines[i])){const li=h('li');inline(li,lines[i].replace(LIST,''));list.appendChild(li);i++;}
-        frag.appendChild(list);continue;}
+      if(LIST.test(ln)){frag.appendChild(list());continue;}
       if(!ln.trim()){i++;continue;}
       const p=h('p');let first=true;
       while(i<lines.length&&lines[i].trim()&&!/^\s*(```|#{1,4}\s)/.test(lines[i])&&!LIST.test(lines[i])&&!TROW.test(lines[i])){
@@ -4342,7 +4588,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   }
 
   // ---- what a tool call is, in words ------------------------------------------
-  const KIND={read:['eye','讀取'],write:['pen','寫入'],edit:['pen','修改'],glob:['folder','找檔案'],grep:['search','搜尋'],
+  const KIND={read:['eye','讀取'],write:['pen','寫入'],edit:['pen','修改'],apply_patch:['pen','修改多個檔案'],run_code:['term','執行程式'],glob:['folder','找檔案'],grep:['search','搜尋'],
     bash:['term','執行'],python_run:['term','執行Python'],chart:['file','畫圖表'],webfetch:['globe','開啟網頁'],browser_open:['globe','開啟網頁'],browser_view:['globe','看網頁'],browser_click:['globe','點網頁'],browser_type:['globe','填網頁'],browser_press:['globe','按鍵'],browser_scroll:['globe','捲動網頁'],browser_tabs:['globe','分頁'],web_search:['globe','搜尋網路'],desktop_look:['eye','看畫面'],desktop_act:['term','操作電腦'],
     todo_write:['list','更新待辦清單'],security_scan:['shield','資安掃描'],ask_user:['help','問你一個問題'],
     subagent:['users','交給子代理'],subagent_batch:['users','交給多個子代理'],discussion:['users','開討論'],discussion_join:['users','加入討論廳'],
@@ -4361,6 +4607,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       else k=['tool',name];}
     let target=a.path||a.pattern||a.command||a.url||a.query||a.name||a.id||a.message||(a.task?String(a.task):'')||(a.summary?String(a.summary):'')||
       (Array.isArray(a.steps)?a.steps.length+'個步驟':'')||'';
+    if(name==='apply_patch')target=(String(a.input||'').match(/^\*\*\* (?:Add|Update|Delete) File: .+$/gm)||[]).map(x=>x.replace(/^.*File: /,'')).join('、');
     if(name==='lsp'&&a.action)target=a.action+' '+(a.path||'')+(a.symbol?' '+a.symbol:'');
     if(inGroup()&&name==='subagent'){k=['users','交給組員'+(a.agent?'「'+a.agent+'」':'')];target=a.task?String(a.task):'';}
     if(inGroup()&&name==='subagent_batch')k=['users','同時交給'+(Array.isArray(a.tasks)?a.tasks.length+'位':'')+'組員'];
@@ -4369,7 +4616,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   }
 
   // ---- the conversation thread --------------------------------------------------
-  function showLanding(on){document.body.classList.toggle('landing',on);if(on)renderLanding();showTitle();}
+  function showLanding(on){document.body.classList.toggle('landing',on);if(on){renderLanding();if(!conv&&meta)setAccess(pendingAccess||meta.approval);}showTitle();}
   function showTitle(){const t=convTitle||convPreview;$('#conv-title').textContent=t?(t.length>60?t.slice(0,60)+'…':t):'新交談';
     $('#btn-export').hidden=$('#btn-del').hidden=!convSession||document.body.classList.contains('landing');}
   function setTitle(text){convPreview=text||'';showTitle();}
@@ -4570,7 +4817,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   }
 
   function stepsHead(box){
-    const all=box.querySelectorAll('.step'),busy=box.querySelectorAll('.step .spin').length,bad=box.querySelectorAll('.step .badmark').length;
+    const own='.steps-body>.step>.step-row',all=box.querySelectorAll(own),busy=box.querySelectorAll(own+' .spin').length,bad=box.querySelectorAll(own+' .badmark').length;
     const t=box.querySelector('.steps-head .tx');
     t.textContent=all.length+'個步驟'+(busy?'・進行中':'')+(bad?'・'+bad+'個沒成功':'');
   }
@@ -4586,14 +4833,17 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   function closeSteps(){if(stepsBox&&!stepsBox.querySelector('.spin')&&!stepsBox.querySelector('.badmark'))stepsBox.classList.add('closed');stepsBox=null;}
   function toolStart(ev){
     finishAssistant();
-    const box=ensureSteps(),lab=toolLabel(ev.name,ev.args);
+    const outer=ev.parent!=null?rows[ev.parent]:null,box=outer?outer.closest('.steps'):ensureSteps(),lab=toolLabel(ev.name,ev.args);
     const step=h('div','step'),row=h('div','step-row'),ic=h('span','ic');ic.appendChild(icon(lab.icon));
     const lb=h('span','lb',lab.verb);if(lab.target){lb.appendChild(h('code',null,lab.target));}
     const st=h('span','spin');
     row.append(ic,lb,h('span','delta'),h('span','tm'),st);
     const det=h('div','step-detail');det.appendChild(h('div','cap','參數'));det.appendChild(h('pre','pre',ev.args||'(無)'));
     row.onclick=()=>step.classList.toggle('open');
-    step.append(row,det);box.querySelector('.steps-body').appendChild(step);
+    step.append(row,det);
+    let home=box.querySelector('.steps-body');
+    if(outer){home=outer.querySelector('.substeps');if(!home){home=h('div','substeps');outer.appendChild(home);}}
+    home.appendChild(step);
     step._t0=Date.now();step._label=lab.verb+(lab.target?' '+lab.target:'');rows[ev.call||('n'+Object.keys(rows).length)]=step;stepsHead(box);toBottom();
   }
   function toolEnd(ev){
@@ -4603,16 +4853,26 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     const sp=step.querySelector('.spin');if(sp){const m=h('span',ev.ok?'okmark':'badmark');m.appendChild(icon(ev.ok?'check':'x'));sp.replaceWith(m);}
     const secs=(Date.now()-(step._t0||Date.now()))/1000;step.querySelector('.tm').textContent=secs>=0.1?secs.toFixed(1)+'秒':'';
     const det=step.querySelector('.step-detail');det.appendChild(h('div','cap',ev.ok?'結果':'錯誤'));det.appendChild(h('pre','pre',ev.output||'(沒有輸出)'));
-    const ch=changes.find(c=>c.call===ev.call);
-    if(ch){ch.status=ev.ok?'applied':(/denied/.test(ev.output||'')?'denied':'skipped');renderChanges();}
+    const mine=changes.filter(c=>c.call===ev.call);
+    if(mine.length){const st=ev.ok?'applied':(/denied/.test(ev.output||'')?'denied':'skipped');mine.forEach(c=>{c.status=st;});renderChanges();}
     stepsHead(step.closest('.steps'));
   }
   function onChange(ev){
     const ch=Object.assign({status:'pending'},ev);changes.push(ch);
     const step=rows[ev.call];
-    if(step){const d=step.querySelector('.delta');d.textContent='';d.append(h('span','a','+'+ev.added),h('span','d','−'+ev.removed));
-      step.querySelector('.step-detail').append(h('div','cap','變更'),diffView(ch,160));}
+    if(step){const d=step.querySelector('.delta'),all=changes.filter(c=>c.call===ev.call),sum=k=>all.reduce((n,c)=>n+c[k],0);
+      d.textContent='';d.append(h('span','a','+'+sum('added')),h('span','d','−'+sum('removed')));
+      step.querySelector('.step-detail').append(h('div','cap',(ev.deleted?'刪除 ':ev.created?'新增 ':'變更 ')+ev.path),diffView(ch,160));}
     renderChanges();
+  }
+  // What the automatic review decided, on the step it judged; the reason sits in the step's details.
+  const REVIEW_TEXT={allow:'已審查',refuse:'審查擋下',ask:'審查請你決定'},RISK_TEXT={none:'沒有風險',low:'低風險',medium:'中風險',high:'高風險'};
+  function onReview(ev){
+    const step=ev.call!=null?rows[ev.call]:null,label=REVIEW_TEXT[ev.outcome]||ev.outcome;
+    if(!step){addNote(label+'：'+(ev.reason||''),'shield');return;}
+    let tag=step.querySelector('.rv');if(!tag){tag=h('span','rv');step.querySelector('.tm').before(tag);}
+    tag.className='rv '+ev.outcome;tag.textContent=label;tag.title=ev.reason||'';
+    step.querySelector('.step-detail').append(h('div','cap','自動審查'),h('div','rvwhy',[RISK_TEXT[ev.risk],ev.reason].filter(Boolean).join('：')));
   }
   function diffView(ch,limit){
     const box=h('div','diff');
@@ -4631,13 +4891,13 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     const who=child?(inGroup()?'組員':'')+'「'+child[1]+'」':'',body=child?summary.slice(child[0].length):summary;
     const card=h('div','ask'),t=h('div','ask-t');t.append(icon('warn'),h('span',null,who+'需要你的許可'));
     card.append(t,h('div','ask-s',body));card.dataset.aid=ev.id;
-    const ch=changes.find(c=>c.call===ev.call),step=rows[ev.call];
+    const files=changes.filter(c=>c.call===ev.call),step=rows[ev.call];
     // The settled line uses the step's own words ("修改 通知.md"), not the raw summary with its full path.
     card.dataset.label=child?who+body.split('\n')[0]:step&&step._label?step._label:summary;
-    if(ch)card.appendChild(diffView(ch,40));
+    files.forEach(c=>{if(files.length>1)card.appendChild(h('div','cap',(c.deleted?'刪除 ':c.created?'新增 ':'修改 ')+c.path));card.appendChild(diffView(c,files.length>1?15:40));});
     const acts=h('div','acts'),ok=h('button','btn primary','允許'),no=h('button','btn','拒絕');
     acts.append(ok,no);
-    if(ch){const more=h('button','linkbtn','在檢視中看完整變更');more.onclick=()=>openReview('changes');acts.appendChild(more);}
+    if(files.length){const more=h('button','linkbtn','在檢視中看完整變更');more.onclick=()=>openReview('changes');acts.appendChild(more);}
     const decide=async allow=>{ok.disabled=no.disabled=true;
       try{await api('/api/conversations/'+conv+'/approvals',{method:'POST',body:{id:ev.id,allow}});}
       catch(e){ok.disabled=no.disabled=false;toast('送出失敗：'+e.message,true);}};
@@ -4728,6 +4988,8 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     else if(t==='tool_start'){toolStart(ev);setUsage(ev.usage);}
     else if(t==='change')onChange(ev);
     else if(t==='tool_end')toolEnd(ev);
+    else if(t==='review')onReview(ev);
+    else if(t==='access')setAccess(ev.mode);
     else if(t==='approval_request'){approvalCard(ev);setState('waiting');}
     else if(t==='approval_resolved'){settleApproval(ev.id,ev.allowed);if(running)setState('running');}
     else if(t==='question'){renderQuestion(ev);setState('waiting');}
@@ -4764,14 +5026,15 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   }
   async function openConversation(c){
     conv=c.id;resetThread();convSession=c.session||'';convTitle=c.title||'';knownRatings=c.ratings||{};setTitle(c.preview||'');showLanding(false);setState(c.state||'idle');setUsage(c.usage);
-    setModelShown(c.provider,c.model);setPlan(c.plan_mode);(c.jobs||[]).forEach(j=>{jobs[j.id]=j;});reminders=c.reminders||[];renderJobs();agents=c.agents||[];renderAgents();
+    setModelShown(c.provider,c.model);setAccess(c.access);setPlan(c.plan_mode);(c.jobs||[]).forEach(j=>{jobs[j.id]=j;});reminders=c.reminders||[];renderJobs();agents=c.agents||[];renderAgents();
     hint.textContent='';showView('chat');seedWork(c);setChatHead(c.chat);await connect(conv,0);closeDrawer();renderTasks();
   }
   async function newConversation(resume){
     const body=resume?{resume}:{};const choice=pendingProvider||($('#model-select').value||'');
     if(choice&&choice!==models.default)body.provider=choice;
+    if(!resume&&pendingAccess)body.access=pendingAccess;pendingAccess='';
     const c=await api('/api/conversations',{method:'POST',body});
-    conv=c.id;resetThread();convSession=c.session||'';convTitle=c.title||'';setTitle('');showLanding(false);setState('idle');setModelShown(c.provider,c.model);seedWork(c);setChatHead(c.chat);
+    conv=c.id;resetThread();convSession=c.session||'';convTitle=c.title||'';setTitle('');showLanding(false);setState('idle');setModelShown(c.provider,c.model);setAccess(c.access);seedWork(c);setChatHead(c.chat);
     hint.textContent=resume?'接續session '+resume:'';showView('chat');
     await connect(conv,0);refreshTasks();closeDrawer();input.focus();return c;
   }
@@ -4852,6 +5115,28 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     models.providers.forEach(p=>{const o=document.createElement('option');o.value=p.name;o.textContent=p.name+'・'+p.model+(p.hosting==='self-hosted'?'':'（外部）');sel.appendChild(o);});
     sel.value=models.default;shownProvider=models.default;sel.hidden=!models.switchable||models.providers.length<2;
   }
+  // ---- how far a conversation may go without asking --------------------------------------
+  const ACCESS_TEXT={prompt:['先問我','有副作用的動作都先問你'],review:['自動審查','另一個模型先看每個動作：安全的直接做，有疑慮的擋下，危險的才問你'],auto:['全部放行','不問你就執行所有動作']};
+  let accessMode='',pendingAccess='';   // pending: chosen before the conversation exists
+  function setAccess(mode){
+    if(!mode)return;
+    accessMode=mode;const sel=$('#access-select');
+    if(![...sel.options].some(o=>o.value===mode)){const o=h('option',null,(ACCESS_TEXT[mode]||[mode])[0]);o.value=mode;sel.appendChild(o);}
+    sel.value=mode;sel.title=(ACCESS_TEXT[mode]||['',''])[1];sel.classList.toggle('auto',mode==='auto');
+  }
+  function fillAccess(){
+    const sel=$('#access-select');sel.textContent='';
+    (meta.access_modes||[meta.approval]).forEach(m=>{const o=h('option',null,(ACCESS_TEXT[m]||[m])[0]);o.value=m;sel.appendChild(o);});
+    sel.disabled=sel.options.length<2;setAccess(meta.approval);
+  }
+  $('#access-select').onchange=async e=>{
+    const mode=e.target.value,before=accessMode;
+    if(mode==='auto'&&!await askConfirm('這段交談全部放行？','之後改檔案、跑指令、對外傳送都不再問你，做錯了不一定能還原。隨時可以改回來，改了馬上生效。','全部放行')){setAccess(before);return;}
+    if(conv){try{await api('/api/conversations/'+conv+'/access',{method:'POST',body:{mode}});}
+      catch(err){toast('沒有改成功：'+err.message,true);setAccess(before);return;}}
+    else pendingAccess=mode;
+    setAccess(mode);toast(ACCESS_TEXT[mode][1]);
+  };
   let shownProvider='';
   $('#model-select').onchange=async e=>{
     const name=e.target.value,p=models.providers.find(x=>x.name===name);
@@ -5083,9 +5368,10 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       sec.append(head,list);box.appendChild(sec);
     });
     if(searchHits){
-      const known=new Set(chatData.items.map(it=>it.session).filter(Boolean)),hits=searchHits.filter(s=>!known.has(s.id)).slice(0,SECTION_ROWS);
+      const listed=new Set(items.map(it=>it.session).filter(Boolean)),hits=searchHits.filter(s=>!listed.has(s.id)).slice(0,SECTION_ROWS);
       if(hits.length){const sec=h('div','csec');sec.appendChild(h('div','csec-h csec-hit','內容裡提到「'+chatQuery+'」的交談'));
-        hits.forEach(s=>{shown++;sec.appendChild(chatRow({chat:{kind:'assistant'},session:s.id,title:s.title||s.preview,last:s.snippet,time:s.mtime,state:'idle'}));});
+        hits.forEach(s=>{shown++;sec.appendChild(chatRow(Object.assign({chat:{kind:'assistant'},session:s.id,title:s.title||s.preview,time:s.mtime,state:'idle'},
+          chatData.items.find(it=>it.session===s.id),{last:(s.kind==='tool'?'工具：':'')+s.snippet})));});
         box.appendChild(sec);}
     }
     if(!shown&&chatQuery)box.appendChild(h('div','cempty','沒有符合「'+chatQuery+'」的交談或同事。'));
@@ -5348,7 +5634,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       hd.append(h('span','pill '+c.status,STATUS[c.status]||c.status),h('span','p',c.path));
       const d=h('span','delta');d.append(h('span','a','+'+c.added),h('span','d','−'+c.removed));hd.appendChild(d);
       hd.onclick=()=>card.classList.toggle('closed');card.appendChild(hd);
-      if(c.created)card.appendChild(h('div','note','新建立的檔案'));
+      if(c.created||c.deleted)card.appendChild(h('div','note',c.deleted?'刪除這個檔案':'新建立的檔案'));
       card.appendChild(diffView(c));box.appendChild(card);
     });
   }
@@ -6199,7 +6485,8 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     team:{label:'團隊',setup:true,items:[
       {id:'team',title:'準備同事',why:'每位同事負責一件事，用自己的模型與工具；群組要從同事裡挑人。'},
       {id:'group',title:'開群組',why:'一位組長帶幾位組員，你交代的事由組長拆給組員去做。',needs:['team']},
-      {id:'rules',title:'記下規則',why:'把判斷過的例外記成規則，組員照規則辦，同樣的事不再來問。',optional:true}]},
+      {id:'rules',title:'記下規則',why:'把判斷過的例外記成規則，組員照規則辦，同樣的事不再來問。',optional:true},
+      {id:'mcp',title:'接外部工具',why:'接上GitHub、Notion這類系統，助理與同事就能直接在裡面查資料、做事。',optional:true}]},
     fleet:{label:'機器',items:[
       {id:'fleet',title:'每台機器在做什麼',why:'各節點上誰在跑、誰在等你、用了多少，可以直接在這裡核准或停止。'},
       {id:'agent',title:'常駐代理',why:'代理自己聽GitHub與群組的事件，接下的工作交給隔離的工作代理去做。',extra:true,cond:'agentOn'}]},
@@ -6211,7 +6498,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       {id:'sec',title:'機密防護檢查',why:'確認金鑰與密碼放在對的地方，外人讀不到。'},
       {id:'rep',title:'服務使用報告',why:'多少人在用、花多少、系統健不健康，給主管看的月報。',extra:true}]}
   };
-  const VIEW_AREA={chat:'work',desk:'work',plans:'work',team:'team',group:'team',rules:'team',fleet:'fleet',agent:'fleet',admin:'admin'};
+  const VIEW_AREA={chat:'work',desk:'work',plans:'work',team:'team',group:'team',rules:'team',mcp:'team',fleet:'fleet',agent:'fleet',admin:'admin'};
   const ADM=['mdl','usr','ch','tls','sec','rep'];
   const VERDICT={pass:'通過',warn:'有建議事項',fail:'有必須修正的項目'};
   const lastIn={};
@@ -6225,6 +6512,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       case 'team':return f.mates==null?{}:{done:f.mates>0,text:f.mates+'位同事'};
       case 'group':return f.groups==null?{}:{done:f.groups>0,text:f.groups?f.groups+'個群組':''};
       case 'rules':return f.rules==null?{}:{done:f.rules>0,text:f.rules?f.rules+'條規則':''};
+      case 'mcp':return f.mcp==null?{}:{done:f.mcp>0,text:f.mcp?f.mcp+'台可以用':''};
       case 'fleet':return f.fleet?{text:f.fleet.running+'件執行中'+(f.fleet.waiting?'・'+f.fleet.waiting+'件等你':''),hot:!!f.fleet.waiting}:{};
       case 'agent':return f.agent?{text:f.agent+'件待處理',hot:true}:{};
       case 'mdl':return f.models==null?{}:{done:f.models>0,text:f.models?f.models+'個模型':''};
@@ -6372,18 +6660,19 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   let fleetTimer=null;
   function showView(name){
     const moved=view!==name;
-    view=name;['desk','chat','plans','fleet','admin','agent','team','group','rules'].forEach(k=>document.body.classList.toggle('view-'+k,k===name));
+    view=name;['desk','chat','plans','fleet','admin','agent','team','group','rules','mcp'].forEach(k=>document.body.classList.toggle('view-'+k,k===name));
     const a=VIEW_AREA[name];if(name!=='admin')lastIn[a]=name;
     document.querySelectorAll('#areas .tab').forEach(t=>t.classList.toggle('on',t.dataset.area===a));
     if(a!==area){area=a;buildRail();}else paintRail();
     if(moved){const page=name==='chat'?null:document.getElementById(name==='group'?'groupnew':name);
       if(page){page.scrollTop=0;page.classList.remove('enter');void page.offsetWidth;page.classList.add('enter');setTimeout(()=>page.classList.remove('enter'),900);}}
     if(a==='admin')loadAdminFacts(false);
-    if(a==='team'){loadRules().then(r=>setFacts({rules:r.items.length}));}
+    if(a==='team'){loadRules().then(r=>setFacts({rules:r.items.length}));if(name!=='mcp')api('/api/mcp').then(mcpFacts).catch(()=>{});}
     if(name==='team')renderMates();
     if(name==='group')renderGroupForm();
     if(deskTimer){clearInterval(deskTimer);deskTimer=null;}
     if(name==='desk'){renderDesk();deskTimer=setInterval(()=>{if(!document.hidden&&!gateOn)renderDesk();},3000);}
+    if(name==='mcp')loadMcp();
     if(name==='rules'){$('#rule-form').textContent='';renderRules();}
     if(planTimer){clearInterval(planTimer);planTimer=null;}
     if(name==='plans'){if(moved)$('#plan-form').textContent='';renderPlans();planTimer=setInterval(()=>{if(!document.hidden&&!gateOn)refreshPlans();},10000);}
@@ -6399,14 +6688,14 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   async function renderFleet(){
     try{
       const f=await api('/api/fleet');const k=Object.assign({},f.summary);
-      (f.nodes||[]).forEach(n=>{const s=n.summary||{};['conversations','running','waiting','children','total_tokens'].forEach(key=>{k[key]=(k[key]||0)+(s[key]||0);});});
+      (f.nodes||[]).forEach(n=>{const s=n.summary||{};['conversations','running','waiting','children'].forEach(key=>{k[key]=(k[key]||0)+(s[key]||0);});});
       const nodesUp=(f.nodes||[]).filter(n=>n.ok).length,nodesAll=(f.nodes||[]).length;
       // Redrawn every 2.5 s: only what changed is touched, and the entrance animation
       // plays once per element -- rebuilding everything made the whole page jump.
       const kp=$('#kpis');
       heroTiles(kp,[{icon:'chat',hue:'blue',n:k.conversations,label:'件任務'},{icon:'work',hue:'green',n:k.running,label:'件執行中'},
-        {icon:'bell',hue:'red',n:k.waiting,label:'件等你回應',hot:k.waiting>0},{icon:'bot',hue:'violet',n:k.children,label:'個代理'},
-        {icon:'bolt',hue:'orange',n:fmtNum(k.total_tokens),label:'總tokens'}].concat(nodesAll?[{icon:'node',hue:'cyan',n:nodesUp+'/'+nodesAll,label:'個節點在線'}]:[]));
+        {icon:'bell',hue:'red',n:k.waiting,label:'件等你回應',hot:k.waiting>0},
+        nodesAll?{icon:'node',hue:'violet',n:nodesUp+'/'+nodesAll,label:'個節點在線'}:{icon:'bot',hue:'violet',n:k.children,label:'個代理'}]);
       const fc=$('#fleet-cnt');fc.hidden=!k.waiting;fc.textContent=k.waiting||'';setFacts({fleet:{running:k.running||0,waiting:k.waiting||0}});
       const lh=$('#local-head'),head='本機：'+f.node+'|v'+f.version+'・'+f.model;
       if(lh.dataset.sig!==head){lh.dataset.sig=head;lh.textContent='';lh.append(h('h2',null,'本機：'+f.node),h('span','m','v'+f.version+'・'+f.model));}
@@ -6426,7 +6715,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     // Keyed by conversation: unchanged cards stay put (a card being typed into is never replaced),
     // a card whose only change is the running time just updates that number.
     const seen=new Set();
-    grid.querySelectorAll(':scope > .empty').forEach(e=>e.remove());
+    if(items.length||!emptyText)grid.querySelectorAll(':scope > .empty').forEach(e=>e.remove());
     items.forEach((it,i)=>{const key=it.id;seen.add(key);const sig=JSON.stringify(Object.assign({},it,{elapsed:null,last_activity:null}));
       let el=grid.querySelector(':scope > [data-key="'+CSS.escape(key)+'"]');
       if(el&&el.dataset.sig!==sig&&!el.contains(document.activeElement)){const fresh=card(it,node);fresh.dataset.key=key;fresh.dataset.sig=sig;el.replaceWith(fresh);el=fresh;}
@@ -6593,7 +6882,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     token=null;saveToken();location.reload();
   };
 
-  const APPROVAL_TEXT={prompt:'有副作用的動作會先問你',auto:'自動核准所有動作'};
+  const APPROVAL_TEXT={prompt:'有副作用的動作會先問你',review:'由模型自動審查',auto:'自動核准所有動作'};
   function applyMeta(m){
     meta=m;
     $('#model-name').textContent=m.model;$('#modelchip').title='模型'+m.model+'・'+m.base_url;
@@ -6601,7 +6890,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     $('#menu-sandbox').textContent=m.sandbox||'未啟用';
     $('#menu-approval').textContent=APPROVAL_TEXT[m.approval]||m.approval;
     $('#menu-node').textContent=(m.node||'-')+'・v'+m.version;
-    $('#modepill').textContent=APPROVAL_TEXT[m.approval]||('審批：'+m.approval);
+    fillAccess();
     $('#hero-eyebrow').textContent='xHarness・'+(m.node||'本機');
     $('#hero-sub').textContent=m.approval==='auto'?'目前設定為自動核准：代理改東西之前不會先問你。':'';$('#hero-sub').hidden=m.approval!=='auto';
     me=m.user;admin=!!m.admin;
@@ -7278,6 +7567,159 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   }
   $('#ch-add').onclick=()=>openChForm(null);
 
+  // ---- external tools (MCP) --------------------------------------------------------------
+  let mcpData=null;
+  const MCP_AUTH={none:'不用登入',token:'共用一把金鑰',oauth:'每個人各自登入'};
+  const mcpPost=body=>api('/api/mcp',{method:'POST',body});
+  function mcpFacts(d){const on=d.servers.filter(x=>x.enabled);
+    setFacts({mcp:on.filter(x=>x.auth!=='oauth'||x.signed_in).length});}
+  async function loadMcp(){
+    try{mcpData=await api('/api/mcp');}catch(e){$('#mcp-list').textContent='讀取失敗：'+e.message;return;}
+    mcpFacts(mcpData);renderMcp();
+  }
+  async function mcpAct(body,done){
+    try{await mcpPost(body);toast(done);}catch(e){toast(e.message,true);}
+    await loadMcp();
+  }
+  function renderMcp(){
+    const d=mcpData,list=$('#mcp-list'),alerts=$('#mcp-alerts');list.textContent='';alerts.textContent='';
+    $('#mcp-add').hidden=$('#mcp-import').hidden=!d.admin;$('#mcp-add').disabled=!d.encryption;
+    if(d.admin&&!d.encryption)alerts.appendChild(checkRow('fail','必修','這台伺服器缺少加密套件','沒有它就無法安全保存金鑰與登入，所以先不開放新增。',
+      '修法：在執行xharness的環境執行pip install cryptography，然後重新啟動xharness。'));
+    if(!d.servers.length){
+      const e=h('div','empty');
+      e.append(h('b',null,'還沒有外部工具'),document.createTextNode(d.admin?'按「新增伺服器」貼上MCP伺服器的網址；在Claude Code、Codex或Cursor設定過的，按「匯入設定」搬過來。'
+        :'請管理者在這一頁加入MCP伺服器，加好後你就能在這裡登入。'));
+      list.appendChild(e);
+    }
+    d.servers.forEach(x=>list.appendChild(mcpCard(x)));
+  }
+  function mcpCard(x){
+    const d=mcpData,card=h('div','chcard'+(x.enabled?'':' off')),hd=h('div','hd'),needs=x.auth==='oauth'&&!x.signed_in;
+    hd.append(h('h3',null,x.label),h('span','pill '+(!x.enabled?'skipped':needs?'waiting':'idle'),!x.enabled?'已停用':needs?'等你登入':'可以用'));
+    card.appendChild(hd);
+    if(x.where)card.appendChild(h('div','ln',x.transport==='http'?x.where:'在這台伺服器執行：'+x.where));
+    card.appendChild(h('div','ln','登入方式：'+(MCP_AUTH[x.auth]||x.auth)+(d.admin&&x.auth==='token'&&!x.key_set?'（還沒填金鑰）':'')+(d.admin&&x.people?'，'+x.people+'人已登入':'')));
+    if(x.external)card.appendChild(h('div','ln','這是外部服務：交給它的內容會離開公司網路。'));
+    if(x.signed_in&&x.signed_in_at)card.appendChild(h('div','ln','你在'+fmtTaipei(x.signed_in_at)+'登入'));
+    const last=x.last_test;
+    if(last)card.appendChild(h('div','ln'+(last.ok?'':' bad'),'最近一次試連'+(last.ok?'成功，有'+last.tools+'個工具':'失敗：'+last.detail)+'，'+fmtTaipei(last.at)));
+    const out=h('div','mcptools');out.hidden=true;card.appendChild(out);
+    const acts=h('div','acts'),btn=(text,cls,fn)=>{const b=h('button','btn sm '+cls,text);b.onclick=()=>fn(b);acts.appendChild(b);};
+    if(x.enabled&&needs)btn('登入','primary',b=>mcpSignIn(x,b));
+    if(x.auth==='oauth'&&x.signed_in)btn('登出','quiet',async()=>{if(await askConfirm('登出'+x.label+'？','你的登入會從這台伺服器刪掉，之後新開的交談不能再用它的工具。','登出'))mcpAct({action:'signout',name:x.name},'已登出'+x.label);});
+    if(d.admin){
+      if(x.enabled&&!needs)btn('試連','',async b=>{
+        b.disabled=true;b.textContent='連線中…';
+        try{const r=await mcpPost({action:'test',name:x.name});out.textContent='';
+          r.tools.forEach(t=>{const n=h('div','t');n.append(h('b',null,t.name),document.createTextNode((t.read_only?'（唯讀）':'')+(t.description?'　'+t.description:'')));out.appendChild(n);});
+          out.hidden=!r.tools.length;toast(x.label+'接得通，有'+r.tools.length+'個工具');}
+        catch(e){toast('接不通：'+e.message,true);await loadMcp();return;}
+        b.disabled=false;b.textContent='試連';});
+      if(x.source==='page'){
+        btn('編輯','quiet',()=>openMcpForm(x));
+        btn(x.enabled?'停用':'啟用','quiet',()=>mcpAct({action:x.enabled?'disable':'enable',name:x.name},(x.enabled?'已停用':'已啟用')+x.label));
+        btn('刪除','quiet',async()=>{if(await askConfirm('刪除「'+x.label+'」？','金鑰與所有人的登入會一起刪掉，新開的交談不能再用它的工具。','刪除'))mcpAct({action:'delete',name:x.name},'已刪除'+x.label);});
+      }else acts.appendChild(h('span','m','由xharness.toml設定，網頁上只能看'));
+    }
+    if(acts.childNodes.length)card.appendChild(acts);
+    return card;
+  }
+  async function mcpSignIn(x,b){
+    b.disabled=true;b.textContent='準備登入…';
+    try{location.href=(await mcpPost({action:'signin',name:x.name,origin:location.origin})).url;}
+    catch(e){toast(e.message,true);b.disabled=false;b.textContent='登入';}
+  }
+  // Back from the other site's sign-in: the code leaves the address bar before anything else happens.
+  let mcpReturn=null;
+  function takeMcpReturn(){
+    if(location.pathname!=='/mcp/callback')return;
+    const q=new URLSearchParams(location.search);mcpReturn={};
+    ['state','code','iss','error'].forEach(k=>{if(q.get(k))mcpReturn[k]=q.get(k);});
+    history.replaceState(null,'','/');
+    try{sessionStorage.setItem('xh-mcp-return',JSON.stringify(mcpReturn));}catch(e){}
+  }
+  async function finishMcpReturn(){
+    // Signing in to xHarness itself reloads the page, so the answer waits in this tab.
+    try{mcpReturn=mcpReturn||JSON.parse(sessionStorage.getItem('xh-mcp-return')||'null');sessionStorage.removeItem('xh-mcp-return');}catch(e){}
+    if(!mcpReturn)return;
+    const answer=mcpReturn;mcpReturn=null;
+    try{const r=await mcpPost(Object.assign({action:'finish'},answer));toast('已登入'+r.name+'，新開的交談就能用它的工具');}catch(e){toast(e.message,true);}
+    go('mcp');
+  }
+  function closeMcpForm(){const f=$('#mcp-form');f.hidden=true;f.textContent='';}
+  function mcpFormRow(form){return (label,input,hint)=>{
+    const r=h('div','chrow'),l=h('label',null,label),w=h('div');if(input.id)l.htmlFor=input.id;
+    w.appendChild(input);if(hint)w.appendChild(h('div','chhint',hint));r.append(l,w);form.appendChild(r);return input;};}
+  function openMcpForm(x){
+    const f=$('#mcp-form');f.textContent='';f.hidden=false;
+    f.appendChild(h('h3',null,x?'編輯「'+x.label+'」':'新增MCP伺服器'));
+    const form=document.createElement('form');form.autocomplete='off';const row=mcpFormRow(form);
+    const field=(tag,props)=>Object.assign(h(tag,'field'),props);
+    const url=row('網址',field('input',{id:'mcf-url',value:x?x.where:'',placeholder:'https://mcp.example.com/mcp',inputMode:'url',spellcheck:false}),'對方說明文件裡的MCP網址。公司以外的服務一定要用https。');
+    const name=x?null:row('代號',field('input',{id:'mcf-name',maxLength:40,placeholder:'github',spellcheck:false}),'英文小寫、數字與連字號；工具名稱會以它開頭，之後不能改。');
+    const label=row('顯示名稱',field('input',{id:'mcf-label',value:x?x.label:'',maxLength:60,placeholder:'GitHub'}));
+    const auth=row('登入方式',field('select',{id:'mcf-auth'}),'對方支援登入時選「每個人各自登入」，做的事會記在本人名下，權限也照本人的。');
+    Object.entries(MCP_AUTH).forEach(([k,t])=>{const o=h('option',null,t);o.value=k;auth.appendChild(o);});auth.value=x?x.auth:'none';
+    let asked=!!x;auth.addEventListener('change',()=>{asked=true;show();});
+    const token=row('金鑰',field('input',{id:'mcf-token',type:'password',autocomplete:'new-password',placeholder:x&&x.key_set?'已加密保存；留空表示不變':'貼上金鑰'}),'加密保存，之後不再顯示。所有人共用，請用權限最小的那一把。');
+    const more=document.createElement('details');more.append(h('summary',null,'進階設定'));form.appendChild(more);const mrow=mcpFormRow(more);
+    const heads=mrow('額外標頭',field('textarea',{id:'mcf-headers',rows:2,spellcheck:false,placeholder:x&&x.headers.length?'已有'+x.headers.join('、')+'；留空表示不變':'X-Api-Key: …'}),'一行一個「名稱: 內容」，加密保存。填了就整組換掉。');
+    const cid=mrow('Client ID',field('input',{id:'mcf-cid',value:x?x.client_id:'',spellcheck:false}),'各自登入時，對方不支援自動登記才要填。');
+    const csec=mrow('Client secret',field('input',{id:'mcf-csec',type:'password',autocomplete:'new-password',placeholder:x&&x.client_id?'留空表示不變':''}));
+    const wait=mrow('最多等幾秒',field('input',{id:'mcf-wait',type:'number',min:5,max:600,value:x&&x.timeout_seconds?x.timeout_seconds:60}));
+    const ca=mrow('對方的CA憑證',field('textarea',{id:'mcf-ca',rows:3,spellcheck:false,placeholder:'-----BEGIN CERTIFICATE-----',value:x?x.ca_pem:''}),'只有對方用自建CA才要填，連線照樣驗證對方。');
+    function show(){const o=auth.value==='oauth';token.closest('.chrow').hidden=auth.value!=='token';cid.closest('.chrow').hidden=csec.closest('.chrow').hidden=!o;}
+    show();
+    url.addEventListener('change',async()=>{
+      if(asked||!url.value.trim())return;
+      try{const r=await mcpPost({action:'check',server:{url:url.value.trim(),ca_pem:ca.value}});if(!asked&&r.sign_in){auth.value='oauth';show();toast('這台伺服器支援登入，已改成「每個人各自登入」');}}catch(e){}
+    });
+    const err=h('div','err');form.appendChild(err);
+    const acts=h('div','acts'),cancel=h('button','btn quiet','取消'),save=h('button','btn primary',x?'儲存':'新增');
+    cancel.type='button';save.type='submit';cancel.onclick=closeMcpForm;acts.append(cancel,save);form.appendChild(acts);
+    form.addEventListener('submit',async e=>{
+      e.preventDefault();err.textContent='';
+      const headers={};
+      for(const line of heads.value.split('\n').map(t=>t.trim()).filter(Boolean)){const i=line.indexOf(':');
+        if(i<1){err.textContent='額外標頭要寫成「名稱: 內容」，一行一個。';return;}headers[line.slice(0,i).trim()]=line.slice(i+1).trim();}
+      const body={action:x?'update':'create',name:x?x.name:name.value.trim().toLowerCase(),server:{url:url.value.trim(),label:label.value.trim(),auth:auth.value,
+        timeout_seconds:wait.value,ca_pem:ca.value,client_id:cid.value.trim()}};
+      if(token.value.trim())body.token=token.value.trim();
+      if(csec.value.trim())body.server.client_secret=csec.value.trim();
+      if(Object.keys(headers).length)body.headers=headers;
+      save.disabled=true;
+      try{await mcpPost(body);closeMcpForm();toast(x?'已儲存':auth.value==='oauth'?'已新增，按「登入」就能用':'已新增，按「試連」確認接得通');await loadMcp();}
+      catch(e2){err.textContent=e2.message;save.disabled=false;}
+    });
+    imeGuard([url,label,token,cid,csec,wait].concat(name?[name]:[]));
+    f.appendChild(form);url.focus({preventScroll:true});f.scrollIntoView({behavior:'smooth',block:'nearest'});
+  }
+  function openMcpImport(){
+    const f=$('#mcp-form');f.textContent='';f.hidden=false;
+    f.append(h('h3',null,'匯入設定'),h('div','chhint','貼上其他程式的MCP設定（JSON或TOML），或直接讀這台伺服器上找到的設定檔。先列出來讓你挑，不會直接加入。'));
+    const text=Object.assign(h('textarea','field'),{rows:5,spellcheck:false,placeholder:'{"mcpServers": {…}}'});text.setAttribute('aria-label','要匯入的設定');
+    text.style.width='100%';const out=h('div'),err=h('div','err'),acts=h('div','acts');
+    const look=async from=>{
+      err.textContent='';out.textContent='';
+      let r;try{r=await mcpPost(Object.assign({action:'import'},from));}catch(e){err.textContent=e.message;return;}
+      if(!r.found.length){err.textContent='裡面沒有MCP伺服器。';return;}
+      const boxes=r.found.map(x=>{const l=h('label','chinc'),cb=document.createElement('input');cb.type='checkbox';cb.value=x.name;cb.checked=!x.problem;cb.disabled=!!x.problem;
+        l.append(cb,document.createTextNode(x.name+'　'+x.where+(x.headers.length?'　含標頭'+x.headers.join('、'):'')+(x.problem?'　'+x.problem:'')));out.appendChild(l);return cb;});
+      const b=h('button','btn sm primary','加入勾選的');b.type='button';b.style.marginTop='10px';
+      b.onclick=async()=>{const pick=boxes.filter(c=>c.checked).map(c=>c.value);if(!pick.length){err.textContent='還沒有勾選。';return;}
+        b.disabled=true;try{const a=await mcpPost(Object.assign({action:'import',pick},from));closeMcpForm();toast('已加入'+a.added.length+'台');await loadMcp();}catch(e){err.textContent=e.message;b.disabled=false;}};
+      if(boxes.some(c=>!c.disabled))out.appendChild(b);
+    };
+    const cancel=h('button','btn quiet','取消'),read=h('button','btn primary','讀取貼上的設定');
+    cancel.onclick=closeMcpForm;read.onclick=()=>{if(text.value.trim())look({text:text.value});else err.textContent='請先貼上設定。';};
+    acts.appendChild(cancel);
+    mcpData.sources.forEach(x=>{const b=h('button','btn','讀取'+x.label);b.onclick=()=>look({source:x.source});acts.appendChild(b);});
+    acts.appendChild(read);f.append(text,out,err,acts);text.focus({preventScroll:true});
+  }
+  $('#mcp-add').onclick=()=>openMcpForm(null);
+  $('#mcp-import').onclick=openMcpImport;
+
   // ---- models (admin) -------------------------------------------------------------------
   let mdData=null,mdEditing=null;
   const WHERE_LABEL={local:'本機',private:'私有雲',public:'雲端'};
@@ -7307,7 +7749,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     if(d.routed&&d.models.some(m=>!d.routed.includes(m.name)))alerts.appendChild(checkRow('warn','注意','這台開著自動路由',
       '自動路由只在設定檔 [routing.models] 列出的模型之間挑選（目前是'+d.routed.join('、')+'），所以本頁加入、沒列在裡面的模型使用者還選不到。',
       '要讓它參與路由，請主機管理者在設定檔加上 [routing.models.<代號>]（標明位置、能力與成本）後重新啟動。'));
-    renderPolicy();
+    renderPolicy();renderAux();
     if(!d.models.length){
       const e=h('div','empty');
       e.append(h('b',null,'還沒有從網頁加入的模型'),document.createTextNode('按「加入模型」選地端服務（llama.cpp、vLLM、xStudio…）或雲端廠商；加入後會自動問一題確認接得通。'));
@@ -7329,6 +7771,19 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       });
       file.appendChild(g);
     }
+  }
+  const AUX_WHY={title:'交談開始後取一個名字，小模型就夠用。',compaction:'交談太長時整理前文；要讀得長、記得準的模型。',
+    review:'「自動審查」時判斷每個動作能不能做；選判斷力好的模型。'};
+  function renderAux(){
+    const box=$('#md-aux');box.textContent='';
+    box.append(h('h3',null,'雜務用哪個模型'),h('div','chhint','這些小事可以交給別的模型，不必排隊等寫程式的那一個。改了馬上生效，進行中的交談也一樣。'));
+    mdData.auxiliary.forEach(x=>{
+      const row=h('div','auxrow'),l=h('label',null,x.label),sel=h('select','field');sel.id='aux-'+x.slot;l.htmlFor=sel.id;
+      const add=(v,t)=>{const o=h('option',null,t);o.value=v;sel.appendChild(o);};
+      add('','跟著交談的模型');mdData.usable.forEach(n=>add(n,n));if(x.model&&!mdData.usable.includes(x.model))add(x.model,x.model+'（目前不能用）');
+      sel.value=x.model;sel.disabled=x.locked;
+      sel.onchange=()=>mdAct({action:'auxiliary',slot:x.slot,name:sel.value},x.label+'改用'+(sel.value||'交談的模型'));
+      row.append(l,sel,h('span','m',x.locked?'由設定檔[auxiliary]決定':AUX_WHY[x.slot]||''));box.appendChild(row);});
   }
   function renderPolicy(){
     const st=mdData.settings,box=$('#md-policy');box.textContent='';
@@ -7546,7 +8001,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     // The saved credential must be loaded before any request goes out: the desk
     // view polls as soon as it is shown, and a request without the token gets a
     // 401 that clears the stored token and brings the gate straight back.
-    loadToken();
+    loadToken();takeMcpReturn();
     showView(HOME());
     setState('idle');renderChanges();autosize();
     // With no saved token the HttpOnly sign-in cookie carries this request, so the session resumes without the gate.
@@ -7555,7 +8010,9 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     loadFiles();   // also decides whether the attach button is shown
     refreshTasks(true);loadMates();loadModels();if(view==='desk')renderDesk();
     try{commands=await api('/api/commands');}catch(e){}
-    input.focus();
+    try{commands=await api('/api/commands');}catch(e){}
+    await finishMcpReturn();
+    if(view!=='mcp')input.focus();
     // A page left open across an upgrade keeps running the old interface: say so once, with a reload button.
     const loaded=meta.version;let told=false;
     setInterval(async()=>{if(told||document.hidden||gateOn)return;

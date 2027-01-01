@@ -412,15 +412,15 @@ def test_plain_http_mode_still_available_for_loopback(tmp_path):
 
 def test_model_endpoint_on_a_private_ca_is_verified_against_that_ca(pki):
     from xharness.llm import make_adapter
-    from xharness.modelstore import ModelError, _ca_pem
+    from xharness.modelstore import ModelError, check_ca_pem
 
     pem = _pem(pki["root"]).decode()
     adapter = make_adapter({"base_url": "https://llm.example.tw/v1", "model": "m", "ca_pem": pem})
     assert adapter.ssl_context.verify_mode == ssl.CERT_REQUIRED and adapter.ssl_context.check_hostname
     assert make_adapter({"base_url": "https://llm.example.tw/v1", "model": "m"}).ssl_context is None
-    assert _ca_pem(pem).startswith("-----BEGIN CERTIFICATE-----")
+    assert check_ca_pem(pem).startswith("-----BEGIN CERTIFICATE-----")
     with pytest.raises(ModelError):
-        _ca_pem("not a certificate")
+        check_ca_pem("not a certificate")
 
 
 def test_expiry_reminders_have_their_own_channel_event():

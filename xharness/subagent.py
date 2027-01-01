@@ -198,7 +198,8 @@ def run_child(
                                               getattr(llm or ctx.optional("llm"), "model", None), found,
                                               isolated=workspace is not None),
             max_turns=max_turns,
-            approval_mode="prompt",
+            approval_mode="review" if tool_ctx.review is not None else "prompt",
+            review=tool_ctx.review,
             prompt=approve,
             ask=ask if member else None,
             exclude_tools=exclusions(ctx.get("tools"), found, hidden | (

@@ -11,7 +11,7 @@ from xharness.telemetry import telemetry_plugin
 from xharness.tools import tools_plugin
 from xharness.tools.fs import fs_tools_plugin
 from xharness.session import session_summary
-from xharness.web import MAX_DIFF_LINES, WebApp, preview_change
+from xharness.web import MAX_DIFF_LINES, WebApp, preview_changes
 
 CONFIG = ResolvedConfig(provider={"base_url": "http://localhost:1/v1", "model": "fake"}, provider_name="fake")
 
@@ -22,7 +22,7 @@ def args(**kwargs):
 
 def test_edit_shows_the_lines_that_change(tmp_path):
     (tmp_path / "n.md").write_text("標題\n日期：11 月 15 日\n結尾\n", encoding="utf-8")
-    change = preview_change("edit", args(path="n.md", old_string="11 月 15 日", new_string="11 月 22 日"), str(tmp_path))
+    [change] = preview_changes("edit", args(path="n.md", old_string="11 月 15 日", new_string="11 月 22 日"), str(tmp_path))
     assert change["path"] == "n.md" and not change["created"]
     assert "-日期：11 月 15 日" in change["diff"] and "+日期：11 月 22 日" in change["diff"]
     assert (change["added"], change["removed"]) == (1, 1)
@@ -30,36 +30,36 @@ def test_edit_shows_the_lines_that_change(tmp_path):
 
 
 def test_write_to_a_new_file_is_marked_created(tmp_path):
-    change = preview_change("write", args(path="sub/new.txt", content="a\nb\n"), str(tmp_path))
+    [change] = preview_changes("write", args(path="sub/new.txt", content="a\nb\n"), str(tmp_path))
     assert change["created"] and change["added"] == 2 and change["removed"] == 0
 
 
 def test_replace_all_is_honoured(tmp_path):
     (tmp_path / "f.txt").write_text("x\nx\n", encoding="utf-8")
-    one = preview_change("edit", args(path="f.txt", old_string="x", new_string="y"), str(tmp_path))
-    every = preview_change("edit", args(path="f.txt", old_string="x", new_string="y", replace_all=True), str(tmp_path))
+    [one] = preview_changes("edit", args(path="f.txt", old_string="x", new_string="y"), str(tmp_path))
+    [every] = preview_changes("edit", args(path="f.txt", old_string="x", new_string="y", replace_all=True), str(tmp_path))
     assert one["added"] == 1 and every["added"] == 2
 
 
 def test_nothing_to_show_returns_none(tmp_path):
     (tmp_path / "f.txt").write_text("hello\n", encoding="utf-8")
-    assert preview_change("read", args(path="f.txt"), str(tmp_path)) is None
-    assert preview_change("edit", "not json", str(tmp_path)) is None
-    assert preview_change("edit", args(path="f.txt", old_string="absent", new_string="x"), str(tmp_path)) is None
-    assert preview_change("write", args(content="no path"), str(tmp_path)) is None
+    assert preview_changes("read", args(path="f.txt"), str(tmp_path)) == []
+    assert preview_changes("edit", "not json", str(tmp_path)) == []
+    assert preview_changes("edit", args(path="f.txt", old_string="absent", new_string="x"), str(tmp_path)) == []
+    assert preview_changes("write", args(content="no path"), str(tmp_path)) == []
 
 
 def test_long_diffs_are_cut_and_large_files_are_named_only(tmp_path):
-    change = preview_change("write", args(path="big.txt", content="\n".join(map(str, range(2000)))), str(tmp_path))
+    [change] = preview_changes("write", args(path="big.txt", content="\n".join(map(str, range(2000)))), str(tmp_path))
     assert change["truncated"] and len(change["diff"]) == MAX_DIFF_LINES
     (tmp_path / "huge.bin").write_bytes(b"0" * 600_000)
-    named = preview_change("write", args(path="huge.bin", content="x"), str(tmp_path))
+    [named] = preview_changes("write", args(path="huge.bin", content="x"), str(tmp_path))
     assert named["note"] and named["diff"] == []
 
 
 def test_secrets_in_a_diff_are_masked(tmp_path):
     fake = "sk-" + "proj-" + "abcdefghijklmnopqrstuvwxyz0123456789"   # assembled so scanners do not flag a made-up key
-    change = preview_change("write", args(path=".env", content=f"OPENAI_API_KEY={fake}\n"), str(tmp_path))
+    [change] = preview_changes("write", args(path=".env", content=f"OPENAI_API_KEY={fake}\n"), str(tmp_path))
     assert "abcdefghijklmnopqrstuvwxyz0123456789" not in "".join(change["diff"])
 
 
@@ -67,7 +67,7 @@ def test_paths_outside_the_working_directory_stay_absolute(tmp_path):
     inside, outside = tmp_path / "w", tmp_path / "o"
     inside.mkdir()
     outside.mkdir()
-    change = preview_change("write", args(path=str(outside / "f.txt"), content="x"), str(inside))
+    [change] = preview_changes("write", args(path=str(outside / "f.txt"), content="x"), str(inside))
     assert change["path"] == str(outside / "f.txt")
 
 
@@ -116,7 +116,7 @@ def test_web_flow_without_accounts_previews_and_links_events(tmp_path, monkeypat
 
 def test_a_broken_preview_never_stops_the_task(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("xharness.web.preview_change", lambda *a: 1 / 0)
+    monkeypatch.setattr("xharness.web.preview_changes", lambda *a: 1 / 0)
     write = {"id": "w1", "name": "write", "arguments": args(path="a.txt", content="x")}
     adapter = Scripted([AssistantTurn(content="", tool_calls=[write]), AssistantTurn(content="ok")])
 

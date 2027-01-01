@@ -16,6 +16,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from .auxiliary import adapter_for
 from .llm import endpoint_host, hosting_of, make_adapter
 from .session import clean_title
 
@@ -136,7 +137,7 @@ def switch_model(host: CommandHost, name: str) -> CommandResult:
 
 def generate_title(ctx: Any, request: str) -> str:
     """A short title for a conversation, written by its own model."""
-    llm = ctx.get("llm")
+    llm = adapter_for(ctx, "title", ctx.get("llm"))
     messages = [{"role": "system", "content": TITLE_SYSTEM}, {"role": "user", "content": request[:2000]}]
     reply = ctx.invoke("llm/stream", {"messages": messages, "tools": []},
                        lambda current: llm.stream(current["messages"], current["tools"]))

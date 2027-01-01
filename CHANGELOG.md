@@ -2,6 +2,32 @@
 
 中文 | English below
 
+## 未發布
+
+功能與操作介面開始對齊DeepSeek Harness，這是第一批：執行核心。
+
+- **核准方式可以逐段交談選**：輸入框旁邊選「先問我」或「自動審查」。自動審查先由模型判斷，與交代的事無關的擋下，高風險的一定問人，其餘直接做；每一步都標出審查結果。「全部放行」要管理者在設定檔開放才會出現。
+- **接外部工具**：「團隊」多一頁，接上GitHub、Notion這類遠端MCP伺服器；支援每個人各自登入、匯入其他程式的設定、試連。命令列是`xharness mcp`。MCP的resources也讀得到。
+- **一次改多個檔**：新工具`apply_patch`，全部對得上才寫入；核准前看得到每個檔的差異。
+- **寫程式呼叫工具**：新工具`run_code`，一支程式呼叫多個工具，少等幾個來回；程式裡每個呼叫仍各自核准。預設關閉，用`[tools] run_code = true`打開。
+- **雜務各自指定模型**：替交談取名、整理太長的交談、自動審查，可以在「加入模型」頁指定別的模型。
+- **搜尋找得到內容**：以前的交談改用索引，指令與工具輸出也找得到。修正：內容命中的交談原本已在清單裡時，搜尋結果會是空的。
+- **頁首變矮**：只有調度台、同事與機器保留深色頁首，標題與說明同一列；其他頁改成一列淺色標題。寬螢幕的內容最寬1440置中。
+- 回覆裡的巢狀清單照層次顯示，編號不再接錯。
+
+**English**
+
+The first step of matching DeepSeek Harness in features and interface: the execution core.
+
+- **Approval per conversation**: ask me, or automatic review, next to the message box. In a review a model judges first: calls unrelated to the request are refused, high risk always goes to the person, the rest run; every step shows the outcome. Allow-all appears only when the config file offers it.
+- **External tools**: a new Team page connects remote MCP servers, with sign-in per person, importing settings of other programs, and a connection test; `xharness mcp` on the command line. MCP resources can be read.
+- **`apply_patch`** changes several files at once, all or nothing, with each file's diff shown before approval.
+- **`run_code`** lets the model write a program that calls several tools; each call inside keeps its own approval. Off by default: `[tools] run_code = true`.
+- **Side jobs** (titles, compaction, review) can each have their own model.
+- **Search** uses an index that covers commands and tool output. Fixed: a hit whose conversation was already in the list was not shown.
+- **Lower page heads**: only the desk, colleagues and machines pages keep the dark band; content is at most 1440 px wide and centred.
+- Nested lists in replies keep their levels and numbers.
+
 ## 2.5.3 — 2026-12-23
 
 - 行動計畫每一步的「僅某某提出」只列真的發言人，不再露出「round1」「成員1」這類內部代號。
