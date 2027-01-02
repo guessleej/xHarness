@@ -3424,14 +3424,15 @@ document.documentElement.dataset.theme=t||'light';})();
 :root{color-scheme:light;
   --brand:#bf181f;--brand-hi:#e0484f;--brand-dk:#9c1218;
   --bg:#e6edf4;--surface:rgba(255,255,255,.62);--surface-2:rgba(22,32,42,.065);--surface-3:rgba(22,32,42,.12);--solid:#f9fbfd;
-  --ink:#16202a;--ink-2:#33404a;--ink-3:#3a4751;
+  --ink:#16202a;--ink-2:#2b3741;--ink-3:#2f3b45;
   --tint:rgba(191,24,31,.08);--tint-2:rgba(191,24,31,.16);--brand-fill:#bf181f;--step:#e8f1fb;
   --ok:#2e7d32;--ok-tint:rgba(46,125,50,.12);--warn:#a85f05;--warn-tint:rgba(217,119,6,.13);
   --add-bg:rgba(46,125,50,.11);--add-ink:#1f6a24;--del-bg:rgba(191,24,31,.08);--del-ink:#9c1218;
   --sep:rgba(22,32,42,.09);
   --shadow:0 12px 32px rgba(22,32,42,.11);--shadow-sm:0 6px 20px rgba(22,32,42,.07);--shadow-xs:0 1px 3px rgba(22,32,42,.08);
   --pane:rgba(255,255,255,.58);--lens:rgba(255,255,255,.88);--rim:rgba(255,255,255,.95);--glow:rgba(255,255,255,.75);
-  --sky-1:#cfe3f6;--sky-2:#f4e2e1;--sky-3:#e3def6;
+  --sky-1:#9cc9f7;--sky-2:#f7bcc0;--sky-3:#c5b6fa;--orb-1:linear-gradient(145deg,#8fd0ff,#3f86f0);--orb-2:linear-gradient(145deg,#ffc9a8,#ee6f86);--orb-3:linear-gradient(145deg,#cdbcff,#8467ee);--orb-4:linear-gradient(145deg,#a9f0e4,#35b3c6);
+  --orbs:.62;--orbs-far:.26;--lift:1.02;--sheen:linear-gradient(140deg,rgba(255,255,255,.74),rgba(255,255,255,.44) 42%,rgba(255,255,255,.56));--deep:0 2px 4px rgba(22,32,42,.05),0 22px 44px -18px rgba(28,52,92,.38);
   --c-blue:#2563eb;--c-green:#047857;--c-violet:#7c3aed;--c-amber:#b45309;--c-cyan:#0e7490;--c-pink:#be185d;
   --hero:linear-gradient(158deg,#0d1922,#13242f 56%,#1a3040);
   --code-bg:#0d1922;--code-ink:#dbe4ea;
@@ -3443,14 +3444,15 @@ document.documentElement.dataset.theme=t||'light';})();
 :root[data-theme="dark"]{color-scheme:dark;
   --brand:#e0484f;--brand-dk:#bf181f;
   --bg:#0b1119;--surface:rgba(32,45,62,.58);--surface-2:rgba(255,255,255,.075);--surface-3:rgba(255,255,255,.14);--solid:#172230;
-  --ink:#e8eef3;--ink-2:#b7c3cc;--ink-3:#b8c2ce;
+  --ink:#f0f4f8;--ink-2:#c9d3dc;--ink-3:#c6d0da;
   --tint:rgba(224,72,79,.14);--tint-2:rgba(224,72,79,.24);--brand-fill:#bf181f;--step:rgba(57,135,229,.18);
   --ok:#7bc47f;--ok-tint:rgba(46,125,50,.24);--warn:#e0a052;--warn-tint:rgba(217,119,6,.2);
   --add-bg:rgba(46,125,50,.22);--add-ink:#9ad99d;--del-bg:rgba(224,72,79,.17);--del-ink:#ffa2a5;
   --sep:rgba(255,255,255,.07);
   --shadow:0 12px 32px rgba(0,0,0,.4);--shadow-sm:0 4px 14px rgba(0,0,0,.3);--shadow-xs:0 1px 3px rgba(0,0,0,.35);
   --pane:rgba(30,42,58,.52);--lens:rgba(255,255,255,.17);--rim:rgba(255,255,255,.18);--glow:rgba(150,190,255,.13);
-  --sky-1:#143252;--sky-2:#33203c;--sky-3:#232a5c;
+  --sky-1:#11365e;--sky-2:#401d37;--sky-3:#26256a;--orb-1:linear-gradient(145deg,#2f8cf0,#123a86);--orb-2:linear-gradient(145deg,#d9596c,#5c1c40);--orb-3:linear-gradient(145deg,#8566f0,#33248a);--orb-4:linear-gradient(145deg,#27a9bd,#0d4a63);
+  --orbs:.5;--orbs-far:.14;--lift:.5;--sheen:linear-gradient(140deg,rgba(96,122,158,.26),rgba(16,25,38,.5) 42%,rgba(28,40,58,.44));--deep:0 2px 4px rgba(0,0,0,.25),0 24px 48px -20px rgba(0,0,0,.85);
   --c-blue:#5b93fb;--c-green:#34d399;--c-violet:#a78bfa;--c-amber:#fbb040;--c-cyan:#38c5dd;--c-pink:#f472b6;
   --code-bg:#08121a;
 }
@@ -4516,7 +4518,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   </form>
 </div></div>
 
-<div class="sky" aria-hidden="true"><i></i><i></i><i></i></div>
+<div class="sky" aria-hidden="true"><i></i><i></i><i></i><u></u><u></u><u></u><u></u></div>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs id="lq-defs"></defs></svg>
 <header class="top" id="top">
   <button class="iconbtn" id="btn-rail" title="選單" aria-label="選單" aria-controls="rail" aria-expanded="false">
@@ -4696,19 +4698,19 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
           <div class="htiles" id="desk-tiles"></div></div>
         <div id="desk-start"></div>
         <div class="dgrid">
-          <section class="gcard s4" style="--n:3"><div class="ghead"><div><h2>今天</h2><p>把圈補滿，今天就告一段落</p></div></div>
+          <section data-lq class="gcard s4" style="--n:3"><div class="ghead"><div><h2>今天</h2><p>把圈補滿，今天就告一段落</p></div></div>
             <div class="rings"><svg viewBox="0 0 168 168" id="desk-rings" aria-hidden="true"></svg><ul id="desk-legend"></ul></div></section>
-          <section class="gcard s4 first" style="--n:4"><div class="ghead"><div><h2>等你判斷</h2><p>按下去，等著的組員就繼續做</p></div><span class="gcnt" id="desk-waitn">0</span></div>
+          <section data-lq class="gcard s4 first" style="--n:4"><div class="ghead"><div><h2>等你判斷</h2><p>按下去，等著的組員就繼續做</p></div><span class="gcnt" id="desk-waitn">0</span></div>
             <div id="desk-wait"></div><ul class="gqueue" id="desk-queue"></ul></section>
-          <section class="gcard s4" style="--n:5"><div class="ghead"><div><h2>正在執行</h2><p>上方膠囊會跟著計時</p></div><div class="gseg" id="run-mode" role="group" aria-label="這件工作不問你就能做到哪裡"></div></div>
+          <section data-lq class="gcard s4" style="--n:5"><div class="ghead"><div><h2>正在執行</h2><p>上方膠囊會跟著計時</p></div><div class="gseg" id="run-mode" role="group" aria-label="這件工作不問你就能做到哪裡"></div></div>
             <div id="desk-run"></div><ul class="glog" id="desk-log"></ul></section>
-          <section class="gcard s5" style="--n:6"><div class="ghead"><div><h2>等你驗收</h2><p>做完的工作，看過沒問題就勾起來</p></div><button class="linkbtn" data-goto="board">看全部</button></div>
+          <section data-lq class="gcard s5" style="--n:6"><div class="ghead"><div><h2>等你驗收</h2><p>做完的工作，看過沒問題就勾起來</p></div><button class="linkbtn" data-goto="board">看全部</button></div>
             <ul class="gtodo" id="desk-todo"></ul></section>
-          <section class="gcard s7" style="--n:7"><div class="ghead"><div><h2>最近7天</h2><p>每天做完的工作</p></div><div class="gseg" id="week-unit" role="group" aria-label="看件數或用量"></div></div>
+          <section data-lq class="gcard s7" style="--n:7"><div class="ghead"><div><h2>最近7天</h2><p>每天做完的工作</p></div><div class="gseg" id="week-unit" role="group" aria-label="看件數或用量"></div></div>
             <div class="gbig"><b id="week-sum">0</b><span id="week-note"></span></div><div class="gbars" id="week-bars"></div></section>
-          <section class="gcard s7" style="--n:8"><div class="ghead"><div><h2>每組做到哪裡</h2></div><button class="linkbtn" data-goto="board">看板</button></div>
+          <section data-lq class="gcard s7" style="--n:8"><div class="ghead"><div><h2>每組做到哪裡</h2></div><button class="linkbtn" data-goto="board">看板</button></div>
             <div class="gteam" id="desk-teams"></div></section>
-          <section class="gcard s5" style="--n:9"><div class="ghead"><div><h2>現在</h2></div><div class="gseg" id="now-seg" role="group" aria-label="看組員或動態"></div></div>
+          <section data-lq class="gcard s5" style="--n:9"><div class="ghead"><div><h2>現在</h2></div><div class="gseg" id="now-seg" role="group" aria-label="看組員或動態"></div></div>
             <ul class="gwho" id="desk-now"></ul></section>
         </div>
       </div>
