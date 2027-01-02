@@ -149,6 +149,7 @@ def main() -> int:
         "--name", NAME, "--windowed",
         "--distpath", str(DIST), "--workpath", str(HERE / "build" / "work"), "--specpath", str(HERE / "build"),
         "--collect-submodules", "xharness",
+        "--collect-data", "xharness",
     ]
     if system == "Darwin":
         icon = mac_icon()

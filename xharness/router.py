@@ -44,6 +44,7 @@ from typing import Any
 
 from .context import Context, Plugin
 from .llm import AssistantTurn, OpenAIAdapter, endpoint_host, hosting_of, make_adapter
+from .mcp import is_mcp_tool
 from .providers import PROVIDER_KEYS
 from .redact import PATTERNS as SECRET_PATTERNS, scrub
 
@@ -470,7 +471,7 @@ class Router:
         # directory and the memory index) and no tool that names an internal MCP server.
         system = {"role": "system", "content": f"{NEUTRAL_SYSTEM}\n{date_line}"}
         rest = [m for m in messages if m.get("role") != "system"]
-        return [system] + rest, [t for t in tools if not str(t.get("name", "")).startswith("mcp__")]
+        return [system] + rest, [t for t in tools if not is_mcp_tool(str(t.get("name", "")))]
 
     def _log(self, event: dict[str, Any]) -> None:
         session = self.ctx.optional("session") if self.ctx is not None else None

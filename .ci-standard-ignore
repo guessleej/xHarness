@@ -1,0 +1,3 @@
+# 這兩條檢查Python 3.6以前的相容性；本專案最低Python 3.11（pyproject.toml的requires-python）
+python.lang.compatibility.python36.python36-compatibility-Popen1
+python.lang.compatibility.python36.python36-compatibility-Popen2

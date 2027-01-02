@@ -9,9 +9,10 @@ change), and asks the editor for permission before anything with side effects
 
 Supported: initialize, authenticate (no methods), session/new, session/prompt
 (text, resource links, embedded text resources, images), session/cancel,
-session/update (agent_message_chunk, tool_call, tool_call_update) and
-session/request_permission. Sessions are fresh (no session/load); everything
-is still written to the usual session log.
+session/load (the log is replayed), session/update (agent_message_chunk,
+user_message_chunk, tool_call, tool_call_update) and session/request_permission.
+A session's id is the one in the usual session log. The answer to a prompt
+carries the tokens it took under _meta.usage.
 
 Stdout carries protocol messages only; diagnostics go to stderr.
 """
@@ -29,12 +30,14 @@ from . import __version__
 from .agent import Agent, AgentOptions
 from .config import ResolvedConfig
 from .presets import build_harness
+from .session import SessionLog, messages_from_events
+from .tools.patch import PatchError, parse_patch, plan
 from .vision import IMAGE_TYPES, describer_from_config, save_images
 
 PROTOCOL_VERSION = 1
 MAX_TOOL_TEXT = 4000
 MAX_DIFF_SOURCE = 200_000
-KINDS = {"read": "read", "write": "edit", "edit": "edit", "bash": "execute", "terminal": "execute",
+KINDS = {"read": "read", "write": "edit", "edit": "edit", "apply_patch": "edit", "run_code": "execute", "bash": "execute", "terminal": "execute",
          "job_start": "execute", "glob": "search", "grep": "search", "lsp": "search", "webfetch": "fetch",
          "web_search": "fetch", "browser_open": "fetch", "desktop_look": "read", "desktop_act": "execute", "todo_write": "think", "skill": "think",
          "goal_done": "think"}
@@ -69,6 +72,18 @@ def edit_texts(name: str, args: dict[str, Any], cwd: str) -> tuple[str, str | No
     return full, before, after
 
 
+def file_edits(name: str, args: dict[str, Any], cwd: str) -> list[tuple[str, str | None, str]]:
+    """Every file a call is about to change, as edit_texts describes one."""
+    if name != "apply_patch":
+        change = edit_texts(name, args, cwd)
+        return [change] if change else []
+    try:
+        files = plan(parse_patch(str(args.get("input") or "")), cwd)
+    except PatchError:
+        return []
+    return [(f.path, f.before, f.after or "") for f in files if max(len(f.before or ""), len(f.after or "")) <= MAX_DIFF_SOURCE]
+
+
 @dataclass
 class AcpSession:
     id: str
@@ -77,7 +92,7 @@ class AcpSession:
     cwd: str
     running: bool = False
     always_allow: set[str] = field(default_factory=set)
-    current_call: str = ""
+    calls: list[str] = field(default_factory=list)
 
 
 class AcpServer:
@@ -86,7 +101,7 @@ class AcpServer:
         self.config = config
         self.stdin = stdin or sys.stdin
         self.stdout = stdout or sys.stdout
-        self.harness_factory = harness_factory or (lambda: build_harness(config))
+        self.harness_factory = harness_factory or (lambda resume=None: build_harness(config, resume=resume))
         self.sessions: dict[str, AcpSession] = {}
         self._write = threading.Lock()
         self._pending: dict[int, tuple[threading.Event, dict[str, Any]]] = {}
@@ -168,7 +183,7 @@ class AcpServer:
         if method == "initialize":
             return {
                 "protocolVersion": PROTOCOL_VERSION,
-                "agentCapabilities": {"loadSession": False,
+                "agentCapabilities": {"loadSession": True,
                                       "promptCapabilities": {"image": self.images, "audio": False, "embeddedContext": True}},
                 "agentInfo": {"name": "xharness", "title": "xHarness", "version": __version__},
                 "authMethods": [],
@@ -177,6 +192,9 @@ class AcpServer:
             return {}
         if method == "session/new":
             return {"sessionId": self.new_session(params)}
+        if method == "session/load":
+            self.load_session(params)
+            return {}
         if method == "session/prompt":
             return self.prompt(params)
         if method == "session/cancel":
@@ -189,20 +207,37 @@ class AcpServer:
             return None
         raise AcpError(-32601, f"method not found: {method}")
 
-    def new_session(self, params: dict[str, Any]) -> str:
+    def load_session(self, params: dict[str, Any]) -> None:
+        session_id = str(params.get("sessionId") or "")
+        try:
+            logged = SessionLog.load(session_id)
+        except (OSError, ValueError, KeyError):
+            logged = []
+        if not logged:
+            raise AcpError(-32602, "unknown sessionId")
+        if session_id not in self.sessions:
+            self.new_session(params, resume=session_id, history=messages_from_events(logged))
+        for message in messages_from_events(logged):
+            kind = {"user": "user_message_chunk", "assistant": "agent_message_chunk"}.get(message["role"])
+            text = message.get("request") or message.get("content")
+            if kind and text and isinstance(text, str):
+                self.update(self.sessions[session_id], {"sessionUpdate": kind, "content": {"type": "text", "text": text}})
+
+    def new_session(self, params: dict[str, Any], resume: str | None = None, history: list[dict[str, Any]] | None = None) -> str:
         cwd = str(params.get("cwd") or "")
         if not os.path.isabs(cwd) or not os.path.isdir(cwd):
             raise AcpError(-32602, "cwd must be an absolute path to an existing directory")
         if params.get("mcpServers"):
             raise AcpError(-32602, "client-provided MCP servers are not supported; configure them in xharness.toml")
+        harness = self.harness_factory(resume) if resume else self.harness_factory()
+        log = harness.ctx.optional("session")
         self._counter += 1
-        session_id = f"acp-{os.getpid()}-{self._counter}"
-        harness = self.harness_factory()
+        session_id = log.id if log is not None else f"acp-{os.getpid()}-{self._counter}"
         holder: dict[str, AcpSession] = {}
 
         def approve(summary: str) -> bool:
             session = holder["s"]
-            call_id = session.current_call
+            call_id = session.calls[-1] if session.calls else ""
             tool = summary.split(":", 1)[0].strip()
             if tool in session.always_allow:
                 return True
@@ -225,27 +260,27 @@ class AcpServer:
         def tool_start(name: str, raw: str) -> None:
             session = holder["s"]
             self._counter += 1
-            session.current_call = f"call-{self._counter}"
+            session.calls.append(f"call-{self._counter}")
             try:
                 args = json.loads(raw or "{}")
             except json.JSONDecodeError:
                 args = {}
-            update: dict[str, Any] = {"sessionUpdate": "tool_call", "toolCallId": session.current_call,
+            update: dict[str, Any] = {"sessionUpdate": "tool_call", "toolCallId": session.calls[-1],
                                       "title": tool_title(name, args if isinstance(args, dict) else {}),
                                       "kind": KINDS.get(name, "other"), "status": "in_progress",
                                       "rawInput": args}
             if isinstance(args, dict) and args.get("path"):
                 full = str(args["path"]) if os.path.isabs(str(args["path"])) else os.path.join(session.cwd, str(args["path"]))
                 update["locations"] = [{"path": full}]
-            change = edit_texts(name, args if isinstance(args, dict) else {}, session.cwd)
-            if change:
-                path, before, after = change
-                update["content"] = [{"type": "diff", "path": path, "oldText": before, "newText": after}]
+            changes = file_edits(name, args if isinstance(args, dict) else {}, session.cwd)
+            if changes:
+                update["content"] = [{"type": "diff", "path": path, "oldText": before, "newText": after}
+                                     for path, before, after in changes]
             self.update(session, update)
 
         def tool_end(name: str, output: str, is_error: bool) -> None:
             session = holder["s"]
-            self.update(session, {"sessionUpdate": "tool_call_update", "toolCallId": session.current_call,
+            self.update(session, {"sessionUpdate": "tool_call_update", "toolCallId": session.calls.pop(),
                                   "status": "failed" if is_error else "completed",
                                   "content": [{"type": "content", "content": {"type": "text", "text": output[:MAX_TOOL_TEXT]}}]})
 
@@ -257,6 +292,7 @@ class AcpServer:
             prompt=approve,
             ask=None,       # ACP has no question flow; the tool tells the model nobody can answer
             project_instructions=self.config.project_instructions,
+            initial_messages=history or [],
             compaction=getattr(self.config, "compaction", None) or {"auto": True, "threshold": 0.8},
             describe_image=self.describer[1] if self.describer else None,
             describer_name=self.describer[0] if self.describer else "",
@@ -306,17 +342,21 @@ class AcpServer:
         except ValueError as error:
             raise AcpError(-32602, str(error)) from error
         session.running = True
+        used = session.agent.total_usage
+        before = (used.prompt_tokens, used.completion_tokens)
         try:
             answer = session.agent.run(text or "請看這張圖片。",
                                        extra_context=("Content the editor attached:\n\n" + "\n\n".join(context)) if context else None,
                                        images=paths)
         finally:
             session.running = False
+        used = session.agent.total_usage
+        meta = {"_meta": {"usage": {"prompt_tokens": used.prompt_tokens - before[0], "completion_tokens": used.completion_tokens - before[1]}}}
         if session.agent.stop_requested or answer == "[stopped by operator]":
-            return {"stopReason": "cancelled"}
+            return {"stopReason": "cancelled", **meta}
         if answer == "[stopped: max turns reached]":
-            return {"stopReason": "max_turn_requests"}
-        return {"stopReason": "end_turn"}
+            return {"stopReason": "max_turn_requests", **meta}
+        return {"stopReason": "end_turn", **meta}
 
 
 class AcpError(Exception):

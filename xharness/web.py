@@ -16,9 +16,11 @@ Security posture (see docs/ssdlc.md):
 
 from __future__ import annotations
 
+import base64
 import difflib
 import inspect
 import ipaddress
+import itertools
 import json
 import os
 import re
@@ -37,7 +39,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from . import __version__
 from .agent import Agent, AgentOptions
-from .config import ResolvedConfig
+from .config import APPROVAL_MODES, ResolvedConfig
 from .context import Harness
 from .fleet import forward, load_nodes, node_name, poll_all, poll_usage_all
 from .identity import User, UserStore
@@ -46,7 +48,13 @@ from .memory import MemoryStore, memory_dir
 from .presets import build_harness
 from .quota import QuotaGuard
 from .redact import scrub
-from . import chats, multipart, workspace
+from . import chats, lang, multipart, turns, workspace
+from .connectors import form_of, offered
+from .folders import FolderError, FolderStore
+from .machines import MachineStore, host_keys, trust_host, try_out
+from .outside import OutsideError, OutsideStore
+from .pairing import Pairing, device_name
+from .plugins import PluginError, PluginStore
 from .report import collect as collect_report
 from . import seccheck
 from .sandbox import resolve_sandbox
@@ -54,28 +62,41 @@ from .commands import CommandHost, CommandResult, dispatch as dispatch_command, 
 from .commands import MAX_FEEDBACK_NOTE, providers_for, routing_on, switch_model
 from .roles import exclusions
 from .rules import RuleError, RuleStore, brief as rules_brief, cited as rules_cited
+from .speech import SpeechStore
 from .subagent import DECIDED
 from .goal import run_goal
-from .mentions import expand as expand_mentions, list_files
+from .forge import ForgeStore
+from .mentions import delivered, expand as expand_mentions, list_files
 from .hall import HallRegistry
 from .board import board_snapshot
 from .vision import describer_from_config, save_images
 from .session import (SessionLog, clean_title, delete_session, export_markdown, messages_from_events,
-                      plain_line, search_sessions, session_summary, sessions_dir)
+                      plain_line, search_sessions, session_owners, session_summary, sessions_dir)
 from .telegram import TelegramBridge, load_token, telegram_settings
 from .plan_desk import Download, PlanDesk, PlanError
 from .channels import EVENTS as CHANNEL_EVENTS, TYPES as CHANNEL_TYPES, ChannelError, ChannelHub, crypto_available
 from .telemetry import BudgetExceeded
 from .llm import endpoint_host, make_adapter
-from .modelstore import ModelError, ModelStore, clean_url, where_of
+from .auxiliary import SLOTS, choices as auxiliary_choices
+from .mcp import McpError
+from .mcpstore import McpStore, McpStoreError, add_remote, clean_server_url, found_files, needs_sign_in, parse_settings, read_file
+from .modelstore import ModelError, ModelStore, check_ca_pem, clean_url, where_of
 from .providers import ORIGINS, PRESETS, chat_test, probe_provider
 from .tools import fs
 from .tools.browser import MAX_RESULTS as SEARCH_MAX_RESULTS, Browser
+from .tools.patch import PatchError, parse_patch, plan as plan_patch
+from .webterm import Terminals
+from . import workroutes
 
 #: `POST /api/tools/web_search`: how long a query may be, and how many searches run at once
 #: (each one opens tabs in the one shared browser).
 MAX_SEARCH_QUERY = 300
 MAX_DELETE_CHATS = 200
+#: "auto" is offered only where the operator asked for it: on a shared server it is a decision about the machine.
+DEFAULT_ACCESS_MODES = ("prompt", "review")
+#: Where another site sends the browser back to after a sign-in to an MCP server.
+MCP_CALLBACK = "/mcp/callback"
+MAX_MCP_FLOWS = 10
 SEARCH_SLOTS = threading.BoundedSemaphore(2)
 
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
@@ -106,51 +127,60 @@ FAVICON_SVG = (
 )
 
 
-def preview_change(name: str, raw_args: str, cwd: str) -> dict[str, Any] | None:
-    """What a write or edit is about to do to a file, as a unified diff.
+def preview_changes(name: str, raw_args: str, cwd: str) -> list[dict[str, Any]]:
+    """What a write, edit or apply_patch is about to do, one unified diff per file.
 
     Called when the tool starts, before its approval: the person deciding sees
-    the lines that will change, not just "write: notes.md". Returns None when
-    there is nothing to show (another tool, bad arguments, or an edit whose
-    old_string is not in the file -- the tool will refuse it anyway).
+    the lines that will change, not just "write: notes.md". Empty when there is
+    nothing to show (another tool, bad arguments, or an edit that does not fit
+    the file -- the tool will refuse it anyway).
     """
-    if name not in ("write", "edit"):
-        return None
+    if name not in ("write", "edit", "apply_patch"):
+        return []
     try:
         args = json.loads(raw_args or "{}")
     except json.JSONDecodeError:
-        return None
-    path = str(args.get("path") or "") if isinstance(args, dict) else ""
+        return []
+    if not isinstance(args, dict):
+        return []
+    if name == "apply_patch":
+        try:
+            files = plan_patch(parse_patch(str(args.get("input") or "")), cwd)
+        except PatchError:
+            return []
+        return [_change(file.path, file.before, file.after, cwd) for file in files]
+    path = str(args.get("path") or "")
     if not path:
-        return None
+        return []
     full = path if os.path.isabs(path) else os.path.join(cwd, path)
-    shown = os.path.relpath(full, cwd) if os.path.realpath(full).startswith(os.path.realpath(cwd) + os.sep) else full
-    change: dict[str, Any] = {"path": shown, "created": False, "added": 0, "removed": 0, "diff": [], "truncated": False}
     try:
         if os.path.getsize(full) > MAX_CHANGE_SOURCE_BYTES:
-            change["note"] = "檔案太大，不顯示差異"
-            return change
+            return [{**_change(full, "", "", cwd), "note": "檔案太大，不顯示差異"}]
         with open(full, encoding="utf-8", errors="replace") as handle:
-            before = handle.read()
+            before: str | None = handle.read()
     except FileNotFoundError:
-        before, change["created"] = "", True
+        before = None
     except OSError:
-        return None
+        return []
     if name == "write":
-        after = str(args.get("content") or "")
-    else:
-        old, new = str(args.get("old_string") or ""), str(args.get("new_string") or "")
-        if not old or old == new or old not in before:
-            return None   # the tool refuses these; there is nothing to preview
-        after = before.replace(old, new) if args.get("replace_all") else before.replace(old, new, 1)
+        return [_change(full, before, str(args.get("content") or ""), cwd)]
+    old, new = str(args.get("old_string") or ""), str(args.get("new_string") or "")
+    if before is None or not old or old == new or old not in before:
+        return []   # the tool refuses these; there is nothing to preview
+    return [_change(full, before, before.replace(old, new) if args.get("replace_all") else before.replace(old, new, 1), cwd)]
+
+
+def _change(full: str, before: str | None, after: str | None, cwd: str) -> dict[str, Any]:
+    """One file's diff for the page; None means the file does not exist on that side."""
+    shown = os.path.relpath(full, cwd) if os.path.realpath(full).startswith(os.path.realpath(cwd) + os.sep) else full
     # [2:] drops the ---/+++ file headers; the path is shown separately.
-    lines = list(difflib.unified_diff(before.splitlines(), after.splitlines(), lineterm="", n=3))[2:]
-    change["added"] = sum(1 for line in lines if line.startswith("+"))
-    change["removed"] = sum(1 for line in lines if line.startswith("-"))
-    change["truncated"] = len(lines) > MAX_DIFF_LINES
-    # The same masking as every other surface: a diff of an .env is still an .env.
-    change["diff"] = [scrub(line[:MAX_DIFF_LINE_CHARS]) for line in lines[:MAX_DIFF_LINES]]
-    return change
+    lines = list(difflib.unified_diff((before or "").splitlines(), (after or "").splitlines(), lineterm="", n=3))[2:]
+    return {"path": shown, "created": before is None, "deleted": after is None,
+            "added": sum(1 for line in lines if line.startswith("+")),
+            "removed": sum(1 for line in lines if line.startswith("-")),
+            "truncated": len(lines) > MAX_DIFF_LINES,
+            # The same masking as every other surface: a diff of an .env is still an .env.
+            "diff": [scrub(line[:MAX_DIFF_LINE_CHARS]) for line in lines[:MAX_DIFF_LINES]]}
 
 
 def is_admin(principal: Any) -> bool:
@@ -208,6 +238,21 @@ def save_member_result(cwd: str, session_id: str, conv: Any, agent: str, answer:
     return {"answer": answer, "file": rel}
 
 
+#: Said to a model that takes up a request the service was stopped in the middle of.
+RESUME_TEXT = "服務剛才重新啟動，上面那件工作還沒做完，請接著做。"
+RESUME_NOTE = ("The service restarted in the middle of this request; nobody typed this message. What was done so far is above. "
+               "An action without a recorded result may or may not have taken effect: check the actual state before you repeat "
+               "it. Then finish the request and answer it as a whole.")
+#: A cut-off request older than this waits for the person to press the button.
+RESUME_WITHIN_SECONDS = 12 * 3600
+MAX_RESUMED = 10
+#: How long the model server may take to come back after the machine restarted.
+MODEL_WAIT_SECONDS = 600
+SIDE_BRIEF = ("## Side conversation\n\nThis is a side conversation next to the person's main one; you can see what was said "
+              "there up to the moment this one was opened. Answer what is asked here. Do not carry on with the work of the main "
+              "conversation, which goes on without you, unless the person asks for it here.")
+
+
 class Conversation:
     def __init__(
         self,
@@ -250,6 +295,10 @@ class Conversation:
         self.work_lock = threading.Lock()
         #: Rule id -> times a member said it followed it in this conversation.
         self.rules_applied: dict[str, int] = {}
+        #: The session this is a side conversation of.
+        self.side_of: str | None = None
+        #: The last request, when the service stopped in the middle of it.
+        self.cut_off: turns.Turn | None = None
 
     def current_work(self) -> list[dict[str, Any]]:
         """The pieces of work handed out for the latest request; earlier requests stay in the log."""
@@ -275,9 +324,10 @@ class Conversation:
     def push(self, event: dict[str, Any]) -> None:
         with self.cond:
             event["seq"] = len(self.events) + 1
+            event.setdefault("at", round(time.time(), 1))
             self.events.append(event)
             self.last_activity = time.time()
-            if event.get("type") == "tool_start":
+            if event.get("type") == "tool_start" and not event.get("replay"):
                 self.turns += 1
             self.cond.notify_all()
 
@@ -303,9 +353,14 @@ class Conversation:
         else:
             state = "idle"
         quota = self.harness.ctx.optional("quota")
+        folders, machines = self.harness.ctx.optional("folders"), self.harness.ctx.optional("machines")
         return {
             "id": self.id,
             "session": self.session_id,
+            "side_of": self.side_of,
+            "interrupted": self.cut_off is not None,
+            "folders": list(folders.roots()) if folders is not None else [],
+            "machines": [machine.name for machine in machines.items()] if machines is not None else [],
             "user": self.user,
             "chat": self.chat,
             "quota": quota.report() if quota is not None and quota.active else None,
@@ -316,6 +371,7 @@ class Conversation:
             "provider": self.provider,
             "model": getattr(self.harness.ctx.optional("llm"), "model", ""),
             "requests": self.requests,
+            "access": self.agent.options.approval_mode,
             "plan_mode": bool(getattr(self.agent, "plan_mode", False)),
             "goal": (self.harness.ctx.optional("goal").public() if self.harness.ctx.optional("goal") else None),
             "jobs": [job.public() for job in (self.harness.ctx.optional("jobs").jobs.values()
@@ -340,9 +396,16 @@ class Conversation:
 
 
 WORK_TASK_CHARS = 300
+#: of a member's own words, when it hands its work back
+WORK_ANSWER_CHARS = 20_000
 #: Where a group member's result is kept, under the conversation's workspace: if the lead fails while
 #: putting the answer together, the members' work is still there to read and to integrate again.
 RESULTS_DIR = os.path.join(".xharness", "results")
+
+
+def folder_roots(conv: Conversation) -> dict[str, str]:
+    added = conv.harness.ctx.optional("folders")
+    return added.roots() if added is not None else {}
 
 
 def restore_work(conv: Conversation, logged: list[dict[str, Any]]) -> None:
@@ -403,6 +466,17 @@ class WebApp:
         self.retired_models: set[str] = set()
         self.model_store = ModelStore(getattr(config, "models", {}) or {},
                                       reserved=[name for name in config.providers if name not in managed])
+        self.mcp_store = McpStore(getattr(config, "mcp_servers", None) or {})
+        #: Sign-ins to MCP servers that are under way, by OAuth state.
+        self.mcp_flows: dict[str, dict[str, Any]] = {}
+        self.folder_store = FolderStore(getattr(config, "folders", None))
+        self.machine_store = MachineStore(getattr(config, "machines", None))
+        self.plugin_store = PluginStore(getattr(config, "plugin_store", None))
+        self.outside_store = OutsideStore()
+        self.forge_store = ForgeStore()
+        self.terminals = Terminals(getattr(config, "web_terminal", None))
+        self.speech_store = SpeechStore(lambda: list(self.model_store.settings()["deny_origins"]))
+        self.pairing = Pairing()
         self.file_rules = workspace.FileRules.from_config(getattr(config, "files", None))
         #: Recorded for the security self-check, which has to know how we are exposed.
         self.bound_host: str | None = None
@@ -448,11 +522,62 @@ class WebApp:
                     self.tick_reminders()
                     self.plan_desk.recover()
                     self.plan_desk.tick()
+                    self.terminals.sweep()
                 except Exception as error:  # noqa: BLE001 - the ticker must outlive a bad reminder
                     print(f"[xharness] reminders: {scrub(error)}", file=sys.stderr)
                 time.sleep(interval)
 
         threading.Thread(target=loop, name="xharness-reminders", daemon=True).start()
+
+    def start_resuming(self) -> None:
+        """Take up the requests the last stop cut off, without holding up the start."""
+        def work() -> None:
+            try:
+                self.resume_interrupted()
+            except Exception as error:  # noqa: BLE001 - the server runs on; the person can press the button
+                print(f"[xharness] resuming interrupted work: {scrub(error)}", file=sys.stderr)
+
+        if (getattr(self.config, "sessions", None) or {}).get("auto_resume", True):
+            threading.Thread(target=work, name="xharness-resume", daemon=True).start()
+
+    def _model_answers(self) -> bool:
+        """The model server may share the machine and start slower than this one."""
+        deadline = time.time() + MODEL_WAIT_SECONDS
+        while not self._closing:
+            if probe_provider(self.config.provider_name, self.config.provider).ok:
+                return True
+            if time.time() > deadline:
+                return False
+            time.sleep(10)
+        return False
+
+    def resume_interrupted(self) -> int:
+        found: list[tuple[str, User | None]] = []
+        for owner, _directory in session_owners():
+            user = self.users.profile(owner) if owner else None
+            if (owner is None) == self.users.enabled or (owner and user is None):
+                continue    # nobody's, or an account that was closed
+            for entry in SessionLog.list(owner):
+                if entry["mtime"] < time.time() - RESUME_WITHIN_SECONDS:
+                    break
+                turn = turns.interrupted(SessionLog.load(entry["id"], owner))
+                if turn is not None and int((turn.opened or {}).get("attempt") or 0) < turns.MAX_ATTEMPTS:
+                    found.append((entry["id"], user))
+        if not found or not self._model_answers():
+            return 0
+        resumed = 0
+        for session_id, user in found[:MAX_RESUMED]:
+            try:
+                resumed += self.resume_turn(self.create(resume=session_id, user=user))
+            except Exception as error:  # noqa: BLE001 - one that cannot be opened must not stop the others
+                print(f"[xharness] could not resume {session_id}: {scrub(error)}", file=sys.stderr)
+        return resumed
+
+    def resume_turn(self, conv: Conversation) -> bool:
+        """Go on with the request that was cut off."""
+        cut = conv.cut_off
+        return cut is not None and self.send(conv, cut.text, goal=(cut.opened or {}).get("goal"),
+                                             note=(cut.opened or {}).get("note"), again=cut)
 
     def start_channels(self) -> None:
         """Mount the Telegram bot: the one saved on the web page wins over [channels.telegram].
@@ -523,6 +648,79 @@ class WebApp:
             "strangers": strangers,
         }
 
+    def access_modes(self) -> list[str]:
+        """How much a conversation may do unasked, for the menu under the message box: what the server was
+        started with, plus [web] approval_modes."""
+        offered = (getattr(self.config, "web", None) or {}).get("approval_modes", DEFAULT_ACCESS_MODES)
+        return [mode for mode in APPROVAL_MODES if mode in offered or mode == self.approval_mode]
+
+    def set_access(self, conv: Conversation, mode: str) -> bool:
+        """Takes effect at the next action, also in the middle of a task."""
+        if mode not in self.access_modes():
+            return False
+        if conv.agent.options.approval_mode != mode:
+            conv.agent.options.approval_mode = mode
+            conv.push({"type": "access", "mode": mode})
+            session = conv.harness.ctx.optional("session")
+            if session:
+                session.append({"type": "access", "mode": mode})
+        return True
+
+    def mcp_overview(self, viewer: Any) -> dict[str, Any]:
+        """The MCP servers as this person sees them; where to import from is the administrator's business."""
+        admin = is_admin(viewer)
+        rows = self.mcp_store.list(principal_name(viewer))
+        if not admin:
+            kept = ("name", "label", "external", "auth", "enabled", "signed_in", "signed_in_at")
+            rows = [{key: row[key] for key in kept} for row in rows if row["enabled"]]
+        return {"admin": admin, "servers": rows, "connectors": offered(rows) if admin else [], "sources": [{"source": f["source"], "label": f["label"]} for f in found_files()]
+                if admin else [], "encryption": crypto_available()}
+
+    def mcp_sign_in(self, name: str, owner: str | None, origin: str) -> str:
+        """Start a sign-in and remember it until the person comes back; returns the address to send them to."""
+        url, state, flow = self.mcp_store.begin(name, owner, origin + MCP_CALLBACK)
+        with self.lock:
+            now = time.time()
+            self.mcp_flows = {key: value for key, value in self.mcp_flows.items() if value["until"] > now}
+            if sum(value["user"] == flow["user"] for value in self.mcp_flows.values()) >= MAX_MCP_FLOWS:
+                raise McpStoreError("同時進行的登入太多，請先完成或等十分鐘。")
+            self.mcp_flows[state] = flow
+        return url
+
+    def mcp_finish(self, owner: str | None, answer: dict[str, Any]) -> str:
+        """The person is back from the other site. The sign-in counts only for who started it, and once."""
+        with self.lock:
+            flow = self.mcp_flows.get(str(answer.get("state") or ""))
+            if flow is None or flow["user"] != (owner or ""):
+                raise McpStoreError("找不到這次登入的紀錄，請回到「外部工具」頁再按一次「登入」。")
+            del self.mcp_flows[str(answer["state"])]
+        if not answer.get("code"):
+            raise McpStoreError(f"登入沒有完成：{str(answer.get('error') or '沒有收到代碼')[:200]}")
+        self.mcp_store.finish(flow, str(answer["code"]), str(answer.get("iss") or ""))
+        return flow["name"]
+
+    def mcp_import(self, body: dict[str, Any], who: str) -> dict[str, Any]:
+        """Servers from another program's settings: a preview without `pick`, the picked ones added with it."""
+        text = str(body.get("text") or "")
+        rows = parse_settings(text) if text.strip() else read_file(str(body.get("source") or ""))
+        taken = {row["name"] for row in self.mcp_store.list(None)}
+        pick = body.get("pick")
+        if not isinstance(pick, list):
+            return {"found": [{"name": row["name"], "where": row.get("url") or os.path.basename(row.get("command") or ""),
+                               "headers": sorted(row.get("headers") or {}),
+                               "problem": row.get("problem") or ("這是在本機執行的指令，只能在伺服器上用xharness mcp import匯入"
+                                                                 if row.get("command") else
+                                                                 "已經有同樣代號的伺服器" if row["name"] in taken else "")} for row in rows]}
+        added = [add_remote(self.mcp_store, row, who) for row in rows
+                 if row["name"] in pick and row.get("url") and not row.get("problem") and row["name"] not in taken]
+        return {"ok": True, "added": added}
+
+    def reset_tools(self) -> None:
+        """The next look at the tool list builds it anew."""
+        probe, self._probe = getattr(self, "_probe", None), None
+        if probe is not None:
+            probe.dispose()
+
     def model_overview(self) -> dict[str, Any]:
         """The model page: models added here (never their keys) and the ones from xharness.toml."""
         managed = self.config.managed
@@ -547,6 +745,9 @@ class WebApp:
             "origins": ORIGINS,
             "models": self.model_store.list(),
             "file_models": file_models,
+            "auxiliary": [{"slot": slot, "label": label, "model": auxiliary_choices(self.config).get(slot, ""),
+                           "locked": slot in (getattr(self.config, "auxiliary", None) or {})} for slot, label in SLOTS.items()],
+            "usable": list(self.config.providers),
             "default": self.config.provider_name,
             "routed": sorted((self.config.routing or {}).get("models") or {}) if routing_on(self.config) else None,
         }
@@ -628,6 +829,9 @@ class WebApp:
         provider: str | None = None,
         cwd: str | None = None,
         chat: dict[str, Any] | None = None,
+        access: str | None = None,
+        folders: list[str] | None = None,
+        machines: list[str] | None = None,
     ) -> Conversation:
         if resume:
             # A session still open in a live conversation is that conversation: a second
@@ -644,6 +848,20 @@ class WebApp:
         logged = SessionLog.load(resume, principal_name(user)) if resume else []
         initial = messages_from_events(logged)
         chat = (chats.from_events(logged) if resume else chat) or {"kind": "assistant"}
+        wanted = access or next((str(e.get("mode")) for e in reversed(logged) if e.get("type") == "access"), "")
+        mode = wanted if wanted in self.access_modes() else self.approval_mode
+        branched = next((e for e in logged if e.get("type") == "branch"), None)
+        side_of = str(branched.get("of")) if branched and branched.get("side") else None
+        if side_of:
+            extra_system = "\n\n".join(part for part in (extra_system, SIDE_BRIEF) if part)
+        opened = {"folders": folders, "machines": machines}
+        for kind, names in opened.items():
+            added = harness.ctx.optional(kind)
+            if added is not None and names:
+                added.set(names)
+            elif added is not None:
+                # Only names are logged; what they open is looked up again, so what was closed stays closed.
+                added.names = next((list(e.get("names") or []) for e in reversed(logged) if e.get("type") == kind), [])
         holder: dict[str, Conversation] = {}
         cwd = cwd or workspace.ensure(principal_name(user))
         role = None
@@ -676,14 +894,19 @@ class WebApp:
         if chat["kind"] == "group":
             hidden -= {"subagent", "subagent_batch"}    # a lead hands out work whatever its own tool list says
         describer = describer_from_config(self.config)
-        #: Tool calls run one at a time, so the latest started call is the one
-        #: an approval, a change preview or a tool_end belongs to.
-        calls = {"current": 0}
+        #: Calls under way, innermost last. They run one at a time, so an approval, a change
+        #: preview or a tool_end belongs to the last one; a run_code program's calls sit on top of it.
+        calls: list[int] = []
+        #: what the calls under way will have changed, kept in the log once they succeed
+        drafts: dict[int, list[dict[str, Any]]] = {}
+        numbers = itertools.count(1)
 
         def tool_start(name: str, args: str) -> None:
-            calls["current"] += 1
             conv = holder["conv"]
-            conv.push({"type": "tool_start", "call": calls["current"], "name": name, "args": args[:2000], "usage": conv.usage()})
+            parent = calls[-1] if calls else None
+            calls.append(next(numbers))
+            conv.push({"type": "tool_start", "call": calls[-1], "parent": parent, "name": name, "args": args[:2000],
+                       "usage": conv.usage()})
             if name == "read" and chat["kind"] == "group":
                 try:
                     path = str(json.loads(args or "{}").get("path") or "")
@@ -694,17 +917,20 @@ class WebApp:
             try:
                 # Without accounts there is no per-user workspace and the agent
                 # works in the server's directory.
-                change = preview_change(name, args, cwd or os.getcwd())
+                changes = preview_changes(name, args, cwd or os.getcwd())
             except Exception as error:  # noqa: BLE001 - a preview is cosmetic and must never stop the task
                 print(f"[xharness] change preview failed: {error}", file=sys.stderr)
-                change = None
-            if change:
-                conv.push({"type": "change", "call": calls["current"], "tool": name, **change})
+                changes = []
+            drafts[calls[-1]] = [{"type": "change", "tool": name, **change} for change in changes]
+            for change in drafts[calls[-1]]:
+                conv.push({**change, "call": calls[-1]})
 
         def tool_end(name: str, output: str, is_error: bool) -> None:
-            holder["conv"].push(
-                {"type": "tool_end", "call": calls["current"], "name": name, "ok": not is_error, "output": output[:2000]}
-            )
+            conv, call = holder["conv"], calls.pop()
+            conv.push({"type": "tool_end", "call": call, "name": name, "ok": not is_error, "output": output[:2000]})
+            changes, log = drafts.pop(call, []), conv.harness.ctx.optional("session")
+            if log and changes and not is_error:
+                log.append(*changes)
 
         def ask(question: str, options: list[dict[str, str]], meta: dict[str, str] | None = None) -> str | None:
             conv = holder["conv"]
@@ -734,7 +960,7 @@ class WebApp:
             approval_id = secrets.token_hex(4)
             approval = Approval(summary=summary)
             conv.approvals[approval_id] = approval
-            conv.push({"type": "approval_request", "id": approval_id, "call": calls["current"], "summary": summary})
+            conv.push({"type": "approval_request", "id": approval_id, "call": calls[-1] if calls else None, "summary": summary})
             self.announce(conv, "approval", summary, approval_id)
             approval.event.wait(APPROVAL_TIMEOUT_SECONDS)
             if approval.decision is None:
@@ -753,10 +979,11 @@ class WebApp:
                 system_prompt=self.config.system_prompt,
                 system_suffix=extra_system,
                 max_turns=self.config.max_turns or AgentOptions.max_turns,
-                approval_mode=self.approval_mode,
+                approval_mode=mode,
                 project_instructions=self.config.project_instructions,
                 prompt=prompt,
                 ask=ask,
+                unasked=lambda: holder["conv"].agent.options.approval_mode != "prompt",
                 initial_messages=initial,
                 compaction=getattr(self.config, "compaction", None) or {"auto": True, "threshold": 0.8},
                 describe_image=describer[1] if describer else None,
@@ -769,16 +996,25 @@ class WebApp:
         )
         conv = Conversation(conv_id, harness, agent, session_id, principal_name(user))
         conv.chat = chat
+        conv.side_of = side_of
         if chat["kind"] == "channel":
             conv.channel = "telegram"
         holder["conv"] = conv
         if session and not resume and chat["kind"] != "assistant":
             session.append({"type": "chat", **chat})
+        if session and access and mode != self.approval_mode:
+            session.append({"type": "access", "mode": mode})
+        for kind, names in opened.items():
+            if session and names and harness.ctx.optional(kind) is not None:
+                session.append({"type": kind, "names": harness.ctx.get(kind).names})
+        harness.ctx.on("agent/review", lambda record: conv.push(
+            {"type": "review", "call": calls[-1] if calls else None, **record}))
 
         def child_start(payload: Any) -> None:
             name, task = str(payload.get("name")), str(payload.get("task") or "")
             conv.children[name] = task
-            conv.push({"type": "subagent_start", "name": payload.get("name"), "task": task[:200]})
+            conv.push({"type": "subagent_start", "name": payload.get("name"), "task": task[:600],
+                       "role": str(payload.get("role") or "")})
             if chat["kind"] != "group" or payload.get("parent") != "main":
                 return
             with conv.work_lock:
@@ -792,7 +1028,8 @@ class WebApp:
         def child_end(payload: Any) -> None:
             name = str(payload.get("name"))
             conv.children.pop(name, None)
-            conv.push({"type": "subagent_end", "name": payload.get("name"), "ok": bool(payload.get("ok"))})
+            conv.push({"type": "subagent_end", "name": payload.get("name"), "ok": bool(payload.get("ok")),
+                       "answer": str(payload.get("answer") or "")[:WORK_ANSWER_CHARS]})
             if chat["kind"] != "group":
                 return
             answer = str(payload.get("answer") or "")
@@ -811,6 +1048,7 @@ class WebApp:
 
         harness.ctx.on("subagent/start", child_start)
         harness.ctx.on("subagent/end", child_end)
+        harness.ctx.on("subagent/step", lambda info: conv.push({"type": "subagent_step", **info}))
         # Team-against-team halls: hosted here, joined from anywhere that can reach this address.
         harness.ctx.provide("halls", self.halls)
         harness.ctx.provide("host_url", lambda: self.host_url(conv))
@@ -845,28 +1083,16 @@ class WebApp:
             conv.provider = provider
         if logged and chat["kind"] == "group":
             restore_work(conv, logged)
-        if initial:
-            from .agent import SUMMARY_ACK, SUMMARY_PREFIX
-
-            first = next((m for m in initial if m["role"] == "user" and m.get("content")
-                          and not str(m["content"]).startswith(SUMMARY_PREFIX)), None)
-            conv.preview = str(first["content"])[:80] if first else ""
-            conv.title = session_summary(resume, principal_name(user))["title"] if resume else ""
-            if not conv.title and chat["kind"] in ("colleague", "group"):
-                # Its name is only held in memory when opened, so a restart would fall back to the first request.
-                conv.title = str(chat.get("name") or "")
-            for message in initial:
-                text = str(message.get("content") or "")
-                if message["role"] not in ("user", "assistant") or not text or text == SUMMARY_ACK:
-                    continue
-                if text.startswith(SUMMARY_PREFIX):
-                    conv.push({"type": "compacted", "reason": "history", "replaced": 0, "kept": 0,
-                               "summary": text[len(SUMMARY_PREFIX):]})
-                    continue
-                if message["role"] == "user":
-                    conv.requests += 1
-                conv.push({"type": "history", "role": message["role"], "text": text,
-                           "turn": conv.requests if message["role"] == "assistant" else None})
+        if logged:
+            own = [turn for turn in turns.split(logged) if not logged[turn.start].get("inherited")]
+            conv.requests = len(turns.split(logged))
+            conv.preview = own[0].text[:80] if own else ""
+            # A colleague's or group's name is only held in memory when opened, so after a restart it comes from the log.
+            conv.title = session_summary(session_id, principal_name(user))["title"] or (
+                str(chat.get("name") or "") if chat["kind"] in ("colleague", "group") else "")
+            conv.cut_off = turns.interrupted(logged)
+            for event in turns.replay(logged):
+                conv.push(event)
         with self.lock:
             self.conversations[conv_id] = conv
         return conv
@@ -893,10 +1119,12 @@ class WebApp:
 
     def send(self, conv: Conversation, text: str, images: list[str] | None = None,
              goal: dict[str, Any] | None = None, note: str | None = None, keep_work: bool = False,
-             work: Callable[[], str] | None = None) -> bool:
+             work: Callable[[], str] | None = None, resumable: bool = True, again: turns.Turn | None = None) -> bool:
         """keep_work: this request works on the members' results of the last one (integrating them again),
         so those pieces of work stay on the board instead of being cleared for a new request.
-        work: run this instead of the agent (a meeting opened from the plan page), shown as `text`."""
+        work: run this instead of the agent (a meeting opened from the plan page), shown as `text`.
+        resumable: a request cut off by a restart may be taken up again; False where the sender has its own way.
+        again: this is that request, going on."""
         with conv.cond:
             if conv.running:
                 return False
@@ -904,8 +1132,10 @@ class WebApp:
             conv.started_at = time.time()
         self.follow_models(conv)
         conv.preview = text[:80]
-        kept = conv.current_work() if keep_work else []
-        conv.requests += 1
+        kept = conv.current_work() if keep_work or again else []
+        conv.cut_off = None
+        if again is None:
+            conv.requests += 1
         turn = conv.requests
         session = conv.harness.ctx.optional("session")
         with conv.work_lock:
@@ -914,46 +1144,199 @@ class WebApp:
         for item in kept:
             if session:
                 session.append({"type": "work", **item})
-        conv.push({"type": "user", "text": text, "turn": turn, "images": len(images or []), "goal": bool(goal),
-                   "reminder": bool(note), "keep_work": bool(kept)})
+        if session:
+            session.append({"type": "turn-start", "turn": turn, "text": text, "pid": os.getpid(),
+                            "resumable": resumable and work is None and conv.chat["kind"] != "channel",
+                            **({"goal": goal} if goal else {}), **({"note": note} if note else {}),
+                            **({"attempt": int((again.opened or {}).get("attempt") or 0) + 1} if again else {})})
+        if again:
+            conv.push({"type": "resumed", "turn": turn})
+        else:
+            conv.push({"type": "user", "text": text, "turn": turn, "images": len(images or []), "goal": bool(goal),
+                       "reminder": bool(note), "keep_work": bool(kept)})
+        before = SessionLog.load(session.id, conv.user) if again and session else []
+        started = bool(again and before and turns.begun(before, again))
+        # What was made before the restart belongs to this request too.
+        asked = (turns.when(before[again.start]) if again and before else None) or conv.started_at or time.time()
 
         def run() -> None:
+            finished = False
             try:
                 cwd = conv.agent.options.cwd or os.getcwd()
-                attached, files, pictures = expand_mentions(text, cwd)
+                attached, files, pictures = expand_mentions(text, cwd, folder_roots(conv))
                 if files:
                     conv.push({"type": "attached", "files": files})
                 if work is not None:
                     answer = work()
                 elif goal is not None:
-                    answer = run_goal(conv.agent, text, int(goal.get("rounds") or 0) or 5, on_event=conv.push)
+                    answer = run_goal(conv.agent, text, int(goal.get("rounds") or 0) or 5, on_event=conv.push,
+                                      note=RESUME_NOTE if started else "")
+                elif started:
+                    answer = conv.agent.run(RESUME_TEXT, extra_context=RESUME_NOTE)
                 else:
                     extra = "\n\n".join(part for part in (note, attached) if part) or None
                     answer = conv.agent.run(text, extra_context=extra, images=(images or []) + pictures)
-                conv.push({"type": "done", "answer": answer, "usage": conv.usage(), "turn": turn})
+                spent = self._end_turn(conv, "stopped" if work is None and conv.agent.stop_requested else "done")
+                made = delivered(cwd, asked, answer)
+                if made:
+                    conv.push({"type": "files", "items": made})
+                    log = conv.harness.ctx.optional("session")
+                    if log:
+                        log.append({"type": "files", "items": made})
+                conv.push({"type": "done", "answer": answer, "usage": conv.usage(), "turn": turn, "spent": spent})
                 self.announce(conv, "done", answer)
                 self.plan_desk.task_finished(conv, turn, answer)
-                if not conv.title and (getattr(self.config, "sessions", None) or {}).get("auto_title", True):
-                    self._name(conv, text)
+                finished = True
             except Exception as error:  # noqa: BLE001 - surfaced to the browser
                 # An exception often repeats the URL or header that failed, which
                 # is exactly where a token would be.
                 detail = scrub(f"{type(error).__name__}: {error}")
-                conv.push({"type": "error", "message": detail, "usage": conv.usage()})
-                self.announce(conv, "error", detail)
-                self.plan_desk.task_finished(conv, turn, "", detail)
                 session = conv.harness.ctx.optional("session")
                 if session:
                     kind = "budget-stop" if isinstance(error, BudgetExceeded) else "error"
                     session.append({"type": kind, "message": detail[:500]})
+                self._end_turn(conv, "error")
+                conv.push({"type": "error", "message": detail, "usage": conv.usage()})
+                self.announce(conv, "error", detail)
+                self.plan_desk.task_finished(conv, turn, "", detail)
             finally:
                 with conv.cond:
                     conv.running = False
                     conv.children.clear()
                     conv.cond.notify_all()
+            # Naming asks the model once more; the next message must not have to wait for it.
+            if finished and not conv.title and (getattr(self.config, "sessions", None) or {}).get("auto_title", True):
+                self._name(conv, text)
 
         threading.Thread(target=run, name=f"xharness-web-{conv.id}", daemon=True).start()
         return True
+
+    def _end_turn(self, conv: Conversation, state: str) -> dict[str, Any] | None:
+        """Mark the request finished; returns what it took. While the server closes nothing is marked:
+        what fails then was cut off, not finished."""
+        session = conv.harness.ctx.optional("session")
+        if session is None or self._closing:
+            return None
+        session.append({"type": "turn-end", "state": state})
+        try:
+            return turns.spent(turns.timeline(SessionLog.load(session.id, conv.user))["turns"][-1])
+        except (OSError, IndexError):
+            return None     # the log could not be written; that was already reported
+
+    def branch(self, conv: Conversation, user: User | None, upto: int | None = None, side: str = "") -> Conversation:
+        """A new conversation that starts from this one's first `upto` requests (all by default).
+        `side` opens a side conversation with that as its first request."""
+        session = conv.harness.ctx.optional("session")
+        if session is None:
+            raise chats.ChatError("這台伺服器沒有保存交談，不能分支")
+        if side and conv.side_of:
+            raise chats.ChatError("側欄對話裡不能再開側欄對話")
+        logged = SessionLog.load(session.id, conv.user)
+        try:
+            kept = turns.branch(logged, upto)
+        except ValueError:
+            raise chats.ChatError("找不到要接續的那一則") from None
+        chat = dict(conv.chat)
+        if chat["kind"] == "channel":
+            chat = {"kind": "assistant"}
+        elif chat["kind"] == "group" and side:      # asking on the side is a word with the lead, not work for the group
+            lead = str(chat.get("lead") or (chat.get("members") or [""])[0])
+            chat = {"kind": "colleague", "name": lead, "colleague": lead}
+        if side:
+            kept = [{**event, "inherited": True} for event in kept if event.get("type") != "work"]
+        title = clean_title(side) if side else clean_title(f"{conv.title or conv.preview or '交談'}（分支）")
+        opened = {kind: conv.harness.ctx.optional(kind) for kind in ("folders", "machines")}
+        log = SessionLog(None, conv.user)
+        log.append(*({k: v for k, v in event.items() if k != "ts"} for event in logged if event.get("type") == "meta"),
+                   *([{"type": "chat", **chat}] if chat["kind"] != "assistant" else []), *kept,
+                   {"type": "branch", "of": conv.session_id, "title": conv.title or conv.preview, "turn": upto, "side": bool(side)},
+                   {"type": "access", "mode": conv.agent.options.approval_mode},
+                   *({"type": kind, "names": added.names} for kind, added in opened.items() if added is not None and added.names),
+                   {"type": "title", "title": title})
+        known = conv.provider == "auto" or conv.provider in self.config.providers
+        try:
+            made = self.create(resume=log.id, user=user, provider=conv.provider if known else None)
+        except Exception:
+            delete_session(log.id, conv.user)
+            raise
+        made.origin = conv.origin
+        if side:
+            self.send(made, side)
+        return made
+
+    def use_opened(self, conv: Conversation, kind: str, names: Any) -> list[str]:
+        """Which opened folders or machines this conversation may use, from its next request on."""
+        added = conv.harness.ctx.optional(kind)
+        if added is None:
+            raise FolderError("這台伺服器沒有開放這項功能。")
+        with conv.cond:
+            if conv.running:
+                raise FolderError("任務還在進行，等它結束再改。")
+            chosen = added.set(names)
+        conv.agent.refresh_system_prompt()
+        session = conv.harness.ctx.optional("session")
+        if session:
+            session.append({"type": kind, "names": chosen})
+        conv.push({"type": kind, "names": chosen})
+        return chosen
+
+    def folders(self, viewer: Any) -> dict[str, Any]:
+        """The folders this person may add; an administrator also sees where each is and who may use it."""
+        name, admin = principal_name(viewer), is_admin(viewer)
+        usable = [{"name": f.name, "write": f.write} for f in self.folder_store.list(name) if f.usable()]
+        return {"usable": usable, "admin": admin,
+                "all": [folder.public() for folder in self.folder_store.list()] if admin else []}
+
+    def machines(self, viewer: Any) -> dict[str, Any]:
+        """The machines this person may add; an administrator also sees where each is and who may use it."""
+        admin = is_admin(viewer)
+        return {"usable": [{"name": m.name, "write": m.run} for m in self.machine_store.list(principal_name(viewer))], "admin": admin,
+                "all": [machine.public() for machine in self.machine_store.list()] if admin else []}
+
+    def plugin_overview(self) -> dict[str, Any]:
+        """What the plugin page shows. Plugins written into xharness.toml are listed, not managed, here."""
+        return {"plugins": self.plugin_store.list(), "sources": self.plugin_store.sources(), "agents": self.outside_store.list(),
+                "configured": [{"id": str(row.get("id") or ""), "on": not row.get("disabled")} for row in self.config.plugins]}
+
+    def plugin_action(self, action: str, body: dict[str, Any], who: str) -> tuple[dict[str, Any], str]:
+        """One change from the plugin page: (the answer, what to write in the audit log)."""
+        store, plugin_id = self.plugin_store, str(body.get("id") or "")[:48]
+        if action == "market":
+            return store.market(), ""
+        if action in ("upload", "install"):
+            if action == "upload":
+                try:
+                    data = base64.b64decode(str(body.get("data") or ""), validate=True)
+                except ValueError:
+                    raise PluginError("檔案沒有完整傳上來，請再試一次。") from None
+                row = store.install(data, who, str(body.get("name") or "上傳的檔案")[:120])
+            else:
+                row = store.install_offer(str(body.get("source") or ""), plugin_id, str(body.get("version") or ""), who)
+            result: dict[str, Any] = {"plugin": row}
+            detail = f"{row['id']} {row['version']} {row['digest'][:16]}"
+        elif action in ("enable", "disable"):
+            store.set_enabled(plugin_id, action == "enable")
+            result, detail = {}, plugin_id
+        elif action == "remove":
+            store.remove(plugin_id)
+            result, detail = {}, plugin_id
+        elif action == "source-add":
+            detail = str(body.get("url") or "")[:200]
+            result = {"name": store.add_source(body.get("url"), check_ca_pem(body.get("ca_pem")))["name"]}
+        elif action == "source-remove":
+            detail = str(body.get("url") or "")[:200]
+            store.remove_source(str(body.get("url") or ""))
+            result = {}
+        elif action == "agent":
+            form = body.get("form") if isinstance(body.get("form"), dict) else {}
+            self.outside_store.save(plugin_id, form)
+            result, detail = {}, f"{plugin_id} {'開' if form.get('enabled') else '關'} {'可改' if form.get('write') else '只讀'}"
+        else:
+            raise PluginError("沒有這個動作。")
+        self.reset_tools()
+        if action in ("enable", "upload", "install"):
+            self.tools(None)        # loads it once now, so a plugin that will not start says so on this page
+        return {"ok": True, **result}, detail
 
     def _name(self, conv: Conversation, request: str) -> None:
         """Title the conversation from its first request, with its own model."""
@@ -1111,32 +1494,41 @@ class WebApp:
                 continue    # opened and left without a word
             rows[entry["id"]] = {"session": entry["id"], "conv": None, "chat": chat, "title": summary["title"],
                                  "last": summary["last"] or summary["preview"], "time": entry["mtime"],
-                                 "state": "idle", "pending": 0}
+                                 "state": "idle", "pending": 0, "side_of": summary["side_of"], "sides": [], "folder": summary["folder"]}
         with self.lock:
             live = [c for c in self.conversations.values() if c.user == owner]
         for conv in live:
             info = conv.summary()
             if conv.chat["kind"] == "assistant" and not conv.requests:
                 continue    # an empty new task is not a chat yet
-            row = rows.get(conv.session_id) or {"session": conv.session_id, "last": conv.preview}
+            row = rows.get(conv.session_id) or {"session": conv.session_id, "last": conv.preview, "side_of": conv.side_of, "sides": []}
             row.update({"conv": conv.id, "chat": conv.chat, "title": conv.title or row.get("title", ""),
                         "time": max(conv.last_activity, float(row.get("time") or 0)), "state": info["state"],
+                        "folder": next(iter(info["folders"]), ""),
                         "pending": len(info["pending_approvals"]) + len(info["pending_questions"])})
             last = next((e for e in reversed(conv.events) if e.get("type") in ("done", "user")), None)
             if last:
                 row["last"] = plain_line(last.get("answer") or last.get("text") or "")
             rows[conv.session_id] = row
+        for row in sorted(rows.values(), key=lambda r: float(r["time"] or 0)):
+            parent = rows.get(row["side_of"] or "")
+            if parent is not None:      # a side conversation waiting for the person shows on the one it belongs to
+                parent["sides"].append({k: row[k] for k in ("session", "conv", "title", "last", "state", "pending")})
+                parent["pending"] += row["pending"]
         talked = set()
         for row in rows.values():
             chat = row["chat"]
             row["section"] = chats.section_of(chat, colleagues)
+            if chat["kind"] == "assistant":
+                row["section"] = row.pop("folder", "") or row["section"]
             row["unread"] = row["time"] > seen.get(row["session"], 0) + 1 and row["state"] == "idle" and bool(row.get("last"))
             if chat["kind"] == "colleague":
                 talked.add(chat.get("colleague"))
                 row["colleague"] = colleagues.get(chat.get("colleague") or "")
             elif chat["kind"] == "group":
                 row["members"] = [colleagues.get(m) or {"name": m, "missing": True} for m in chats.people(chat)]
-        items = sorted(rows.values(), key=lambda r: (-int(r["pending"] > 0), -float(r["time"] or 0)))
+        items = sorted((r for r in rows.values() if not r["side_of"]),
+                       key=lambda r: (-int(r["pending"] > 0), -float(r["time"] or 0)))
         for name, info in colleagues.items():
             if name not in talked:
                 path = roles[name].path
@@ -1156,6 +1548,8 @@ class WebApp:
             raise chats.ChatError(f"一次刪除1到{MAX_DELETE_CHATS}段交談")
         owner = principal_name(viewer)
         ids = list(dict.fromkeys(str(s) for s in sessions))
+        ids += [entry["id"] for entry in SessionLog.list(owner)
+                if entry["id"] not in ids and session_summary(entry["id"], owner)["side_of"] in ids]
         with self.lock:
             live = [c for c in self.conversations.values() if c.user == owner and c.session_id in ids]
             if any(c.running for c in live):
@@ -1178,7 +1572,7 @@ class WebApp:
             spec = None
         else:
             raise chats.ChatError("不認得這種交談")
-        conv = self.create(user=owner, chat=spec)
+        conv = self.create(user=owner, chat=spec, access=str(body.get("access") or ""))
         if spec:
             conv.title = spec["name"]
             conv.push({"type": "chat", **spec})
@@ -1336,7 +1730,7 @@ class WebApp:
         """Every tool an agent here would get, grouped by source; the probe harness is
         built once. A restricted tier is shown its own list, not everyone's."""
         with self.lock:
-            convs = list(self.conversations.values())
+            convs = [c for c in self.conversations.values() if c.user == principal_name(user)]
         harness = convs[0].harness if convs else getattr(self, "_probe", None)
         if harness is None:
             harness = self.harness_factory(None)
@@ -1351,9 +1745,10 @@ class WebApp:
                 "server": tool.name.split("__")[1] if tool.name.startswith("mcp__") and tool.name.count("__") >= 2 else None,
             }
             for tool in registry.list()
+            if tool.offered is None or tool.offered()
         ]
         servers = []
-        for name in (getattr(self.config, "mcp_servers", None) or {}):
+        for name in (row["name"] for row in self.mcp_store.list(principal_name(user)) if row["enabled"]):
             count = sum(1 for item in items if item["server"] == name)
             servers.append({"name": name, "tools": count, "ok": count > 0})
         denied = set(getattr(user, "denied_tools", ()) or ())
@@ -1527,6 +1922,7 @@ class WebApp:
 
     def dispose(self) -> None:
         self._closing = True
+        self.terminals.shutdown()
         if self.superagent is not None:
             self.superagent.stop()
         with self.lock:
@@ -1547,13 +1943,13 @@ SECURITY_HEADERS = (
     ("X-Content-Type-Options", "nosniff"),
     ("Referrer-Policy", "no-referrer"),
     ("X-Frame-Options", "DENY"),
-    ("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()"),
+    ("Permissions-Policy", "camera=(), microphone=(self), geolocation=(), payment=(), usb=()"),
     ("Cross-Origin-Opener-Policy", "same-origin"),
     ("Cross-Origin-Embedder-Policy", "require-corp"),
     ("Cross-Origin-Resource-Policy", "same-origin"),
 )
 PAGE_CSP = (
-    "default-src 'self'; img-src 'self' data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+    "default-src 'self'; img-src 'self' data: blob:; media-src blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
     "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 )
 # JSON, errors and everything else that is not the page itself: nothing in them may load or run.
@@ -1590,10 +1986,15 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
             super().log_request(code, size)
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - stdlib signature
-            sys.stderr.write(f"[web] {self.address_string()} {format % args}\n")
+            # A sign-in to an MCP server comes back with its one-time code in the address.
+            line = re.sub(re.escape(MCP_CALLBACK) + r"\?\S*", MCP_CALLBACK, format % args)
+            sys.stderr.write(f"[web] {self.address_string()} {line}\n")
 
         # --- helpers -------------------------------------------------------
         def _json(self, status: int, payload: Any, cookie: str | None = None) -> None:
+            language = self._language()
+            if language:
+                payload = lang.reply(payload, language)
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1604,8 +2005,12 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
             self.end_headers()
             self.wfile.write(body)
 
+        def _language(self) -> str:
+            return lang.chosen(self.headers.get("Cookie") or "")
+
         def _html(self, body: str) -> None:
-            data = body.encode("utf-8")
+            language = self._language()
+            data = (lang.page(body, language) if language else body).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
@@ -1704,6 +2109,12 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
             self._json(403, {"error": "administrator only"})
             return False
 
+        def _work(self) -> workroutes.Work | None:
+            if self.principal == NODE:
+                self._json(403, {"error": "只給登入的人使用"})
+                return None
+            return workroutes.Work(app, self, principal_name(self.principal), is_admin(self.principal))
+
         def _body(self, limit: int = MAX_BODY_BYTES) -> dict[str, Any] | None:
             length = int(self.headers.get("Content-Length") or 0)
             if length > limit:
@@ -1733,12 +2144,26 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                     return
                 self._html(INDEX_HTML)
                 return
+            if url.path == MCP_CALLBACK:
+                # The page signs in as usual and hands the code over itself: after the detour through the
+                # other site the SameSite cookie is not on this request, so nobody is known here yet.
+                self._html(INDEX_HTML)
+                return
             if parts in (["favicon.svg"], ["favicon.ico"]):
                 data = FAVICON_SVG.encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "image/svg+xml")
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if len(parts) == 2 and parts[0] == "ui" and parts[1] in workroutes.ASSETS:
+                data = workroutes.asset(parts[1])
+                self.send_response(200)
+                self.send_header("Content-Type", workroutes.ASSETS[parts[1]])
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "public, max-age=3600")
                 self.end_headers()
                 self.wfile.write(data)
                 return
@@ -1757,6 +2182,11 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
             ticket = (query.get("ticket") or [None])[0]
             if not self._guard(sse_ticket=ticket):
                 return
+            if len(parts) > 1 and parts[1] in workroutes.AREAS:
+                work = self._work()
+                if work:
+                    work.get(parts[1], parts[2:], query)
+                return
             if parts[1:] == ["meta"]:
                 try:
                     resolved = resolve_sandbox(getattr(app.config, "sandbox", None))
@@ -1769,6 +2199,7 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                     "model": app.config.provider["model"],
                     "base_url": app.config.provider["base_url"],
                     "approval": app.approval_mode,
+                    "access_modes": app.access_modes(),
                     "sandbox": sandbox,
                     "auth": bool(token),
                     "identity": app.users.enabled,
@@ -1811,7 +2242,10 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 return
             if parts[1:] == ["workspace", "files"]:
                 root = workspace.ensure(principal_name(self.principal)) or os.getcwd()
-                self._json(200, list_files(root, (query.get("q") or [""])[0][:100]))
+                wanted = (query.get("folders") or [""])[0].split(",")
+                roots = {f.name: f.path for f in app.folder_store.list(principal_name(self.principal))
+                         if f.name in wanted and f.usable()}
+                self._json(200, list_files(root, (query.get("q") or [""])[0][:100], folders=roots))
                 return
             if parts[1:] == ["models"]:
                 self._json(200, app.models(self.principal))
@@ -1890,6 +2324,25 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                     return
                 self._json(200, app.channel_overview())
                 return
+            if parts[1:] == ["folders"]:
+                self._json(200, app.folders(self.principal))
+                return
+            if parts[1:] == ["machines"]:
+                self._json(200, app.machines(self.principal))
+                return
+            if parts[1:] == ["plugins"]:
+                if self._admin_only():
+                    try:
+                        self._json(200, app.plugin_overview())
+                    except (PluginError, OutsideError) as error:
+                        self._json(500, {"error": str(error)})
+                return
+            if parts[1:] == ["mcp"]:
+                try:
+                    self._json(200, app.mcp_overview(self.principal))
+                except McpStoreError as error:
+                    self._json(500, {"error": str(error)})
+                return
             if parts[1:] == ["model-providers"]:
                 if not self._admin_only():
                     return
@@ -1943,6 +2396,16 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                     viewer=self.principal,
                 ))
                 return
+            if len(parts) == 4 and parts[1] == "conversations" and parts[3] == "timeline":
+                conv = app.get(parts[2])
+                if conv is None or not app.visible(conv, self.principal):
+                    self._json(404, {"error": "no such conversation"})
+                    return
+                try:
+                    self._json(200, turns.timeline(SessionLog.load(conv.session_id, conv.user)))
+                except FileNotFoundError:
+                    self._json(200, {"turns": [], "todos": []})
+                return
             if len(parts) == 4 and parts[1] == "conversations" and parts[3] == "events":
                 conv = app.get(parts[2])
                 if conv is None or not app.visible(conv, self.principal):
@@ -1962,6 +2425,7 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
             self.send_header("Cache-Control", "no-store")
             self.send_header("Connection", "close")
             self.end_headers()
+            language = self._language()
             try:
                 while True:
                     events = conv.wait(after, timeout=15)
@@ -1971,7 +2435,7 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                         continue
                     for event in events:
                         after = event["seq"]
-                        payload = json.dumps(event, ensure_ascii=False)
+                        payload = json.dumps(lang.event(event, language) if language else event, ensure_ascii=False)
                         self.wfile.write(f"id: {after}\ndata: {payload}\n\n".encode("utf-8"))
                     self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, OSError):
@@ -1997,23 +2461,37 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 if self._guard() and self._admin_only():
                     self._tls_inspect()
                 return
+            if parts[1:] == ["speech", "listen"]:
+                work = self._work() if self._guard() else None
+                if work:
+                    work.listen()
+                return
             if parts[1] == "plans" and parts[-1] == "files" and len(parts) == 6:
                 if self._guard():
                     self._plan_upload(parts[2], parts[4])
                 return
             is_message = len(parts) == 4 and parts[1] == "conversations" and parts[3] == "messages"
-            if is_message and not self._guard():
+            is_plugin = parts[1:] == ["plugins"]
+            if (is_message or is_plugin) and not self._guard() or is_plugin and not self._admin_only():
                 return
-            body = self._body(MAX_MESSAGE_BYTES if is_message else MAX_BODY_BYTES)
+            body = self._body(MAX_MESSAGE_BYTES if is_message or is_plugin else MAX_BODY_BYTES)
             if body is None:
                 return
             if parts[1:] == ["login"]:
                 self._login(body)
                 return
+            if tuple(parts[1:]) in workroutes.OPEN:
+                workroutes.phone(app, self, parts[2], body, token)
+                return
             if len(parts) == 4 and parts[1] == "halls":
                 self._hall("POST", parts[2], parts[3], body, {})
                 return
-            if not is_message and not self._guard():
+            if not (is_message or is_plugin) and not self._guard():
+                return
+            if len(parts) > 2 and parts[1] in workroutes.AREAS:
+                work = self._work()
+                if work:
+                    work.post(parts[1], parts[2:], body)
                 return
             if parts[1:] == ["logout"]:
                 app.users.revoke(self._presented())
@@ -2036,6 +2514,18 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 if not self._admin_only():
                     return
                 self._manage_channel(body)
+                return
+            if parts[1:] == ["mcp"]:
+                self._manage_mcp(body)
+                return
+            if parts[1:] == ["folders"]:
+                self._manage_opened("folder", app.folder_store, body)
+                return
+            if parts[1:] == ["machines"]:
+                self._manage_opened("machine", app.machine_store, body)
+                return
+            if is_plugin:
+                self._manage_plugins(body)
                 return
             if parts[1:] == ["model-providers"]:
                 if not self._admin_only():
@@ -2148,7 +2638,9 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 owner = self.principal if isinstance(self.principal, User) else None
                 try:
                     conv = app.create(str(resume) if resume else None, user=owner,
-                                      provider=str(body["provider"]) if body.get("provider") else None)
+                                      provider=str(body["provider"]) if body.get("provider") else None,
+                                      access=str(body["access"]) if body.get("access") else None,
+                                      **{kind: body[kind] if isinstance(body.get(kind), list) else None for kind in ("folders", "machines")})
                 except Exception as error:  # noqa: BLE001 - reported to the caller
                     self._json(400, {"error": str(error)})
                     return
@@ -2178,6 +2670,9 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                         self._json(409, {"error": "conversation is busy"})
                         return
                     self._json(202, {"ok": True})
+                    return
+                if parts[3] in ("branch", "resume", "folders", "machines"):
+                    self._continue(conv, parts[3], body)
                     return
                 if parts[3] == "approvals":
                     ok = app.approve(conv, str(body.get("id") or ""), bool(body.get("allow")))
@@ -2210,6 +2705,13 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                         self._json(404, {"error": "unknown command"})
                         return
                     self._json(200, {"ok": result.ok, "text": result.text, "action": result.action, "data": result.data})
+                    return
+                if parts[3] == "access":
+                    mode = str(body.get("mode") or "")
+                    ok = app.set_access(conv, mode)
+                    if ok:
+                        app.users.audit("access-mode", principal_name(self.principal) or "operator", True, mode)
+                    self._json(200 if ok else 400, {"ok": ok} if ok else {"error": "這台伺服器不開放這種存取方式。"})
                     return
                 if parts[3] == "model":
                     result = app.command(conv, "/model " + str(body.get("provider") or ""), self.principal)
@@ -2302,15 +2804,17 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
             else:
                 self._json(200, result)
 
-        def _download(self, item: Download) -> None:
-            ascii_name = "".join(ch if ch.isascii() and (ch.isalnum() or ch in "._-") else "_" for ch in item.name)
+        def _download_head(self, name: str, kind: str, size: int) -> None:
+            ascii_name = "".join(ch if ch.isascii() and (ch.isalnum() or ch in "._-") else "_" for ch in name)
             self.send_response(200)
-            self.send_header("Content-Type", item.kind)
-            self.send_header("Content-Disposition",
-                             f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(item.name)}")
-            self.send_header("Content-Length", str(len(item.data)))
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Disposition", f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}")
+            self.send_header("Content-Length", str(size))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
+
+        def _download(self, item: Download) -> None:
+            self._download_head(item.name, item.kind, len(item.data))
             self.wfile.write(item.data)
 
         def _plan_upload(self, plan_id: str, step_id: str) -> None:
@@ -2456,7 +2960,7 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 # user" would tell an attacker which names exist.
                 self._json(401, {"error": detail if "try again" in detail else "登入失敗，請確認帳號與密碼"})
                 return
-            issued = app.users.issue(user)
+            issued = app.users.issue(user, device_name(self.headers.get("User-Agent") or ""))
             self._json(200, {"token": issued, "user": user.public()}, cookie=self._session_cookie(issued))
 
         def _manage_user(self, body: dict[str, Any]) -> None:
@@ -2478,6 +2982,10 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                     return
                 if action == "disable":
                     ok = app.users.remove(name)
+                    if ok:
+                        app.mcp_store.forget_person(name)
+                        for session in app.terminals.mine(name):
+                            app.terminals.close(session)
                     self._json(200 if ok else 404, {"ok": ok})
                     return
             except ValueError as error:
@@ -2531,6 +3039,147 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 self._json(400, {"error": scrub(error)})
                 return
             self._json(400, {"error": "action must be save, enable, disable, delete, test, authorize or import"})
+
+        def _continue(self, conv: Conversation, action: str, body: dict[str, Any]) -> None:
+            """Branch a conversation, ask beside it, take up cut-off work, or choose its folders and machines."""
+            who = principal_name(self.principal)
+            if conv.user != who:
+                self._json(403, {"error": "只有這段交談的主人可以這樣做。"})
+                return
+            owner = self.principal if isinstance(self.principal, User) else None
+            try:
+                if action == "resume":
+                    ok = app.resume_turn(conv)
+                    self._json(202 if ok else 409, {"ok": ok} if ok else {"error": "沒有中斷的工作可以接著做。"})
+                elif action in ("folders", "machines"):
+                    names = app.use_opened(conv, action, body.get("names"))
+                    app.users.audit(f"{action}-use", who or "operator", True, "、".join(names))
+                    self._json(200, {"ok": True, "names": names})
+                else:
+                    side = str(body.get("text") or "").strip() if body.get("side") else ""
+                    if body.get("side") and not side:
+                        raise chats.ChatError("請寫要在側欄問什麼")
+                    turn = body.get("turn")
+                    made = app.branch(conv, owner, turn if type(turn) is int else None, side)
+                    self._json(201, made.summary())
+            except (FolderError, chats.ChatError) as error:
+                self._json(400, {"error": str(error)})
+            except (ValueError, OSError) as error:
+                self._json(400, {"error": scrub(error)})
+
+        def _manage_plugins(self, body: dict[str, Any]) -> None:
+            action, who = str(body.get("action") or "")[:20], principal_name(self.principal) or "operator"
+            try:
+                result, detail = app.plugin_action(action, body, who)
+            except (PluginError, OutsideError, ModelError, OSError) as error:
+                app.users.audit(f"plugin-{action}", who, False, f"{str(body.get('id') or body.get('url') or '')[:80]} {scrub(error)}"[:200])
+                self._json(400, {"error": scrub(error)})
+                return
+            if detail:
+                app.users.audit(f"plugin-{action}", who, True, detail)
+            self._json(200, result)
+
+        def _manage_opened(self, kind: str, store: Any, body: dict[str, Any]) -> None:
+            """Open, change or close a folder or a machine; for a machine also try it and confirm its host key."""
+            if not self._admin_only():
+                return
+            action, who = str(body.get("action") or ""), principal_name(self.principal) or "operator"
+            form = body.get(kind) if isinstance(body.get(kind), dict) else {}
+            name, result = str(form.get("name") or body.get("name") or "")[:40], {"ok": True}
+            try:
+                if action == "save":
+                    saved = store.save(form, str(body.get("replace") or ""))
+                    what = f"{saved.path} {'可寫' if saved.write else '唯讀'}" if kind == "folder" else \
+                        f"{saved.host}:{saved.dir} {'可執行' if saved.run else '只能看'}"
+                    detail = f"{saved.name} {what} {'、'.join(saved.users) or '所有人'}"
+                elif action == "delete":
+                    store.delete(name)
+                    detail = name
+                elif kind == "machine" and action in ("test", "keys", "trust"):
+                    machine = next((m for m in store.list() if m.name == name), None)
+                    if machine is None:
+                        raise FolderError("找不到這台機器，可能已經被移除。")
+                    detail = f"{machine.name} {machine.host}"
+                    if action == "test":
+                        result["hostname"] = try_out(machine)
+                    elif action == "keys":
+                        keys = host_keys(machine)
+                        result.update({key: keys[key] for key in ("fingerprints", "known", "changed")})
+                    else:
+                        prints = [str(p) for p in body.get("fingerprints") or []][:10]
+                        trust_host(machine, prints)
+                        detail += " " + " ".join(prints)
+                else:
+                    self._json(400, {"error": "unknown action"})
+                    return
+            except (FolderError, OSError) as error:
+                app.users.audit(f"{kind}-{action}", who, False, f"{name} {scrub(error)}"[:200])
+                self._json(400, {"error": scrub(error)})
+                return
+            app.users.audit(f"{kind}-{action}", who, True, detail[:200])
+            self._json(200, result)
+
+        def _manage_mcp(self, body: dict[str, Any]) -> None:
+            """MCP servers: everybody signs in and out as themselves, administrators change the list."""
+            action, name = str(body.get("action") or ""), str(body.get("name") or "")[:40]
+            who, owner, store = principal_name(self.principal) or "operator", principal_name(self.principal), app.mcp_store
+            if action not in ("signin", "finish", "signout") and not self._admin_only():
+                return
+            try:
+                if action == "signin":
+                    self._json(200, {"url": app.mcp_sign_in(name, owner, self._own_origin(body.get("origin")))})
+                    return
+                if action == "finish":
+                    name = app.mcp_finish(owner, body)
+                    result: dict[str, Any] = {"ok": True, "name": name}
+                elif action == "signout":
+                    store.sign_out(name, owner)
+                    result = {"ok": True}
+                elif action in ("create", "update"):
+                    form = body.get("server") if isinstance(body.get("server"), dict) else {}
+                    token = body.get("token")
+                    store.save(name, form, who, create=action == "create", token=None if token is None else str(token),
+                               headers=body.get("headers"))
+                    result = {"ok": True}
+                elif action == "connect":
+                    picked = form_of(name)
+                    if picked is None or picked["auth"] == "token":
+                        raise McpStoreError("這個服務要先填金鑰，請用「新增伺服器」。")
+                    store.save(name, picked, who, create=True)
+                    result = {"ok": True}
+                elif action in ("enable", "disable"):
+                    store.set_enabled(name, action == "enable")
+                    result = {"ok": True}
+                elif action == "delete":
+                    store.delete(name)
+                    result = {"ok": True}
+                elif action == "test":
+                    tools = store.test(name, owner)
+                    result = {"ok": True, "tools": [{"name": str(t["name"]), "description": str(t.get("description") or "")[:300],
+                                                     "read_only": bool((t.get("annotations") or {}).get("readOnlyHint"))} for t in tools]}
+                elif action == "check":
+                    form = body.get("server") if isinstance(body.get("server"), dict) else {}
+                    self._json(200, {"sign_in": needs_sign_in(clean_server_url(form.get("url")), str(form.get("ca_pem") or ""))})
+                    return
+                elif action == "import":
+                    result = app.mcp_import(body, who)
+                else:
+                    self._json(400, {"error": "action must be signin, finish, signout, create, update, enable, disable, "
+                                              "delete, test, check or import"})
+                    return
+                app.reset_tools()
+                app.users.audit(f"mcp-{action}", who, True, name or ",".join(result.get("added") or []))
+                self._json(200, result)
+            except (McpStoreError, McpError, ChannelError, OSError, ValueError) as error:
+                app.users.audit(f"mcp-{action}", who, False, f"{name} {scrub(error)}"[:200])
+                self._json(400, {"error": scrub(error)})
+
+        def _own_origin(self, value: Any) -> str:
+            """The address this page is open at, as it says itself, accepted only when it is the one it reached us by."""
+            parts = urlsplit(str(value or ""))
+            if parts.scheme not in ("http", "https") or parts.netloc.lower() != (self.headers.get("Host") or "").strip().lower():
+                raise McpStoreError("網址對不上這台伺服器，請重新整理頁面再試。")
+            return f"{parts.scheme}://{parts.netloc}"
 
         def _manage_model(self, body: dict[str, Any]) -> None:
             action = str(body.get("action") or "")
@@ -2592,6 +3241,16 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                                     f"雲端模型{'開放' if saved['cloud_enabled'] else '關閉'}；拒絕來源{','.join(saved['deny_origins']) or '無'}")
                     self._json(200, saved)
                     return
+                if action == "auxiliary":
+                    slot = str(body.get("slot") or "")
+                    if slot not in SLOTS or (name and name not in app.config.providers):
+                        raise ModelError("沒有這件雜務或這個模型。")
+                    if slot in (getattr(app.config, "auxiliary", None) or {}):
+                        raise ModelError("這件雜務的模型由設定檔[auxiliary]決定，網頁上不能改。")
+                    store.set_auxiliary(slot, name)
+                    app.users.audit("model-auxiliary", who, True, f"{slot} {name or '跟著交談'}")
+                    self._json(200, {"ok": True})
+                    return
                 if action == "test":
                     ok, text, ms = chat_test(store.entry(name))
                     saved = store.record_test(name, ok, ms, scrub(text))
@@ -2614,7 +3273,7 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 app.users.audit(f"model-{action or 'unknown'}", who, False, f"{name} {scrub(error)}"[:200])
                 self._json(400, {"error": scrub(error)})
                 return
-            self._json(400, {"error": "action must be create, update, key, restore_key, enable, disable, delete, settings, test or probe"})
+            self._json(400, {"error": "action must be create, update, key, restore_key, enable, disable, delete, settings, auxiliary, test or probe"})
 
     return Handler
 
@@ -2649,6 +3308,7 @@ def start_server(
         app.start_channels()
         app.start_reminders()
         app.start_superagent()
+        app.start_resuming()
     elif bare not in LOOPBACK_HOSTS:
         # A second listener on the same app (the desktop window also serving as a
         # fleet node): the security page must report the exposed binding, not the
@@ -2760,7 +3420,7 @@ document.documentElement.dataset.theme=t||'light';})();
   --brand:#bf181f;--brand-hi:#e0484f;--brand-dk:#9c1218;
   --bg:#f3f5f8;--surface:#ffffff;--surface-2:#eef1f5;--surface-3:#e1e7ed;
   --ink:#16202a;--ink-2:#3d4b56;--ink-3:#44525e;
-  --tint:rgba(191,24,31,.08);--tint-2:rgba(191,24,31,.16);
+  --tint:rgba(191,24,31,.08);--tint-2:rgba(191,24,31,.16);--brand-fill:#bf181f;--step:#e8f1fb;
   --ok:#2e7d32;--ok-tint:rgba(46,125,50,.12);--warn:#a85f05;--warn-tint:rgba(217,119,6,.13);
   --add-bg:rgba(46,125,50,.11);--add-ink:#1f6a24;--del-bg:rgba(191,24,31,.08);--del-ink:#9c1218;
   --sep:rgba(22,32,42,.09);
@@ -2776,7 +3436,7 @@ document.documentElement.dataset.theme=t||'light';})();
   --brand:#e0484f;--brand-dk:#bf181f;
   --bg:#0e1a22;--surface:#15242e;--surface-2:#1b2d38;--surface-3:#233844;
   --ink:#e8eef3;--ink-2:#b7c3cc;--ink-3:#b8c2ce;
-  --tint:rgba(224,72,79,.14);--tint-2:rgba(224,72,79,.24);
+  --tint:rgba(224,72,79,.14);--tint-2:rgba(224,72,79,.24);--brand-fill:#bf181f;--step:rgba(57,135,229,.18);
   --ok:#7bc47f;--ok-tint:rgba(46,125,50,.24);--warn:#e0a052;--warn-tint:rgba(217,119,6,.2);
   --add-bg:rgba(46,125,50,.22);--add-ink:#9ad99d;--del-bg:rgba(224,72,79,.17);--del-ink:#ffa2a5;
   --sep:rgba(255,255,255,.07);
@@ -2821,6 +3481,7 @@ svg.i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stro
 .tab .cnt{font-size:15px;font-weight:700;background:var(--brand);color:#fff;border-radius:99px;padding:0 7px;line-height:20px}
 .tab .cnt[hidden]{display:none}
 .grow{flex:1}
+#model-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .modelchip{display:flex;align-items:center;gap:8px;font-size:15px;color:var(--ink-2);padding:6px 12px;border-radius:99px;background:var(--surface-2);
   max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-right:4px}
 .live{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none;box-shadow:0 0 0 3px var(--ok-tint)}
@@ -2842,42 +3503,19 @@ svg.i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stro
 .meter{height:5px;border-radius:99px;background:var(--surface-3);overflow:hidden;margin-top:6px}
 .meter i{display:block;height:100%;background:var(--brand);border-radius:99px}
 
-/* ---- the app frame: drawer | work | review -------------------------------- */
+/* ---- the app frame: rail | work | panel -------------------------------- */
 .app{position:fixed;inset:var(--top) 0 0 0;display:flex}
-/* Both panels float over the page as rounded cards and start closed: a docked
-   full-height column is the fixed-sidebar layout this product does not use,
-   and it left the page lopsided (panel on one side, empty band on the other). */
-.drawer,.review{position:fixed;top:calc(var(--top) + 10px);bottom:12px;z-index:35;background:var(--surface);border-radius:20px;
-  box-shadow:var(--shadow);display:flex;flex-direction:column;min-height:0;transition:transform .34s var(--ease),visibility .34s}
-.drawer{width:min(340px,calc(100vw - 24px));transform:translateX(calc(-100% - 24px - var(--rail-w,0px)));visibility:hidden}
-.review{right:12px;width:min(480px,calc(100vw - 24px));transform:translateX(calc(100% + 24px));visibility:hidden}
-body.drawer-open .drawer,body.review-open .review{transform:none;visibility:visible}
-.work{flex:1;min-width:0;display:flex;min-height:0}
-/* On a wide screen an open panel moves the column aside instead of covering it;
-   the column stays centred in the space that is left. */
-.conv{transition:padding .34s var(--ease)}
-@media (min-width:1280px){
-  body.drawer-open.view-chat .conv{padding-left:364px}
-  body.review-open.view-chat .conv{padding-right:504px}
-}
-.pane-head{display:flex;align-items:center;gap:8px;padding:14px 14px 8px 18px}
-.pane-head h2{margin:0;font-size:16px;flex:1}
-.pane-body{flex:1;overflow-y:auto;padding:4px 12px 18px;min-height:0}
-
-/* ---- drawer: tasks --------------------------------------------------------- */
-.newtask{display:flex;align-items:center;gap:8px;margin:0 12px 10px;padding:10px 14px;border-radius:12px;border:0;cursor:pointer;
-  background:var(--brand);color:#fff;font-weight:700;font-size:15px;box-shadow:var(--shadow-xs);transition:background .2s}
+/* The right column sits beside the conversation and is gone until a tab is opened in it. */
+.review{position:relative;flex:none;width:min(var(--panel-w,560px),calc(100% - 420px));background:var(--surface);border-left:1px solid var(--sep);
+  display:none;flex-direction:column;min-height:0}
+body.review-open .review{display:flex}
+.work{flex:1;min-width:0;display:flex;min-height:0;position:relative}
+/* ---- the work area's left side ------------------------------------------------- */
+.newtask{display:none;align-items:center;justify-content:center;gap:8px;min-height:40px;margin:0 0 8px;padding:0 14px;border-radius:12px;border:0;cursor:pointer;
+  background:var(--brand-fill);color:#fff;font:inherit;font-weight:700;font-size:16px;white-space:nowrap;transition:background .2s}
 .newtask:hover{background:var(--brand-dk)}
-.search{display:flex;align-items:center;gap:8px;margin:0 12px 6px;padding:8px 12px;border-radius:11px;background:var(--surface-2);color:var(--ink-3)}
+.search{display:flex;align-items:center;gap:8px;margin:0 0 6px;padding:8px 12px;border-radius:11px;background:var(--surface-2);color:var(--ink-3)}
 .search input{flex:1;min-width:0;border:0;outline:none;background:transparent;font:inherit;font-size:15px;color:var(--ink)}
-.grp{font-size:15px;font-weight:700;letter-spacing:.06em;color:var(--ink-3);padding:14px 10px 4px}
-.task{display:flex;gap:10px;align-items:flex-start;padding:9px 10px;border-radius:11px;cursor:pointer;transition:background .15s}
-.task:hover{background:var(--surface-2)}
-.task.active{background:var(--tint)}
-.task .dot{margin-top:8px}
-.task .tt{font-size:15px;line-height:1.45;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-.task .tm{font-size:15px;color:var(--ink-3)}
-.task .tb{flex:1;min-width:0}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--ink-3);opacity:.5;flex:none;display:inline-block}
 .dot.running{background:var(--brand);opacity:1;animation:blink 1.1s steps(2) infinite}
 .dot.waiting{background:var(--warn);opacity:1}
@@ -2885,8 +3523,8 @@ body.drawer-open .drawer,body.review-open .review{transform:none;visibility:visi
 .muted{color:var(--ink-3);font-size:15px;padding:10px}
 
 /* ---- conversation column ---------------------------------------------------- */
-.conv{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}
-.conv-head{display:flex;align-items:center;gap:10px;padding:10px 24px;min-height:54px;width:100%;max-width:var(--col);margin:0 auto}
+.conv{position:relative;flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}
+.conv-head{container-type:inline-size;min-width:0;display:flex;align-items:center;gap:10px;padding:10px 24px;min-height:54px;width:100%;max-width:var(--col);margin:0 auto}
 .conv-head .title{font-weight:700;font-size:16px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .conv-head .use{font-size:15px;color:var(--ink-3);white-space:nowrap}
 .pill{display:inline-flex;align-items:center;gap:6px;font-size:15px;font-weight:700;padding:3px 10px;border-radius:99px;white-space:nowrap;background:var(--surface-2);color:var(--ink-2)}
@@ -2953,6 +3591,24 @@ body:not(.landing) .landing{display:none}
 .step-detail .cap{font-size:15px;color:var(--ink-3);margin:6px 0 4px}
 .pre{background:var(--code-bg);color:var(--code-ink);border-radius:10px;padding:10px 12px;font:14px/1.55 var(--mono);white-space:pre-wrap;word-break:break-word;max-height:300px;overflow:auto;margin:0}
 
+/* what each agent of a conversation is doing */
+.mcard{margin:12px 0;border-radius:15px;background:var(--surface);box-shadow:var(--shadow-xs);animation:rise .3s var(--ease)}
+.mc-head{width:100%;display:flex;align-items:center;gap:10px;padding:10px 14px;border:0;background:transparent;font:inherit;text-align:left;color:var(--ink);cursor:pointer}
+.mc-who{flex:1;min-width:0}
+.mc-who b{display:block;font-size:16px;line-height:1.3}
+.mc-now{display:block;font-size:15px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mc-tm{font-size:15px;color:var(--ink-2);white-space:nowrap;font-variant-numeric:tabular-nums}
+.mc-body{padding:0 14px 12px;max-height:380px;overflow-y:auto;overscroll-behavior:contain}
+.mcard.closed .mc-body{display:none}
+.mc-task{font-size:15px;color:var(--ink-2);background:var(--surface-2);border-radius:11px;padding:8px 12px;white-space:pre-wrap;word-break:break-word;max-height:110px;overflow-y:auto}
+.mc-say{font-size:16px;margin:8px 0}
+.mc-result{background:var(--surface-2);border-radius:11px;padding:8px 14px;margin-top:10px}
+.nowbar{display:flex;flex-wrap:wrap;gap:6px 18px;max-width:calc(var(--col) - 48px);margin:0 auto 8px;padding:8px 14px;border-radius:13px;background:var(--surface);box-shadow:var(--shadow-xs);font-size:15px;color:var(--ink-2)}
+.nowbar>span{display:flex;align-items:center;gap:8px;min-width:0;max-width:100%}
+.nowbar b{color:var(--ink);white-space:nowrap}
+.nowbar .do{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nowbar .t{white-space:nowrap;font-variant-numeric:tabular-nums}
+
 /* diffs */
 .diff{font:14px/1.6 var(--mono);border-radius:11px;background:var(--surface-2);overflow:auto;max-height:340px}
 .diff div{padding:0 12px;white-space:pre;min-width:max-content}
@@ -3011,7 +3667,6 @@ body:not(.landing) .landing{display:none}
 .qfile{display:flex;align-items:center;gap:6px;font-size:15px;padding:3px 6px 3px 10px;border-radius:99px;background:var(--surface-2);color:var(--ink-2)}
 .qfile button{border:0;background:transparent;color:var(--ink-3);cursor:pointer;width:20px;height:20px;border-radius:50%;display:grid;place-items:center}
 .qfile button:hover{color:var(--brand);background:var(--tint)}
-.modepill{font-size:15px;color:var(--ink-3);padding:4px 10px;border-radius:99px;background:var(--surface-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sendbtn{width:38px;height:38px;border-radius:12px;border:0;cursor:pointer;background:var(--brand);color:#fff;display:grid;place-items:center;flex:none;transition:background .2s,transform .15s}
 .sendbtn:hover{background:var(--brand-dk)}
 .sendbtn:disabled{opacity:.4;cursor:not-allowed}
@@ -3036,6 +3691,34 @@ body:not(.landing) .landing{display:none}
 .summary-box{margin:8px 0 0;font-size:15px;color:var(--ink-2);background:var(--surface-2);border-radius:12px;padding:10px 14px}
 /* under each reply: copy and rate */
 .replybar{display:flex;align-items:center;gap:2px;margin:-4px 0 8px}
+.replybar .spent{margin-left:6px;border:0;background:transparent;font:inherit;font-size:15px;color:var(--ink-3);cursor:pointer;padding:3px 8px;border-radius:9px;text-align:left}
+.replybar .spent:hover{background:var(--surface-2);color:var(--ink)}
+.m-note .btn{margin-left:8px}
+.ask-sel{position:fixed;z-index:60;box-shadow:var(--shadow)}
+#rv-side{display:flex;flex-direction:column;gap:8px;overflow:hidden;padding-bottom:12px}
+.side-tabs{display:flex;gap:6px;overflow-x:auto;flex:none;padding-bottom:2px}
+.side-tabs button{flex:none;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:0;border-radius:99px;padding:5px 12px;font:inherit;font-size:15px;cursor:pointer;background:var(--surface-2);color:var(--ink-2)}
+.side-tabs button.on{background:var(--tint);color:var(--ink);font-weight:700}
+.side-tabs .dot{display:inline-block;margin-left:6px}
+.side-bar{display:flex;gap:10px;flex:none}
+.side-thread{flex:1;min-height:0;overflow-y:auto;padding:0 4px}
+.side-box{flex:none;display:flex;align-items:flex-end;gap:6px;background:var(--surface-2);border-radius:16px;padding:6px 6px 6px 14px}
+.side-box:focus-within{box-shadow:0 0 0 3px var(--tint-2)}
+.side-box textarea{flex:1;min-width:0;border:0;outline:none;background:transparent;resize:none;font:inherit;font-size:16px;line-height:1.5;color:var(--ink);padding:7px 0;max-height:160px}
+.side-box textarea::placeholder{color:var(--ink-3)}
+.tl-todo,.tl-turn{background:var(--surface-2);border-radius:14px;padding:12px 14px;margin-bottom:10px;font-size:15px}
+.tl-bar{height:6px;border-radius:99px;background:var(--surface-3);overflow:hidden;margin:5px 0}
+.tl-bar i{display:block;height:100%;border-radius:99px;background:#2563eb}
+.tl-todo .tl-bar i{background:#059669}.tl-s.tool .tl-bar i{background:#7c3aed}.tl-s.compaction .tl-bar i{background:#d97706}.tl-s.bad .tl-bar i{background:#dc2626}
+.tl-do{display:flex;gap:10px;padding:3px 0}.tl-do .st{flex:none;width:52px;color:var(--ink-3)}.tl-do.in_progress{font-weight:700}
+.tl-turn summary{cursor:pointer;list-style:none}.tl-turn summary::-webkit-details-marker{display:none}
+.tl-turn[open] summary{margin-bottom:8px}
+.tl-h{display:flex;gap:8px;align-items:center}.tl-h b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tl-m,.tl-t{color:var(--ink-3)}
+.tl-s{padding:5px 0}.tl-l{display:flex;gap:10px}.tl-l .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tl-l .tm{white-space:nowrap;color:var(--ink-3)}
+.folderpop{right:auto;width:min(360px,100%);padding:10px 12px}
+.fp-h{font-size:15px;color:var(--ink-3);margin-bottom:4px}
+.fp-i{display:flex;align-items:center;gap:10px;padding:7px 2px;cursor:pointer;font-size:15px}.fp-i input{width:18px;height:18px;accent-color:var(--brand)}.fp-i .m{color:var(--ink-3)}
 .rb{width:30px;height:30px;border-radius:9px;border:0;background:transparent;color:var(--ink-3);display:grid;place-items:center;cursor:pointer}
 .rb:hover{background:var(--surface-2);color:var(--ink)}
 .rb.on{color:var(--brand);background:var(--tint)}
@@ -3047,9 +3730,9 @@ body:not(.landing) .landing{display:none}
 .modelsel{font:inherit;font-size:15px;color:var(--ink-2);background:var(--surface-2);border:0;border-radius:99px;padding:4px 26px 4px 10px;max-width:230px;cursor:pointer;
   appearance:none;-webkit-appearance:none;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);
   background-position:calc(100% - 13px) 52%,calc(100% - 9px) 52%;background-size:4px 4px;background-repeat:no-repeat}
-.planbtn{font-size:15px;font-weight:600;padding:4px 11px;border-radius:99px;border:0;cursor:pointer;background:var(--surface-2);color:var(--ink-2);white-space:nowrap}
-.planbtn:hover{background:var(--tint);color:var(--ink)}
-.planbtn.on{background:var(--warn-tint);color:var(--warn)}
+.accesssel.auto{background-color:var(--warn-tint);color:var(--warn)}
+.substeps{margin-left:32px}
+.step .rv{font-size:15px;color:var(--ink-3);white-space:nowrap}.step .rv.refuse{color:var(--brand)}.step .rv.ask{color:var(--warn)}
 body.plan-on .composer{box-shadow:0 0 0 3px var(--warn-tint),var(--shadow)}
 .goalwrap{position:sticky;top:0;z-index:5;max-width:var(--col);margin:0 auto;padding:0 24px}
 .goalwrap:has(.goalbar[hidden]){display:none}
@@ -3097,44 +3780,23 @@ body.plan-on .composer{box-shadow:0 0 0 3px var(--warn-tint),var(--shadow)}
 .job-h .c{flex:1;min-width:0;font:15px var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .job .m{font-size:15px;color:var(--ink-3);margin-top:4px}
 .pill.done{background:var(--ok-tint);color:var(--ok)}.pill.failed,.pill.timeout{background:var(--tint);color:var(--brand)}.pill.stopped{background:var(--surface-3);color:var(--ink-3)}
-.task .snip{font-size:15px;color:var(--ink-2);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
-/* ---- landing: what to do when nothing has happened yet ---------------------- */
-.landing{max-width:var(--col);margin:0 auto;padding:22px 24px 16px}
-.hero{position:relative;overflow:hidden;overflow:clip;border-radius:22px;background:var(--hero);color:#e8eef3;padding:28px 30px 24px;isolation:isolate;animation:rise .5s var(--ease)}
-.hero .glow{position:absolute;inset:-60% -30% auto auto;width:520px;height:520px;border-radius:50%;z-index:-1;pointer-events:none;
-  background:radial-gradient(closest-side,rgba(224,72,79,.26),transparent 70%);animation:drift 26s ease-in-out infinite}
-.hero .glow.b{inset:auto auto -70% -20%;background:radial-gradient(closest-side,rgba(57,135,229,.16),transparent 70%);animation-duration:32s;animation-direction:reverse}
-.hero .eyebrow{font-size:15px;letter-spacing:.08em;color:#ff9da1;font-weight:700}
-.hero h1{margin:6px 0 6px;font-size:30px;line-height:1.25;color:#fff;letter-spacing:-.2px}
-.hero p{margin:0;color:#b7c3cc;font-size:15.5px}
-.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:20px}
-.tile{background:rgba(255,255,255,.07);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border-radius:14px;padding:12px 14px;border:0;text-align:left;color:inherit;cursor:default}
-button.tile{cursor:pointer;transition:background .2s}
-button.tile:hover{background:rgba(255,255,255,.12)}
-.tile .n{font-size:22px;font-weight:800;color:#fff;line-height:1.2}
-.tile .l{font-size:15px;color:#b8c2ce}
-.lgrid{display:grid;grid-template-columns:1.15fr 1fr;gap:14px;margin-top:16px}
-.lcard{background:var(--surface);border-radius:18px;box-shadow:var(--shadow-sm);padding:14px 14px 10px;animation:rise .5s var(--ease) both}
-.lcard.d1{animation-delay:.07s}.lcard.d2{animation-delay:.14s}
-.lcard h2{margin:2px 6px 8px;font-size:15px;color:var(--ink-2)}
-.start{display:flex;gap:12px;align-items:center;width:100%;text-align:left;padding:9px 8px;border-radius:12px;border:0;background:transparent;cursor:pointer;transition:background .15s}
-.start:hover{background:var(--surface-2)}
-.start .ic{background:var(--tint);color:var(--brand)}
-.start .sk{font-size:15px;font-weight:700;color:var(--brand);display:block}
-.start .sv{font-size:15px;display:block;line-height:1.45}
+/* ---- landing: a question and the composer, nothing else ------------------------- */
+div.landing{max-width:var(--col);margin:0 auto;padding:0 24px 18px;text-align:center}
+div.landing h1{margin:0;font-size:26px;line-height:1.4}
+div.landing p{margin:6px 0 0;color:var(--warn);font-weight:700}
+body.landing .conv{justify-content:center;padding-bottom:10vh}
+body.landing .scroller{flex:none}
+.starts{display:none;flex-wrap:wrap;justify-content:center;gap:8px;max-width:var(--col);margin:10px auto 0}
+body.landing .starts{display:flex}
+.starts button{display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 14px;border:0;border-radius:99px;background:var(--surface);box-shadow:var(--shadow-xs);
+  color:var(--ink);font:inherit;font-size:16px;cursor:pointer}
+.starts button:hover{background:var(--surface-2)}
 
 /* ---- review pane --------------------------------------------------------------- */
 .seg{display:flex;gap:2px;background:var(--surface-2);border-radius:11px;padding:3px;margin:0 14px 8px}
 .seg button{flex:1;border:0;background:transparent;padding:6px 8px;border-radius:9px;font-size:15px;font-weight:600;color:var(--ink-2);cursor:pointer;white-space:nowrap}
 .seg button.on{background:var(--surface);color:var(--ink);box-shadow:var(--shadow-xs)}
-.seg button .cnt{font-size:15px;color:var(--ink-3);margin-left:4px}
-.chg{background:var(--surface-2);border-radius:14px;padding:10px 12px;margin:10px 2px}
-.chg-h{display:flex;align-items:center;gap:8px;cursor:pointer}
-.chg-h .p{flex:1;min-width:0;font:15px var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.chg .diff{margin-top:8px;background:var(--surface)}
-.chg.closed .diff,.chg.closed .note{display:none}
-.chg .note{font-size:15px;color:var(--ink-2);margin-top:6px}
 .empty{color:var(--ink-3);font-size:15px;line-height:1.7;padding:26px 14px;text-align:center}
 .empty b{display:block;color:var(--ink-2);font-size:16px;margin-bottom:4px}
 .row{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:11px}
@@ -3153,79 +3815,63 @@ button.tile:hover{background:rgba(255,255,255,.12)}
 .page{flex:1;overflow-y:auto;min-height:0}
 .page-in{padding:0 var(--gut) 48px}
 .page-head{display:flex;align-items:center;gap:12px 20px;flex-wrap:wrap}
-.page-head h1{margin:0;font-size:32px;line-height:1.25;font-weight:800;letter-spacing:-.3px}
-.page-head p{margin:6px 0 0;font-size:16px;max-width:62em}
 .page-head .grow{min-width:20px}
 body:not(.view-chat) .conv,body:not(.view-chat) .review{display:none}
+body:not(.view-forge) #forge{display:none}
 body:not(.view-fleet) #fleet{display:none}
 body:not(.view-admin) #admin{display:none}
 body:not(.view-agent) #agent{display:none}
 body:not(.view-team) #team{display:none}
 body:not(.view-group) #groupnew{display:none}
-.page-in.narrow>:not(.page-head){max-width:820px}
-.chathead{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:10px 4px 12px}
-.chathead .eyebrow{display:none}
-.chathead h1{margin:2px 0 2px;font-size:28px;line-height:1.25}
-.chathead p{margin:0;color:var(--warn);font-size:16px;font-weight:700}
-.chathead .grow{flex:1}
-.newwrap{position:relative}
-.newwrap .menu{min-width:300px}
-.newwrap .mitem{flex-direction:column;align-items:flex-start;gap:2px}
-.newwrap .mitem b{font-size:16px}
-.newwrap .mitem span{font-size:15px;color:var(--ink-2)}
-.lsearch{margin:0 0 10px}
-.lsearch input{font-size:16px}
 .clist{padding:0 0 10px}
-.drawer .clist{background:transparent;box-shadow:none;padding:0}
-.csec-h{display:flex;align-items:center;gap:6px;padding:18px 4px 4px 8px}
-.csec:first-child .csec-h{padding-top:6px}
-.csec-t{display:inline-flex;align-items:center;gap:7px;border:0;background:transparent;cursor:pointer;font:inherit;
-  font-size:16px;font-weight:700;color:var(--ink-2);padding:4px;border-radius:8px}
-.csec-t:hover{color:var(--ink)}
-.csec-t svg{width:18px;height:18px;flex:none}
-.csec-t .chev{width:16px;height:16px;transition:transform .2s var(--ease)}
+.csec{margin-bottom:6px}
+.csec-h{display:flex;align-items:center;gap:4px;min-height:32px}
+.csec-t{display:flex;align-items:center;gap:7px;flex:1;min-width:0;border:0;background:transparent;cursor:pointer;font:inherit;
+  font-size:14px;font-weight:700;color:var(--ink-2);padding:4px 8px 4px 12px;border-radius:8px;text-align:left}
+.csec-t:hover{color:var(--ink);background:var(--surface-2)}
+.csec-t span:first-of-type{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.csec-t svg{width:16px;height:16px;flex:none}
+.csec-t .chev{width:14px;height:14px;transition:transform .2s var(--ease)}
 .csec.shut .csec-t .chev{transform:rotate(-90deg)}
 .csec.shut .crows{display:none}
-.csec-t .n{font-weight:500;font-size:15px;color:var(--ink-2)}
+.csec-t .n{font-weight:500}
 .csec-t .n:empty{display:none}
-.csec-hit{font-size:16px;font-weight:700;color:var(--ink-2)}
-.csec-m{position:relative;margin-left:auto}
+.csec-hit{font-size:14px;font-weight:700;color:var(--ink-2);padding:0 12px}
+.csec-m{position:relative;flex:none}
+.csec-m .iconbtn{width:32px;height:32px}
 .csec-m .iconbtn svg{fill:currentColor;stroke:none}
 .csec-m .menu{min-width:max-content}
 .csec-m .mitem{font-size:16px;white-space:nowrap}
-.crow{display:flex;gap:14px;align-items:center;width:100%;text-align:left;border:0;background:transparent;cursor:pointer;
-  padding:12px 10px;border-radius:16px;color:inherit;font:inherit;transition:background .15s}
+.crow{display:flex;gap:8px;align-items:center;width:100%;min-height:38px;text-align:left;border:0;background:transparent;cursor:pointer;
+  padding:4px 10px 4px 12px;border-radius:10px;color:inherit;font:inherit;font-size:16px;transition:background .15s}
 .crow:hover{background:var(--surface-2)}
 .crow.on{background:var(--tint)}
+.crow.on .cn{color:var(--brand-dk);font-weight:600}
+[data-theme=dark] .crow.on .cn{color:#ff8f94}
+.crow>svg.i{width:17px;height:17px;color:var(--ink-3)}
+.crow .cb{flex:1;min-width:0}
+.crow .cn,.crow .cx{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.crow .cx{font-size:14px;color:var(--ink-3)}
+.crow .cd{flex:none;font-size:14px;color:var(--ink-3);white-space:nowrap}
+.crow .pill{font-size:14px;padding:1px 8px}
+.crow .dot.new{background:var(--brand);opacity:1}
 .cav{display:inline-grid;place-items:center;flex:none}
 .cav svg{width:100%;height:100%;display:block}
-.cstack{position:relative;width:56px;height:56px;flex:none}
+.cstack{position:relative;width:34px;height:34px;flex:none}
 .cstack .cav{position:absolute}
 .cstack .cav:nth-child(1){left:0;top:0}.cstack .cav:nth-child(2){right:0;top:2px}.cstack .cav:nth-child(3){left:6px;bottom:0}
-.cstack .more{position:absolute;right:-2px;bottom:-2px;min-width:26px;height:26px;border-radius:13px;background:var(--surface-3);
-  color:var(--ink);font-size:15px;font-weight:700;display:grid;place-items:center;padding:0 5px;box-shadow:0 0 0 2px var(--surface)}
-.cb{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
-.cb .ct,.cb .cl{display:flex;align-items:baseline;gap:8px;min-width:0}
-.cb .ct .cn{font-size:20px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none;max-width:70%}
-.cb .ct .cm{font-size:16px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-.cb .ct .grow{flex:1}
-.cb .ct .cd{font-size:16px;color:var(--ink-2);white-space:nowrap;flex:none}
-.cb .cl .cx{font-size:17px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
-.cb .cl .cu{flex:none;font-size:15px;font-weight:700;color:#fff;background:var(--brand);border-radius:99px;padding:1px 9px}
-.cb .cl .pill{font-size:15px}
-.cmore{display:block;margin:4px 12px 0;border:0;background:transparent;color:var(--brand);font:inherit;font-size:16px;font-weight:700;cursor:pointer;padding:6px 0}
-.cempty{padding:14px 12px;color:var(--ink-2);font-size:16px}
-.cpick{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 4px 2px;padding:10px 12px;border-radius:14px;background:var(--tint)}
-.cpick .n{font-size:16px;font-weight:700;margin-right:auto}
-.crow .ck{flex:none;width:26px;height:26px;border-radius:8px;background:var(--surface-3);display:grid;place-items:center;color:transparent}
-.crow .ck svg{width:18px;height:18px}
+.cstack .more{position:absolute;right:-2px;bottom:-2px;min-width:20px;height:20px;border-radius:13px;background:var(--surface-3);
+  color:var(--ink);font-size:14px;font-weight:700;display:grid;place-items:center;padding:0 3px;box-shadow:0 0 0 2px var(--surface)}
+.cmore{display:block;margin:2px 12px 4px;border:0;background:transparent;color:var(--brand);font:inherit;font-size:14px;font-weight:700;cursor:pointer;padding:6px 0}
+.cempty{padding:6px 12px;color:var(--ink-2);font-size:14px;line-height:1.6}
+.cpick{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:4px 0;padding:8px 10px;border-radius:12px;background:var(--tint)}
+.cpick .n{font-size:14px;font-weight:700;flex-basis:100%}
+.crow .ck{flex:none;width:22px;height:22px;border-radius:7px;background:var(--surface-3);display:grid;place-items:center;color:transparent}
+.crow .ck svg{width:15px;height:15px}
 .crow.picked .ck{background:var(--brand);color:#fff}
 .crow.nopick{cursor:default}
 .chead{display:inline-flex;align-items:center;flex:none}
 .chead:empty{display:none}
-.chead .cstack{width:34px;height:34px}
-.chead .cstack .cav{width:20px!important;height:20px!important}
-.chead .cstack .more{min-width:20px;height:20px;font-size:15px;padding:0 3px}
 body.landing .conv-head{display:none}
 .mates{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
 .mate{background:var(--surface);border-radius:18px;box-shadow:var(--shadow-sm);padding:16px;display:flex;flex-direction:column;gap:10px}
@@ -3325,7 +3971,7 @@ body.landing .conv-head{display:none}
 .chk .bd{flex:1;min-width:0}
 .chk .ti{font-weight:700;font-size:16px}
 .chk .de{font-size:15px;color:var(--ink-2);margin-top:2px}
-.chk .fx{font-size:15px;color:var(--ink-3);margin-top:6px;font-family:var(--mono);word-break:break-all}
+.chk .fx{font-size:15px;color:var(--ink-3);margin-top:6px;font-family:var(--mono);overflow-wrap:anywhere}
 .st{font-size:15px;padding:3px 11px;border-radius:999px;white-space:nowrap;font-weight:700}
 .st.pass{background:var(--ok-tint);color:var(--ok)}
 .st.warn{background:var(--warn-tint);color:var(--warn)}
@@ -3358,6 +4004,13 @@ body.landing .conv-head{display:none}
 .chpair{background:var(--surface-2);border-radius:12px;padding:10px 12px;font-size:15px;color:var(--ink-2);display:flex;flex-direction:column;gap:6px;align-items:flex-start}
 .chpair .chprow{display:flex;align-items:center;gap:8px;width:100%}
 .chcheck .bd .btn{margin-top:10px}
+.shelf{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
+.shelf .sv{display:flex;align-items:center;gap:12px;background:var(--surface);border-radius:14px;padding:12px 16px;box-shadow:var(--shadow-sm)}
+.shelf .sv>div{flex:1;min-width:0}.shelf .sv b{display:block;font-size:16px}.shelf .sv span{font-size:15px;color:var(--ink-2)}
+.plgrid{max-height:min(62vh,640px);overflow:auto;margin:0 -20px;padding:2px 20px 24px}
+.chform+.chgrid,.chform+#plg-bar{margin-top:16px}
+.srcs{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;margin-bottom:12px;font-size:15px;color:var(--ink-2)}.srcs .field{max-width:260px}
+.keys{font:15px/1.6 var(--mono);word-break:break-all;background:var(--surface-2);border-radius:10px;padding:10px 12px;margin:10px 0}
 .chform{background:var(--surface);border-radius:18px;padding:18px 20px;box-shadow:var(--shadow-sm);margin-top:14px}
 .chform h3{margin:0 0 4px;font-size:17px}
 .chtypes{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));margin:10px 0 14px}
@@ -3438,6 +4091,12 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
 body:not(.view-desk) #desk{display:none}
 body:not(.view-rules) #rules{display:none}
 body:not(.view-plans) #plans{display:none}
+body:not(.view-mcp) #mcp{display:none}
+#mcp-list{margin-top:14px}
+.mcptools{display:flex;flex-direction:column;gap:6px;max-height:260px;overflow:auto;background:var(--surface-2);border-radius:12px;padding:10px 12px}
+.mcptools .t{font-size:15px;color:var(--ink-2)}.mcptools .t b{font-family:var(--mono);color:var(--ink)}
+.auxrow{display:grid;grid-template-columns:minmax(140px,200px) minmax(200px,360px) 1fr;gap:8px 14px;align-items:center;margin:8px 0}
+.auxrow .m{font-size:15px;color:var(--ink-2)}
 .plangrid{display:grid;grid-template-columns:340px minmax(0,1fr);gap:20px;align-items:start;margin-top:14px}
 .plan-side{position:sticky;top:0}
 .plan-side .rbar{margin-bottom:10px}
@@ -3582,7 +4241,8 @@ body:not(.view-plans) #plans{display:none}
 .convseg button.on{background:var(--surface);color:var(--ink);box-shadow:var(--shadow-xs)}
 body.work-on .thread,body.work-on .goalwrap{display:none}
 body:not(.work-on) .workview,body.landing .workview{display:none}
-.workview{padding:6px var(--gut) 24px}
+.workview{padding:6px var(--gut) 24px;container-type:inline-size}
+@container (max-width:900px){.workview .wv-grid{grid-template-columns:minmax(0,1fr)}}
 .wv-head{background:var(--hero);color:#e8eef3;border-radius:18px;padding:18px 22px;position:relative;overflow:hidden}
 .wv-head::before{content:"";position:absolute;width:460px;height:460px;right:-120px;top:-240px;border-radius:50%;pointer-events:none;
   background:radial-gradient(rgba(191,24,31,.26),transparent 65%);animation:drift 26s ease-in-out infinite}
@@ -3669,6 +4329,7 @@ body{--rail-w:280px}
 .rl-b:hover{background:var(--surface-2)}
 .ri.on .rl-b{background:var(--tint)}
 .ri.on .rl-t b{color:var(--brand-dk)}
+[data-theme=dark] .ri.on .rl-t b{color:#ff8f94}
 .rl-n{flex:none;width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:var(--surface-3);color:var(--ink-2);font-size:15px;font-weight:800}
 .rl-n .ck{display:none;width:17px;height:17px;stroke:currentColor;stroke-width:2.6;fill:none;stroke-linecap:round;stroke-linejoin:round}
 .rl-d:empty::before{content:'';display:block;width:8px;height:8px;border-radius:50%;background:currentColor}
@@ -3686,7 +4347,6 @@ body{--rail-w:280px}
 .rail-fold svg{transition:transform .3s var(--ease)}
 .rail-areas,.rail-back{display:none}
 #btn-rail{display:none}
-.drawer{left:calc(var(--rail-w) + 12px)}
 @media (min-width:1024px){
   body.rail-fold{--rail-w:72px}
   body.rail-fold .rail-head,body.rail-fold .rl-t,body.rail-fold .rsep,body.rail-fold .rail-fold span{display:none}
@@ -3728,6 +4388,7 @@ body{--rail-w:280px}
 .nextline .nl-dot{width:8px;height:8px;border-radius:50%;background:#ff9da1;box-shadow:0 0 0 4px rgba(255,157,161,.18)}
 .nextline #nl-text{font-weight:700}
 
+/*workbench.css*/
 /* ---- narrow screens -------------------------------------------------------------- */
 @media (max-width:899px){
   .modelchip{display:none}
@@ -3742,6 +4403,8 @@ body{--rail-w:280px}
   .whobtn{padding:4px}
   .conv-head{padding:8px 12px}
   .conv-head .use{display:none}
+  .replybar{flex-wrap:wrap}
+  .cbar .modelsel{min-width:0;flex:0 1 auto}
   .convseg button{padding:5px 9px}
   .conv-head .pill,#btn-export,#btn-del{display:none}
   .wv-head{padding:16px}
@@ -3749,26 +4412,19 @@ body{--rail-w:280px}
   .wv-kpi div{flex:1;min-width:0;padding:6px 4px;text-align:center}
   .wv-kpi span{white-space:nowrap}
   .wv-kpi b{font-size:20px}
-  .thread,.landing{padding-left:14px;padding-right:14px}
+  .thread{padding-left:14px;padding-right:14px}
+  div.landing h1{font-size:22px}
   .composer-wrap{padding:0 10px 10px}
-  .hero{padding:22px 20px 18px}
-  .hero h1{font-size:23px}
-  .tiles{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
-  .tile{padding:10px}
-  .tile .n{font-size:18px}
-  .lgrid{grid-template-columns:1fr}
   :root{--gut:14px}
   .page-in{padding-bottom:32px}
   .page-head{padding-top:20px;padding-bottom:18px;margin-bottom:16px}
-  .page-head h1{font-size:24px}
   .chrow{grid-template-columns:1fr}.chrow>label{padding-top:0}
   .m-user>div{max-width:92%}
-  .modepill{display:none}
+  .auxrow{grid-template-columns:1fr}
   .tbl{display:block;overflow-x:auto;white-space:nowrap}
   .chk{flex-direction:column;gap:8px}
 }
 /* ---- stat tiles in the dark band ------------------------------------------------- */
-.page-head h1{font-size:clamp(30px,2.2vw,40px)}
 .page-head>div:first-child{flex:1 1 320px;min-width:0}
 .page-head>.grow{display:none}
 @media (max-width:1023px){.who-wrap{margin-left:auto}}
@@ -3779,25 +4435,44 @@ body{--rail-w:280px}
   transition:background .2s,transform .2s var(--ease)}
 button.htile{cursor:pointer}
 button.htile:hover{background:rgba(255,255,255,.13);transform:translateY(-2px)}
-.htile .hi{flex:none;width:46px;height:46px;border-radius:13px;display:grid;place-items:center;color:var(--c);background:color-mix(in srgb,var(--c) 22%,transparent)}
-.htile .hi svg{width:23px;height:23px}
-.htile .hx{min-width:0}
-.htile .hn{display:block;font-size:32px;font-weight:800;line-height:1.1;font-variant-numeric:tabular-nums;white-space:nowrap}
 .htile .hl{display:block;font-size:15px;color:#c3ccd7;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .htile.hot .hn{color:#ffb1b4}
 
-/* ---- chat list as a page: band on top, one card per section ----------------------- */
-.landing{max-width:none;margin:0;padding:0 var(--gut) 16px}
-.chathead.page-head{margin:0 calc(-1*var(--gut)) 22px}
-.chathead.page-head p{color:#ffd28a;font-size:15px;font-weight:700;margin-top:6px}
-.lsearch{max-width:560px;margin:0 0 16px;background:var(--surface);box-shadow:var(--shadow-xs)}
-.landing .clist{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:18px;align-items:start;padding-bottom:14px}
-.landing .clist>:not(.csec){grid-column:1/-1}
-.landing .csec{background:var(--surface);border-radius:18px;box-shadow:var(--shadow-sm);padding:8px 10px 10px;min-width:0}
-.landing .csec-h,.landing .csec:first-child .csec-h{padding:8px 4px 4px 8px}
+/* ---- two kinds of page head ------------------------------------------------------
+   The desk and each area's first page keep the dark band, two rows at most: title, one line of
+   explanation and the actions, then the numbers. Every other page has a plain light title row. */
+.page-head{--side:calc(var(--gut) + max(0px,(100% - 1440px)/2));gap:10px 14px;padding:16px var(--side) 18px;margin-bottom:20px}
+.page-in>*:not(.page-head){width:100%;max-width:1440px;margin-left:auto;margin-right:auto;box-sizing:border-box}
+.page-head h1{margin:0;font-size:20px;line-height:1.4;font-weight:700;letter-spacing:0;white-space:nowrap}
+.page-head p{font-size:16px;margin:0;font-weight:400}
+.page-head>div:first-child{display:flex;align-items:baseline;flex-wrap:wrap;align-content:center;gap:2px 14px}
+.page-head .btn{order:2}
+.nextline{flex:0 1 auto;order:1;margin:0;font-size:15px}
+.htiles{order:3;gap:10px;margin-top:2px;grid-template-columns:repeat(4,minmax(0,1fr))}
+.htile{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;padding:9px 14px;border-radius:12px;box-shadow:none}
+.htile .hi{display:grid;place-items:center;color:var(--c)}
+.htile .hi svg{width:18px;height:18px}
+.htile .hx{display:contents}
+.htile .hl{order:1;margin:0}
+.htile .hn{order:2;font-size:20px;font-weight:700;line-height:1.1;font-variant-numeric:tabular-nums;white-space:nowrap}
+@media (max-width:1023px){.htiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:640px){.page-head>div:first-child{flex-basis:100%}.page-head:not(.plain) p{display:none}}
+.page-head.plain{background:none;color:var(--ink);overflow:visible;padding-bottom:0;margin-bottom:16px}
+.page-head.plain::before,.page-head.plain::after{content:none}
+.page-head.plain h1{color:var(--ink)}
+.page-head.plain p{color:var(--ink-2);flex-basis:100%}
+.page-head.plain :is(.btn:not(.primary),select,input){background:var(--surface);color:var(--ink);box-shadow:var(--shadow-xs)}
+.page-head.plain .nextline{color:var(--ink-2)}
+.page-head.plain .nextline .nl-dot{background:var(--brand);box-shadow:none}
+.page-head.plain .htile{background:var(--surface);color:var(--ink);box-shadow:var(--shadow-xs)}
+.page-head.plain .htile .hl{color:var(--ink-2)}
+.page-head.plain .htile.hot .hn{color:var(--brand)}
+#adm-eb{display:none}
+.page-in.narrow>*:not(.page-head){width:min(820px,100%);margin-left:max(0px,calc((100% - 1440px)/2))}
 
 /* ---- desk: what waits for the person comes first ----------------------------------- */
 .deskgrid{grid-template-columns:minmax(340px,34%) minmax(0,1fr);gap:24px}
+.deskgrid .sect:first-child{margin-top:0}
 @media (max-width:1100px){.deskgrid{grid-template-columns:minmax(0,1fr)}}
 .dempty p{margin:0 0 14px}
 .dsteps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:18px}
@@ -3820,20 +4495,8 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
 .rep .b:nth-child(6n+1) .n{color:var(--sp-1)}.rep .b:nth-child(6n+2) .n{color:var(--sp-2)}.rep .b:nth-child(6n+3) .n{color:var(--sp-3)}
 .rep .b:nth-child(6n+4) .n{color:var(--sp-4)}.rep .b:nth-child(6n+5) .n{color:var(--sp-5)}.rep .b:nth-child(6n) .n{color:var(--sp-6)}
 
-@media (max-height:760px) and (min-width:641px){
-  .page-head{padding-top:20px;padding-bottom:18px;margin-bottom:18px}
-  .htiles{margin-top:12px}
-  .htile{padding:10px 14px}
-  .htile .hi{width:38px;height:38px}
-  .htile .hn{font-size:24px}
-}
 @media (max-width:640px){
   .chk{align-items:stretch}
-  .htiles{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px}
-  .htile{padding:10px 12px;gap:10px}
-  .htile .hi{width:34px;height:34px;border-radius:10px}
-  .htile .hi svg{width:18px;height:18px}
-  .htile .hn{font-size:22px}
 }
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation:none!important;transition:none!important}
@@ -3857,6 +4520,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     </div>
     <div class="err" id="gate-err"></div>
     <button class="btn primary" id="gate-go" type="submit">登入</button>
+    <button class="linkbtn" data-other-lang type="button"></button>
   </form>
 </div></div>
 
@@ -3890,12 +4554,14 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       <div class="mrow"><span>審批</span><span id="menu-approval">-</span></div>
       <div class="mrow"><span>節點</span><span id="menu-node">-</span></div>
       <div class="mrow" id="menu-quota-row" hidden>
-        <span style="flex:1">今日配額
-          <div class="meter"><i id="menu-quota-bar" style="width:0%"></i></div>
+        <span style="flex:1">今日配額<div class="meter"><i id="menu-quota-bar" style="width:0%"></i></div>
         </span>
         <span id="menu-quota-text"></span>
       </div>
       <div class="msep"></div>
+      <button class="mitem" id="btn-pair"><svg class="i" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18h2"/></svg>在手機上開啟</button>
+      <button class="mitem" id="btn-devices" hidden><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>已登入的裝置</button>
+      <button class="mitem" id="btn-lang"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18"/></svg><span data-other-lang></span></button>
       <button class="mitem" id="btn-theme"><svg class="i" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg><span id="theme-label">關燈（切換成深色）</span></button>
       <button class="mitem" id="btn-logout" hidden><svg class="i" viewBox="0 0 24 24"><path d="M15 17l5-5-5-5M20 12H9M12 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7"/></svg>登出</button>
     </div>
@@ -3904,22 +4570,19 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
 
 <div class="app">
   <div class="rail-back" id="rail-back"></div>
-  <aside class="rail" id="rail" aria-label="這一區的步驟">
+  <aside class="rail" id="rail" aria-label="這一區的頁面">
     <nav class="rail-areas" id="rail-areas" aria-label="主要"></nav>
+    <button class="newtask" id="btn-newchat" type="button"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>新交談</span></button>
     <div class="rail-head"><b id="rail-title">工作</b><span id="rail-sum"></span></div>
     <ol class="rail-list" id="rail-list"></ol>
-    <button class="rail-fold" id="rail-fold" title="收合左側步驟" aria-label="收合左側步驟">
+    <div class="wchats" id="wchats">
+      <div class="whead"><b>交談</b><button class="iconbtn" id="btn-find" type="button" title="搜尋交談" aria-label="搜尋交談" aria-controls="wfind" aria-expanded="false"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button></div>
+      <label class="search" id="wfind" hidden><input id="task-filter" placeholder="搜尋交談、同事或內容" aria-label="搜尋交談" autocomplete="off"></label>
+      <div class="clist" id="task-list"></div>
+    </div>
+    <button class="rail-fold" id="rail-fold" title="收合左側" aria-label="收合左側">
       <svg class="i" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg><span>收合</span></button>
   </aside>
-  <aside class="drawer" id="drawer" aria-label="交談清單">
-    <div class="pane-head"><h2>交談</h2>
-      <button class="iconbtn" id="drawer-close" title="收起" aria-label="收起交談清單"><svg class="i" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button></div>
-    <button class="newtask" id="btn-newtask"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>新交談</button>
-    <label class="search"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-      <input id="task-filter" placeholder="搜尋交談" aria-label="搜尋交談" autocomplete="off"></label>
-    <div class="pane-body" id="task-list"></div>
-  </aside>
-
   <main class="work">
     <div class="tlsbar" id="tlsbar" hidden></div>
     <div class="nextline" id="nextline" hidden><span class="nl-dot"></span><span id="nl-text"></span>
@@ -3927,14 +4590,10 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     <div class="track" id="steps" hidden></div>
     <section class="conv" id="conv">
       <div class="conv-head">
-        <button class="iconbtn" id="btn-back" title="回到交談清單" aria-label="回到交談清單"><svg class="i" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
-        <button class="iconbtn" id="btn-drawer" title="交談清單" aria-label="交談清單" aria-controls="drawer" aria-expanded="false">
-          <svg class="i" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
-          <span class="badge" id="drawer-badge" hidden></span></button>
         <span class="chead" id="conv-who"></span>
         <span class="title" id="conv-title">新交談</span>
         <span class="convseg" id="conv-seg" role="tablist" aria-label="群組畫面" hidden>
-          <button class="on" data-cv="work" role="tab">工作</button><button data-cv="log" role="tab">過程紀錄</button></span>
+          <button class="on" data-cv="log" role="tab">交談</button><button data-cv="work" role="tab">分工總覽</button></span>
         <span class="pill" id="conv-state" hidden></span>
         <span class="use" id="conv-use"></span>
         <span class="grow"></span>
@@ -3942,79 +4601,94 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
           <svg class="i" viewBox="0 0 24 24"><path d="M12 4v12M7 11l5 5 5-5M4 20h16"/></svg>匯出</button>
         <button class="ghostbtn" id="btn-del" title="刪除這段交談" hidden>
           <svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13"/></svg>刪除</button>
-        <button class="ghostbtn" id="btn-review" aria-controls="review" aria-expanded="false" title="檢視變更、檔案、工具與記憶">
+        <button class="ghostbtn" id="btn-review" aria-controls="review" aria-expanded="false" title="打開右側欄：檔案、變更、終端機與其他">
           <svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M14 4v16"/></svg>檢視<span class="cnt" id="review-cnt" hidden></span></button>
       </div>
       <div class="scroller" id="scroller">
         <div class="landing" id="landing">
-          <div class="chathead page-head">
-            <div><div class="eyebrow" id="hero-eyebrow">xHarness</div><h1 id="hero-title">交談</h1>
-              <p id="hero-sub" hidden></p></div>
-            <span class="grow"></span>
-            <div class="newwrap">
-              <button class="btn primary" id="btn-newchat" aria-haspopup="true" aria-expanded="false">
-                <svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>新交談</button>
-              <div class="menu" id="newchat-menu" role="menu">
-                <button class="mitem" id="nc-assistant" role="menuitem"><b>跟助理講話</b><span>交代一件事，助理自己讀檔案、跑指令</span></button>
-                <button class="mitem" id="nc-mate" role="menuitem"><b>跟同事講話</b><span>挑一位同事一對一，或先新增同事</span></button>
-                <button class="mitem" id="nc-group" role="menuitem"><b>開群組</b><span>一位組長帶幾位組員分工做事</span></button>
-              </div>
-            </div>
-            <div class="htiles" id="chat-tiles"></div>
-          </div>
-          <label class="search lsearch"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-            <input id="chat-filter" placeholder="搜尋交談、同事或內容" aria-label="搜尋交談" autocomplete="off"></label>
-          <div class="clist" id="chat-list"></div>
+          <h1 id="hero-title">要交代什麼事？</h1>
+          <p id="hero-sub" hidden></p>
         </div>
         <div class="goalwrap"><div class="goalbar" id="goalbar" hidden></div></div>
         <div class="thread" id="transcript"></div>
         <div class="workview" id="workview" aria-label="群組的工作"></div>
       </div>
       <div class="composer-wrap">
+        <div class="nowbar" id="nowbar" role="status" aria-label="現在誰在做什麼" hidden></div>
         <div class="composer" id="composer">
           <div class="cmdpop" id="cmdpop" role="listbox" aria-label="指令" hidden></div>
+          <div class="cmdpop folderpop" id="folderpop" role="group" aria-label="這段交談還能用的資料夾與機器" hidden></div>
+          <div class="ctx" id="ctx"></div>
           <div class="queued" id="queued"></div>
           <textarea id="input" rows="1" placeholder="直接交代助理一件事（Enter送出）" aria-label="交代一件事，或輸入/看指令"></textarea>
           <div class="cbar">
-            <button class="iconbtn" id="btn-attach" title="附加圖片或檔案（也可以直接貼上圖片）" aria-label="附加圖片或檔案">
-              <svg class="i" viewBox="0 0 24 24"><path d="M21 11.5 12.5 20a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg></button>
+            <div class="pluswrap">
+              <button class="iconbtn" id="btn-plus" type="button" title="附加檔案、計畫模式與其他" aria-label="附加檔案、計畫模式與其他" aria-haspopup="true" aria-expanded="false">
+                <svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+              <div class="menu up" id="plus-menu" role="menu">
+                <button class="mitem" id="btn-attach" type="button" role="menuitem"><svg class="i" viewBox="0 0 24 24"><path d="M21 11.5 12.5 20a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg>附加圖片或檔案</button>
+                <button class="mitem" id="btn-plan" type="button" role="menuitemcheckbox" aria-checked="false" title="模型只查看、提出計畫，你核准後才動手"><svg class="i" viewBox="0 0 24 24"><path d="m3 17 2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8"/></svg>計畫模式<span class="ms"></span></button>
+                <button class="mitem" id="btn-folders" type="button" role="menuitem" title="讓這段交談也能用其他資料夾裡的檔案" hidden><svg class="i" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>資料夾<span class="ms"></span></button>
+                <button class="mitem" id="btn-machines" type="button" role="menuitem" title="讓這段交談連到其他機器工作" hidden><svg class="i" viewBox="0 0 24 24"><path d="M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01"/></svg>機器<span class="ms"></span></button>
+                <button class="mitem" id="btn-cmds" type="button" role="menuitem"><svg class="i" viewBox="0 0 24 24"><path d="M15 5 9 19"/></svg>其他指令</button>
+              </div>
+            </div>
             <input type="file" id="file-input" multiple hidden>
-            <button class="planbtn" id="btn-plan" type="button" title="計畫模式：模型只查看、提出計畫，你核准後才動手">計畫模式</button>
-            <select class="modelsel" id="model-select" aria-label="這段對話使用的模型" title="這段對話使用的模型" hidden></select>
-            <span class="modepill" id="modepill">有副作用的動作會先問你</span>
+            <select class="modelsel accesssel" id="access-select" aria-label="這段交談不問你就能做到哪裡"></select>
             <span class="grow"></span>
+            <select class="modelsel" id="model-select" aria-label="這段對話使用的模型" title="這段對話使用的模型" hidden></select>
+            <button class="iconbtn" id="btn-mic" type="button" title="用說的" aria-label="用說的" hidden>
+              <svg class="i" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
             <button class="sendbtn" id="btn-send" title="送出" aria-label="送出">
               <svg class="i" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
           </div>
         </div>
         <div class="hint" id="hint"></div>
+        <div class="starts" id="starts"></div>
       </div>
     </section>
 
-    <aside class="review" id="review" aria-label="檢視">
-      <div class="pane-head"><h2>檢視</h2>
-        <button class="iconbtn" id="review-close" title="收起" aria-label="收起檢視"><svg class="i" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button></div>
-      <div class="seg" role="tablist">
-        <button class="on" data-rv="changes">變更<span class="cnt" id="rv-changes-cnt"></span></button>
-        <button data-rv="files">檔案</button>
-        <button data-rv="jobs">背景與提醒<span class="cnt" id="rv-jobs-cnt"></span></button>
-        <button data-rv="agents">代理<span class="cnt" id="rv-agents-cnt"></span></button>
-        <button data-rv="tools">工具</button>
-        <button data-rv="memory">記憶</button>
+    <button class="btn sm primary ask-sel" id="ask-sel" type="button" hidden>在側欄問這段</button>
+    <aside class="review" id="review" aria-label="右側欄">
+      <div class="pgrip" id="pgrip" aria-hidden="true"></div>
+      <div class="ptop">
+        <div class="ptabs" id="ptabs" role="tablist" aria-label="右側欄的分頁"></div>
+        <button class="iconbtn" id="p-add" type="button" title="開新分頁" aria-label="開新分頁"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+        <span class="grow"></span>
+        <button class="iconbtn" id="p-max" type="button" title="放大" aria-label="放大" aria-pressed="false"><svg class="i" viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg></button>
+        <button class="iconbtn" id="review-close" type="button" title="收起" aria-label="收起右側欄"><svg class="i" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
       </div>
-      <div class="pane-body">
-        <div id="rv-changes"></div>
-        <div id="rv-files" hidden></div>
-        <div id="rv-jobs" hidden></div>
-        <div id="rv-agents" hidden></div>
-        <div id="rv-tools" hidden></div>
-        <div id="rv-memory" hidden></div>
+      <div class="ppane" id="pbody">
+        <div class="pv" id="rv-start"></div>
+        <div class="pv" id="rv-side" hidden>
+          <div class="side-tabs" id="side-tabs" hidden></div>
+          <div class="side-bar" id="side-bar" hidden><button class="linkbtn" id="side-open" type="button">轉成一段交談</button><button class="linkbtn" id="side-del" type="button">刪除</button></div>
+          <div class="side-thread" id="side-thread"></div>
+          <div class="side-box"><textarea id="side-input" rows="1" placeholder="在旁邊問一句（Enter送出）" aria-label="在側欄問一句"></textarea>
+            <button class="sendbtn" id="side-send" type="button" title="送出" aria-label="送出"><svg class="i" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button></div>
+        </div>
+        <div class="pv" id="rv-time" hidden></div>
+        <div class="pv" id="rv-changes" hidden></div>
+        <div class="pv" id="rv-files" hidden></div>
+        <div class="pv" id="rv-jobs" hidden></div>
+        <div class="pv" id="rv-agents" hidden></div>
+        <div class="pv" id="rv-tools" hidden></div>
+        <div class="pv" id="rv-memory" hidden></div>
       </div>
     </aside>
 
+    <section class="page" id="forge">
+      <div class="page-in">
+        <div class="page-head plain"><div><h1>程式審閱</h1><p>等你審的變更在這裡看差異、留言、核准與合併。</p></div>
+          <button class="btn" id="fg-hosts" type="button">主機與登入</button></div>
+        <div id="fg-form" hidden></div>
+        <div class="fgrid"><div class="fglist" id="fg-side"></div><div class="fgmain" id="fg-main"></div></div>
+      </div>
+    </section>
+
     <section class="page" id="desk">
       <div class="page-in">
-        <div class="page-head"><div><h1>調度台</h1><p>你交代的工作由群組分頭去做；只有組員拿不定主意、規則沒寫到的，才會來「等你判斷」。</p></div>
+        <div class="page-head"><div><h1>調度台</h1><p>拿不定主意的事，都在這裡等你判斷。</p></div>
           <span class="grow"></span>
           <button class="btn" id="desk-group">開群組</button>
           <button class="btn primary" id="desk-new">交代一件事</button>
@@ -4033,7 +4707,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     </section>
     <section class="page" id="plans">
       <div class="page-in">
-        <div class="page-head"><div><h1>行動計畫</h1><p>會議討論完，主持人把結論寫成有先後、有負責人、有完成標準的步驟；召集人確認後發出，每個人照順序做完。</p></div>
+        <div class="page-head plain"><div><h1>行動計畫</h1><p>會議討論完，主持人把結論寫成有先後、有負責人、有完成標準的步驟；召集人確認後發出，每個人照順序做完。</p></div>
           <span class="grow"></span>
           <button class="btn primary" id="plan-meet">開會訂計畫</button>
           <div class="htiles" id="plan-tiles"></div></div>
@@ -4051,7 +4725,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     </section>
     <section class="page" id="rules">
       <div class="page-in">
-        <div class="page-head"><div><h1>規則與經驗</h1><p>同仁每一次判斷例外，都可以記成一條規則；之後群組的組長與組員做事前先查這裡，照規則辦的不再來問。人請假，判斷還在。</p></div>
+        <div class="page-head plain"><div><h1>規則與經驗</h1><p>同仁每一次判斷例外，都可以記成一條規則；之後群組的組長與組員做事前先查這裡，照規則辦的不再來問。人請假，判斷還在。</p></div>
           <span class="grow"></span>
           <button class="btn primary" id="rule-add">新增規則</button></div>
         <div id="rule-form"></div>
@@ -4063,9 +4737,21 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
         <div class="rlist" id="rule-list"></div>
       </div>
     </section>
+    <section class="page" id="mcp">
+      <div class="page-in">
+        <div class="page-head plain"><div><h1>外部工具</h1><p>接上GitHub、Notion這類系統的MCP伺服器，助理與同事就能直接在裡面做事。新開的交談才會用到。</p></div>
+          <span class="grow"></span>
+          <button class="btn" id="mcp-import" hidden>匯入設定</button>
+          <button class="btn primary" id="mcp-add" hidden>新增伺服器</button></div>
+        <div id="mcp-alerts"></div>
+        <div class="chform" id="mcp-form" hidden></div>
+        <div class="chgrid" id="mcp-list"></div>
+        <div id="mcp-shelf" hidden><div class="sect"><h2>常用服務</h2><span class="m">網址已經填好，加入後每個人用自己的帳號登入。</span></div><div class="shelf" id="mcp-offers"></div></div>
+      </div>
+    </section>
     <section class="page" id="team">
       <div class="page-in">
-        <div class="page-head"><div><h1>同事</h1><p>每位同事有自己負責的事、用的模型與能用的工具。跟他一對一講話，或拉幾位同事開群組。</p></div>
+        <div class="page-head"><div><h1>同事</h1><p>每位同事負責一件事，有自己的模型與工具。</p></div>
           <span class="grow"></span>
           <button class="btn" id="btn-team-group">開群組</button>
           <button class="btn primary" id="btn-addmate">新增同事</button></div>
@@ -4075,13 +4761,13 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     </section>
     <section class="page" id="groupnew">
       <div class="page-in narrow">
-        <div class="page-head"><div><h1>開群組</h1><p>挑一位組長和幾位組員。你在群組裡交代的事，由組長拆開分給組員去做，再整合成果回覆你。</p></div></div>
+        <div class="page-head plain"><div><h1>開群組</h1><p>挑一位組長和幾位組員。你在群組裡交代的事，由組長拆開分給組員去做，再整合成果回覆你。</p></div></div>
         <div class="chform" id="group-form"></div>
       </div>
     </section>
     <section class="page" id="fleet">
       <div class="page-in">
-        <div class="page-head"><div><h1>艦隊</h1><p>每台機器上的任務一次看完：誰在跑、誰在等你、用了多少。可以直接在這裡審批或停止。</p></div>
+        <div class="page-head"><div><h1>機器</h1><p>誰在跑、誰在等你，直接在這裡核准或停止。</p></div>
           <div class="htiles" id="kpis"></div></div>
         <div class="sect" id="local-head"></div>
         <div class="grid" id="fleet-grid"></div>
@@ -4106,7 +4792,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
 
     <section class="page" id="agent">
       <div class="page-in">
-        <div class="page-head"><div><h1>常駐代理</h1><p>代理自己聽GitHub與群組的事件，接下的工作交給各自隔離的工作代理去做；只有要你決定、要你驗收時才叫你。</p></div>
+        <div class="page-head plain"><div><h1>常駐代理</h1><p>代理自己聽GitHub與群組的事件，接下的工作交給各自隔離的工作代理去做；只有要你決定、要你驗收時才叫你。</p></div>
           <span class="grow"></span>
           <span class="pill" id="ag-mode"></span>
           <button class="btn sm" id="ag-pause">暫停</button></div>
@@ -4133,7 +4819,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
 
     <section class="page" id="admin">
       <div class="page-in">
-        <div class="page-head"><div><div class="eyebrow" id="adm-eb">管理</div><h1 id="adm-h1">加入模型</h1><p id="adm-p"></p></div>
+        <div class="page-head plain"><div><div class="eyebrow" id="adm-eb">管理</div><h1 id="adm-h1">加入模型</h1><p id="adm-p"></p></div>
 </div>
 
         <div id="adm-mdl">
@@ -4144,6 +4830,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
           <div class="chform" id="md-form" hidden></div>
           <div class="chgrid" id="md-list"></div>
           <div id="md-file"></div>
+          <div class="chform" id="md-aux"></div>
         </div>
 
         <div id="adm-sec" hidden>
@@ -4193,6 +4880,35 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
           <div id="usr-list"></div>
         </div>
 
+        <div id="adm-dir" hidden>
+          <div class="sect"><h2>開放的資料夾</h2><span class="m">只有列在這裡的資料夾，同仁才能加進交談；每次變更都會記錄。</span><span class="grow"></span>
+            <button class="btn primary" id="dir-add" type="button">開放資料夾</button></div>
+          <div class="chform" id="dir-form" hidden></div>
+          <div class="chgrid" id="dir-list"></div>
+        </div>
+
+        <div id="adm-ssh" hidden>
+          <div class="sect"><h2>開放的機器</h2><span class="m">用SSH連線，以執行xHarness的帳號的金鑰登入；這裡不保存密碼。</span><span class="grow"></span>
+            <button class="btn primary" id="ssh-add" type="button">加入機器</button></div>
+          <div class="chform" id="ssh-form" hidden></div>
+          <div class="chgrid" id="ssh-list"></div>
+        </div>
+
+        <div id="adm-spk" hidden>
+          <div class="sect"><h2>語音</h2><span class="m">接上轉文字與朗讀的服務，同仁就能用說的交代事情、聽助理唸回覆。</span></div>
+          <div id="spk-list"></div>
+        </div>
+
+        <div id="adm-plg" hidden>
+          <div class="sect"><span class="chipsel" id="plg-seg"><button class="on" data-pg="mine" type="button">已安裝</button><button data-pg="market" type="button">市集</button><button data-pg="agent" type="button">外部代理</button></span>
+            <span class="m" id="plg-note"></span><span class="grow"></span>
+            <button class="btn primary" id="plg-up" type="button">上傳外掛</button><input type="file" id="plg-file" accept=".zip" hidden>
+            <button class="btn primary" id="plg-src" type="button" hidden>加入來源</button></div>
+          <div class="chform" id="plg-form" hidden></div>
+          <div id="plg-bar"></div>
+          <div class="chgrid plgrid" id="plg-list"></div>
+        </div>
+
         <div id="adm-ch" hidden>
           <div class="sect"><h2>通知頻道</h2><span class="m">任務完成、失敗或等你核准時，傳訊息到手機或群組。金鑰加密保存，存好之後本頁不再顯示。</span>
             <span class="grow"></span><button class="btn sm primary" id="ch-add">新增頻道</button></div>
@@ -4224,6 +4940,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   let liveConvs=[],savedSessions=[];
 
   // ---- small helpers -------------------------------------------------------
+  const fill=(text,value)=>text.replace('%s',()=>value);   // a whole sentence per literal, so a translation can move the number
   function h(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;}
   const ICONS={
     eye:'<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
@@ -4251,6 +4968,11 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     down:'<path d="M17 14V3"/><path d="M9 18.1 10 14H4.2a2 2 0 0 1-1.9-2.6l2.3-7.9A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.8a2 2 0 0 0-1.8 1.1L12 22a3.1 3.1 0 0 1-3-3.9Z"/>',
     copy:'<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
     note:'<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+    branch:'<circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 7.5v9M18 10.5c0 4-5 4-11.5 6"/>',
+    aside:'<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M14 4v16M17 9h1M17 13h1"/>',
+    clip:'<path d="M21 11.5 12.5 20a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/>',
+    save:'<path d="M12 4v12M7 11l5 5 5-5M4 20h16"/>',
+    speak:'<path d="M4 9v6h4l5 4V5L8 9Z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>',
     layers:'<path d="m12 2 10 5-10 5L2 7Z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/>'
   };
   function icon(name){const s=document.createElementNS('http://www.w3.org/2000/svg','svg');s.setAttribute('class','i');s.setAttribute('viewBox','0 0 24 24');
@@ -4276,8 +4998,11 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   function ago(ts){if(!ts)return '';const s=Math.max(0,Date.now()/1000-ts);
     if(s<60)return '剛剛';if(s<3600)return Math.floor(s/60)+'分鐘前';if(s<86400)return Math.floor(s/3600)+'小時前';
     const d=new Date(ts*1000);return (d.getMonth()+1)+'/'+d.getDate();}
-  function stickBottom(){const near=scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight<160;return near;}
-  function toBottom(force){if(force||(stickBottom()&&!document.body.classList.contains('work-on')))scroller.scrollTop=scroller.scrollHeight;}
+  // Only scrolling up stops the thread from following: something tall just added must not count as that.
+  let following=true,lastTop=0;
+  scroller.addEventListener('scroll',()=>{const top=scroller.scrollTop,near=scroller.scrollHeight-top-scroller.clientHeight<160;
+    if(near)following=true;else if(top<lastTop-4)following=false;lastTop=top;},{passive:true});
+  function toBottom(force){if(force)following=true;if(force||(following&&!document.body.classList.contains('work-on')))scroller.scrollTop=scroller.scrollHeight;}
 
   // ---- theme and the glass top bar -------------------------------------------
   const root=document.documentElement;
@@ -4300,7 +5025,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       showGate(true,d.auth==='users'?'users':'token');
       throw new Error(d.auth==='users'?'請先登入':'需要存取權杖');
     }
-    if(!r.ok){let d={};try{d=await r.json()}catch(e){}throw new Error(d.error||('HTTP '+r.status));}
+    if(!r.ok){let d={};try{d=await r.json()}catch(e){}throw Object.assign(new Error(d.error||('HTTP '+r.status)),{confirm:d.confirm});}
     return r.status===204?null:r.json();
   }
 
@@ -4317,6 +5042,19 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   function cells(line){return line.trim().replace(/^\||\|$/g,'').split('|').map(c=>c.trim());}
   function md(src){
     const frag=document.createDocumentFragment(),lines=(src||'').replace(/\r/g,'').split('\n');let i=0;
+    const depth=ln=>ln.match(/^\s*/)[0].replace(/\t/g,'    ').length,numbered=ln=>/^\s*\d/.test(ln);
+    function list(){
+      const at=depth(lines[i]),ordered=numbered(lines[i]),el=h(ordered?'ol':'ul');let li=null;
+      // Items are often a paragraph apart, which starts a new list: keep the number the text gave.
+      if(ordered)el.start=parseInt(lines[i],10);
+      while(i<lines.length&&LIST.test(lines[i])){
+        const ln=lines[i],d=depth(ln);
+        if(li&&d>at+1){li.appendChild(list());continue;}
+        if(li&&(d<at||numbered(ln)!==ordered))break;
+        li=h('li');inline(li,ln.replace(LIST,''));el.appendChild(li);i++;
+      }
+      return el;
+    }
     while(i<lines.length){
       const ln=lines[i];
       const fence=ln.match(/^\s*```/);
@@ -4329,9 +5067,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
         table.appendChild(head);i+=2;
         while(i<lines.length&&TROW.test(lines[i])){const tr=h('tr');cells(lines[i]).forEach(c=>{const td=h('td');inline(td,c);tr.appendChild(td);});table.appendChild(tr);i++;}
         wrap.appendChild(table);frag.appendChild(wrap);continue;}
-      if(LIST.test(ln)){const ordered=/^\s*\d/.test(ln),list=h(ordered?'ol':'ul');
-        while(i<lines.length&&LIST.test(lines[i])){const li=h('li');inline(li,lines[i].replace(LIST,''));list.appendChild(li);i++;}
-        frag.appendChild(list);continue;}
+      if(LIST.test(ln)){frag.appendChild(list());continue;}
       if(!ln.trim()){i++;continue;}
       const p=h('p');let first=true;
       // Always takes the line it starts on: half a table, still arriving, belongs to no branch above.
@@ -4343,7 +5079,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   }
 
   // ---- what a tool call is, in words ------------------------------------------
-  const KIND={read:['eye','讀取'],write:['pen','寫入'],edit:['pen','修改'],glob:['folder','找檔案'],grep:['search','搜尋'],
+  const KIND={read:['eye','讀取'],write:['pen','寫入'],edit:['pen','修改'],apply_patch:['pen','修改多個檔案'],run_code:['term','執行程式'],glob:['folder','找檔案'],grep:['search','搜尋'],
     bash:['term','執行'],python_run:['term','執行Python'],chart:['file','畫圖表'],webfetch:['globe','開啟網頁'],browser_open:['globe','開啟網頁'],browser_view:['globe','看網頁'],browser_click:['globe','點網頁'],browser_type:['globe','填網頁'],browser_press:['globe','按鍵'],browser_scroll:['globe','捲動網頁'],browser_tabs:['globe','分頁'],web_search:['globe','搜尋網路'],desktop_look:['eye','看畫面'],desktop_act:['term','操作電腦'],
     todo_write:['list','更新待辦清單'],security_scan:['shield','資安掃描'],ask_user:['help','問你一個問題'],
     subagent:['users','交給子代理'],subagent_batch:['users','交給多個子代理'],discussion:['users','開討論'],discussion_join:['users','加入討論廳'],
@@ -4362,6 +5098,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       else k=['tool',name];}
     let target=a.path||a.pattern||a.command||a.url||a.query||a.name||a.id||a.message||(a.task?String(a.task):'')||(a.summary?String(a.summary):'')||
       (Array.isArray(a.steps)?a.steps.length+'個步驟':'')||'';
+    if(name==='apply_patch')target=(String(a.input||'').match(/^\*\*\* (?:Add|Update|Delete) File: .+$/gm)||[]).map(x=>x.replace(/^.*File: /,'')).join('、');
     if(name==='lsp'&&a.action)target=a.action+' '+(a.path||'')+(a.symbol?' '+a.symbol:'');
     if(inGroup()&&name==='subagent'){k=['users','交給組員'+(a.agent?'「'+a.agent+'」':'')];target=a.task?String(a.task):'';}
     if(inGroup()&&name==='subagent_batch')k=['users','同時交給'+(Array.isArray(a.tasks)?a.tasks.length+'位':'')+'組員'];
@@ -4370,7 +5107,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   }
 
   // ---- the conversation thread --------------------------------------------------
-  function showLanding(on){document.body.classList.toggle('landing',on);if(on)renderLanding();showTitle();}
+  function showLanding(on){document.body.classList.toggle('landing',on);if(on){renderLanding();if(!conv&&meta)setAccess(pendingAccess||meta.approval);}showTitle();}
   function showTitle(){const t=convTitle||convPreview;$('#conv-title').textContent=t?(t.length>60?t.slice(0,60)+'…':t):'新交談';
     $('#btn-export').hidden=$('#btn-del').hidden=!convSession||document.body.classList.contains('landing');}
   function setTitle(text){convPreview=text||'';showTitle();}
@@ -4396,8 +5133,9 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
 
   // Under each reply: copy it, and rate it. A rating is a record for people;
   // it never goes back to the model.
-  function replyBar(el,turn,text){
+  function replyBar(el,turn,text,spent){
     if(!el||!turn||el.nextElementSibling&&el.nextElementSibling.classList.contains('replybar'))return;
+    linkFiles(el);
     const bar=h('div','replybar');bar.dataset.turn=turn;
     const btn=(ic,title)=>{const b=h('button','rb');b.type='button';b.title=title;b.setAttribute('aria-label',title);b.appendChild(icon(ic));return b;};
     const cp=btn('copy','複製這則回覆'),up=btn('up','這則回覆有幫助'),dn=btn('down','這則回覆沒幫助'),nt=btn('note','寫一句備註');
@@ -4418,7 +5156,13 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       imeSafeEnter(f,()=>{send(rating||'down',f.value.trim());box.remove();});box.appendChild(f);bar.insertBefore(box,msg);f.focus();
     }
     nt.onclick=openNote;
-    bar.append(cp,up,dn,nt,msg);el.after(bar);
+    const br=btn('branch','從這裡分支：到這則為止的內容帶到新的交談'),sd=btn('aside','在側欄問，不打斷這段交談');
+    br.onclick=()=>branchFrom(turn);sd.onclick=()=>newSide('');
+    bar.append(cp,up,dn,nt,br,sd);
+    if(voice.speak){const say=btn('speak','唸給我聽');say.onclick=()=>readAloud(el,say);bar.appendChild(say);}
+    if(fgOfChat()){const back=h('button','btn sm','把意見帶回程式審閱');back.type='button';back.onclick=()=>fgBring(text||el.textContent);bar.appendChild(back);}
+    bar.appendChild(msg);el.after(bar);
+    if(spent){const s=h('button','spent',spentText(spent));s.type='button';s.title='在時間線看每一步';s.onclick=()=>{timeOpen.set(turn,true);timeSig='';openReview('time');};bar.appendChild(s);}
     const known=knownRatings[String(turn)];if(known){rating=known;(known==='up'?up:dn).classList.add('on');bar.classList.add('rated');}
   }
   function cmdNote(line,text,ok){const b=h('div','m-cmd'+(ok===false?' bad':''));b.append(h('div','cl',line),h('div','ct',text));transcript.appendChild(b);toBottom(true);}
@@ -4431,20 +5175,19 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     n.appendChild(more);transcript.append(n,box);toBottom();
   }
 
-  function setPlan(on){planOn=!!on;$('#btn-plan').classList.toggle('on',planOn);document.body.classList.toggle('plan-on',planOn);
-    $('#btn-plan').textContent=planOn?'計畫模式：開':'計畫模式';
+  function setPlan(on){planOn=!!on;document.body.classList.toggle('plan-on',planOn);paintCtx();
     if(planOn)input.placeholder='計畫模式：說要做什麼，模型會先提計畫給你核准';else setChatHead(currentChat);}
   async function planCommand(on){
     if(!conv)await newConversation();
     try{const r=await api('/api/conversations/'+conv+'/commands',{method:'POST',body:{line:'/plan '+(on?'on':'off')}});setPlan(r.data&&r.data.plan_mode);toast(r.text);}
     catch(e){toast('切換失敗：'+e.message,true);}
   }
-  $('#btn-plan').onclick=()=>{if(running){toast('任務進行中，等它結束再切換計畫模式。');return;}planCommand(!planOn);};
+  function togglePlan(){if(running){toast('任務進行中，等它結束再切換計畫模式。');return;}planCommand(!planOn);}
   const GOAL_WORDS={started:'開始',round:'進行中',done:'完成',blocked:'卡住了',incomplete:'輪數用完，尚未完成',stopped:'已停止',failed:'出錯了'};
   function goalEvent(ev){
     const bar=$('#goalbar');bar.hidden=false;bar.className='goalbar '+(ev.state==='round'||ev.state==='started'?'':ev.state);bar.textContent='';
-    bar.append(icon('layers'),h('span','gt','目標：'+ev.objective),h('span','gr','第'+ev.round+'/'+ev.max_rounds+'輪・'+(GOAL_WORDS[ev.state]||ev.state)));
-    if(ev.state==='round'&&ev.round>1)addNote('目標模式：第'+ev.round+'輪，目標還沒完成，繼續做。','layers');
+    bar.append(icon('layers'),h('span','gt','目標：'+ev.objective),h('span','gr',fill('第%s/',ev.round)+ev.max_rounds+'輪・'+(GOAL_WORDS[ev.state]||ev.state)));
+    if(ev.state==='round'&&ev.round>1)addNote(fill('目標模式：第%s輪，目標還沒完成，繼續做。',ev.round),'layers');
     if(['done','blocked','incomplete','stopped','failed'].includes(ev.state)){
       const n=h('div','m-cmd'+(ev.state==='done'?'':' bad'));n.append(h('div','cl','目標'+(GOAL_WORDS[ev.state]||ev.state)),h('div','ct',ev.summary||'（模型沒有回報摘要）'));transcript.appendChild(n);toBottom();}
   }
@@ -4455,11 +5198,11 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   }
   function renderJobs(){
     const box=$('#rv-jobs');box.textContent='';const list=Object.values(jobs);
-    const live=list.filter(j=>j.state==='running').length+reminders.length;$('#rv-jobs-cnt').textContent=live?String(live):'';
+    paneCount('jobs',list.filter(j=>j.state==='running').length+reminders.length);
     if(reminders.length){box.appendChild(h('div','sub','提醒（'+reminders.length+'）'));
       reminders.forEach(r=>{const c=h('div','job'),hd=h('div','job-h');hd.append(h('span','pill pending',r.due_local),h('span','c',r.message));
         const x=h('button','linkbtn','取消');x.onclick=async()=>{try{await api('/api/conversations/'+conv+'/reminders',{method:'POST',body:{cancel:r.id}});}catch(e){toast(e.message,true);}};hd.appendChild(x);
-        c.append(hd,h('div','m',r.id+(r.every_minutes?'・每'+r.every_minutes+'分鐘，還剩'+r.remaining+'次':'')));box.appendChild(c);});
+        c.append(hd,h('div','m',r.id+(r.every_minutes?'・每'+r.every_minutes+fill('分鐘，還剩%s次',r.remaining):'')));box.appendChild(c);});
       if(list.length)box.appendChild(h('div','sub','背景工作'));}
     if(!list.length&&reminders.length)return;
     if(!list.length){const e=h('div','empty');e.append(h('b',null,'沒有背景工作'),document.createTextNode('模型遇到建置、測試、下載這類長指令時，會用job_start丟到背景執行，這裡可以看進度和停止。'));box.appendChild(e);return;}
@@ -4485,7 +5228,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     if(!tasks.length)box.appendChild(h('div','m','還沒有任務。代理用board_add貼上任務、board_claim認領。'));
     tasks.slice(0,40).forEach(t=>{const c=h('div','job'),hd=h('div','job-h');
       hd.append(h('span','pill '+(BOARD_PILL[t.state]||''),BOARD_WORDS[t.state]||t.state),h('span','c','#'+t.id+' '+t.title));
-      const m=[];if(t.state==='claimed')m.push(t.claimed_by+'・剩'+t.minutes_left+'分');if(t.attempts>1)m.push('第'+t.attempts+'次嘗試');
+      const m=[];if(t.state==='claimed')m.push(t.claimed_by+fill('・剩%s分',t.minutes_left));if(t.attempts>1)m.push(fill('第%s次嘗試',t.attempts));
       if(t.result)m.push(t.result);c.append(hd);if(m.length)c.appendChild(h('div','m',m.join('・')));box.appendChild(c);});
     if(notes.length){box.appendChild(h('div','sub','發現與驗證（最近'+notes.length+'筆）'));
       notes.forEach(n=>{const c=h('div','job'),hd=h('div','job-h');
@@ -4495,7 +5238,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
           sys?'指令'+n.command+'・結束碼'+n.exit:'沒有執行任何檢查',n.version?'版本'+n.version:''].filter(Boolean).join('・')));box.appendChild(c);});}
   }
   function renderAgents(){
-    const run=agents.filter(a=>a.status==='running');$('#rv-agents-cnt').textContent=run.length?String(run.length):'';
+    const run=agents.filter(a=>a.status==='running');paneCount('agents',run.length);
     if(rvTab!=='agents')return;
     const box=$('#rv-agents');box.textContent='';
     if(agents.length){
@@ -4560,7 +5303,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
         w.title='這些數字在查到的資料裡找不到原文，可能是推算或捏造';nm.appendChild(w);}
       if(ev.uncited&&ev.uncited.length){const w=h('span','tag warn','未查證出處：'+ev.uncited.join('、'));
         w.title='引用的來源不是讀過的檔案、工具結果或提供的背景';nm.appendChild(w);}
-      nm.appendChild(h('span','m','第'+ev.round+'輪'+(ev.tools&&ev.tools.length?'・查了'+ev.tools.join('、'):'・沒有查資料')
+      nm.appendChild(h('span','m',fill('第%s輪',ev.round)+(ev.tools&&ev.tools.length?'・查了'+ev.tools.join('、'):'・沒有查資料')
         +(ev.rechecked?'・被要求先查證':'')));
       const tx=h('div','dt m-ai');tx.appendChild(md(ev.text||''));b.append(nm,tx);row.append(av,b);d.body.appendChild(row);
       d.body.scrollTop=d.body.scrollHeight;toBottom();return;}
@@ -4571,7 +5314,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   }
 
   function stepsHead(box){
-    const all=box.querySelectorAll('.step'),busy=box.querySelectorAll('.step .spin').length,bad=box.querySelectorAll('.step .badmark').length;
+    const own='.steps-body>.step>.step-row',all=box.querySelectorAll(own),busy=box.querySelectorAll(own+' .spin').length,bad=box.querySelectorAll(own+' .badmark').length;
     const t=box.querySelector('.steps-head .tx');
     t.textContent=all.length+'個步驟'+(busy?'・進行中':'')+(bad?'・'+bad+'個沒成功':'');
   }
@@ -4587,33 +5330,111 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   function closeSteps(){if(stepsBox&&!stepsBox.querySelector('.spin')&&!stepsBox.querySelector('.badmark'))stepsBox.classList.add('closed');stepsBox=null;}
   function toolStart(ev){
     finishAssistant();
-    const box=ensureSteps(),lab=toolLabel(ev.name,ev.args);
-    const step=h('div','step'),row=h('div','step-row'),ic=h('span','ic');ic.appendChild(icon(lab.icon));
+    const outer=ev.parent!=null?rows[ev.parent]:null,box=outer?outer.closest('.steps'):ensureSteps(),step=callRow(ev);
+    let home=box.querySelector('.steps-body');
+    if(outer){home=outer.querySelector('.substeps');if(!home){home=h('div','substeps');outer.appendChild(home);}}
+    home.appendChild(step);
+    rows[ev.call||('n'+Object.keys(rows).length)]=step;stepsHead(box);toBottom();
+  }
+  function callRow(ev){
+    const lab=toolLabel(ev.name,ev.args),step=h('div','step'),row=h('div','step-row'),ic=h('span','ic');ic.appendChild(icon(lab.icon));
     const lb=h('span','lb',lab.verb);if(lab.target){lb.appendChild(h('code',null,lab.target));}
     const st=h('span','spin');
     row.append(ic,lb,h('span','delta'),h('span','tm'),st);
     const det=h('div','step-detail');det.appendChild(h('div','cap','參數'));det.appendChild(h('pre','pre',ev.args||'(無)'));
     row.onclick=()=>step.classList.toggle('open');
-    step.append(row,det);box.querySelector('.steps-body').appendChild(step);
-    step._t0=Date.now();step._label=lab.verb+(lab.target?' '+lab.target:'');rows[ev.call||('n'+Object.keys(rows).length)]=step;stepsHead(box);toBottom();
+    step.append(row,det);
+    step._t0=Date.now();step._label=lab.verb+(lab.target?' '+lab.target:'');return step;
+  }
+  function settleStep(step,ev){
+    const sp=step.querySelector('.spin');if(sp){const m=h('span',ev.ok?'okmark':'badmark');m.appendChild(icon(ev.ok?'check':'x'));sp.replaceWith(m);}
+    const secs=ev.replay?ev.seconds||0:(Date.now()-(step._t0||Date.now()))/1000;step.querySelector('.tm').textContent=secs>=0.1?secs.toFixed(1)+'秒':'';
+    const det=step.querySelector('.step-detail');det.appendChild(h('div','cap',ev.ok?'結果':'錯誤'));det.appendChild(h('pre','pre',ev.output||'(沒有輸出)'));
   }
   function toolEnd(ev){
     let step=ev.call!=null?rows[ev.call]:null;
     if(!step){const all=[...transcript.querySelectorAll('.step')].reverse();step=all.find(s=>s.querySelector('.spin'));}
     if(!step)return;
-    const sp=step.querySelector('.spin');if(sp){const m=h('span',ev.ok?'okmark':'badmark');m.appendChild(icon(ev.ok?'check':'x'));sp.replaceWith(m);}
-    const secs=(Date.now()-(step._t0||Date.now()))/1000;step.querySelector('.tm').textContent=secs>=0.1?secs.toFixed(1)+'秒':'';
-    const det=step.querySelector('.step-detail');det.appendChild(h('div','cap',ev.ok?'結果':'錯誤'));det.appendChild(h('pre','pre',ev.output||'(沒有輸出)'));
-    const ch=changes.find(c=>c.call===ev.call);
-    if(ch){ch.status=ev.ok?'applied':(/denied/.test(ev.output||'')?'denied':'skipped');renderChanges();}
+    settleStep(step,ev);
+    const mine=changes.filter(c=>c.call===ev.call);
+    if(mine.length){const st=ev.ok?'applied':(/denied/.test(ev.output||'')?'denied':'skipped');mine.forEach(c=>{c.status=st;});renderChanges();}
     stepsHead(step.closest('.steps'));
   }
+  // ---- each agent at work: a card in the thread, and one line above the message box ----------
+  const MC_PILL={running:['running','處理中'],done:['idle','完成'],failed:['error','沒有完成']};
+  let cards={},leadNow=null;
+  const mmss=s=>{s=Math.max(0,Math.floor(s));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0');};
+  const since=at=>Date.now()/1000-at;
+  function cardState(c,state){c.state=state;const [cls,text]=MC_PILL[state];c.pill.className='pill '+cls;c.pill.textContent=text;}
+  function cardDoing(c,text){c.doing=text;c.doingAt=Date.now()/1000;setText(c.now,text);}
+  function memberStart(ev){
+    finishAssistant();closeSteps();
+    const el=h('div','mcard'),head=h('button','mc-head'),who=h('span','mc-who'),name=ev.role||ev.name,c={el,name,at:ev.at||Date.now()/1000,steps:0,rows:{},say:null,text:'',replay:!!ev.replay};
+    head.type='button';c.now=h('span','mc-now');c.tm=h('span','mc-tm');c.pill=h('span','pill');c.body=h('div','mc-body');
+    who.append(h('b',null,name),c.now);head.append(avatar(mateOf(name).avatar,34),who,c.tm,c.pill);
+    head.onclick=()=>el.classList.toggle('closed');el.append(head,c.body);
+    if(ev.task)c.body.appendChild(h('div','mc-task','交辦：'+ev.task));
+    cards[ev.name]=c;cardState(c,'running');cardDoing(c,'正在想怎麼做');transcript.appendChild(el);toBottom();
+  }
+  function memberStep(ev){
+    const c=cards[ev.name];if(!c)return;
+    const stick=c.body.scrollHeight-c.body.scrollTop-c.body.clientHeight<40;
+    if(ev.step==='say'){
+      if(!c.say){c.say=h('div','mc-say');c.text='';c.body.appendChild(c.say);}
+      c.text+=ev.text;c.say.textContent='';c.say.appendChild(md(c.text));if(c.doing!=='正在寫')cardDoing(c,'正在寫');
+    }else if(ev.step==='tool_start'){
+      c.say=null;c.steps++;const row=callRow({name:ev.tool,args:ev.args});c.rows[ev.call]=row;c.body.appendChild(row);cardDoing(c,row._label);
+    }else{const row=c.rows[ev.call];if(row)settleStep(row,ev);cardDoing(c,'正在想下一步');}
+    if(stick)c.body.scrollTop=c.body.scrollHeight;
+    if(!c.replay)toBottom();
+  }
+  function memberEnd(ev){
+    const c=cards[ev.name];if(!c)return;
+    cardState(c,ev.ok?'done':'failed');
+    c.el.querySelectorAll('.spin').forEach(s=>s.remove());
+    setText(c.now,(ev.ok?'交回成果':'沒有做完')+'・'+c.steps+'個步驟');setText(c.tm,fmtSecs(ev.replay?ev.seconds:(ev.at||Date.now()/1000)-c.at));
+    if(ev.answer&&ev.answer.trim()!==c.text.trim()){const r=h('div','mc-result');r.appendChild(md(ev.answer));linkFiles(r);c.body.appendChild(r);}
+    c.el.classList.add('closed');
+  }
+  function leadDoing(text,at){if(!leadNow||leadNow.text!==text)leadNow={text,at:at||Date.now()/1000};}
+  function leadEvent(ev){
+    const t=ev.type;if(ev.replay)return;
+    if(t==='user'||t==='resumed')leadDoing('正在想怎麼做',ev.at);
+    else if(t==='delta')leadDoing('正在寫回答',ev.at);
+    else if(t==='tool_start')leadDoing(toolLabel(ev.name,ev.args).verb,ev.at);
+    else if(t==='tool_end')leadDoing('正在想下一步',ev.at);
+    else if(t==='done'||t==='error')leadNow=null;
+    else if(t!=='subagent_start'&&t!=='subagent_end'&&t!=='approval_request'&&t!=='question'&&t!=='approval_resolved'&&t!=='question_resolved')return;
+    paintNow();
+  }
+  // Changed in place once a second: only the words and the seconds move.
+  function paintNow(){
+    const bar=$('#nowbar'),busy=Object.values(cards).filter(c=>c.state==='running'&&!c.replay),list=[];
+    if(running&&leadNow){const who=currentChat&&(currentChat.lead||currentChat.colleague)||'助理';
+      list.push({who,text:convState==='waiting'?'等你回應':busy.length?'等組員交回成果':leadNow.text,at:leadNow.at});}
+    if(running)busy.forEach(c=>{list.push({who:c.name,text:c.doing,at:c.doingAt});setText(c.tm,mmss(since(c.at)));});
+    while(bar.children.length>list.length)bar.lastChild.remove();
+    list.forEach((x,i)=>{let n=bar.children[i];if(!n){n=h('span');n.append(h('span','spin'),h('b'),h('span','do'),h('span','t'));bar.appendChild(n);}
+      setText(n.children[1],x.who);setText(n.children[2],x.text);setText(n.children[3],mmss(since(x.at)));});
+    if(bar.hidden!==!list.length){bar.hidden=!list.length;toBottom();}
+  }
+  setInterval(paintNow,1000);
   function onChange(ev){
     const ch=Object.assign({status:'pending'},ev);changes.push(ch);
     const step=rows[ev.call];
-    if(step){const d=step.querySelector('.delta');d.textContent='';d.append(h('span','a','+'+ev.added),h('span','d','−'+ev.removed));
-      step.querySelector('.step-detail').append(h('div','cap','變更'),diffView(ch,160));}
+    if(step){const d=step.querySelector('.delta'),all=changes.filter(c=>c.call===ev.call),sum=k=>all.reduce((n,c)=>n+c[k],0);
+      d.textContent='';d.append(h('span','a','+'+sum('added')),h('span','d','−'+sum('removed')));
+      step.querySelector('.step-detail').append(h('div','cap',(ev.deleted?'刪除 ':ev.created?'新增 ':'變更 ')+ev.path),diffView(ch,160));}
     renderChanges();
+  }
+  // What the automatic review decided, on the step it judged; the reason sits in the step's details.
+  const REVIEW_TEXT={allow:'已審查',refuse:'審查擋下',ask:'審查請你決定'},RISK_TEXT={none:'沒有風險',low:'低風險',medium:'中風險',high:'高風險'};
+  function onReview(ev){
+    const step=ev.call!=null?rows[ev.call]:null,label=REVIEW_TEXT[ev.outcome]||ev.outcome;
+    if(!step){addNote(label+'：'+(ev.reason||''),'shield');return;}
+    let tag=step.querySelector('.rv');if(!tag){tag=h('span','rv');step.querySelector('.tm').before(tag);}
+    tag.className='rv '+ev.outcome;tag.textContent=label;tag.title=ev.reason||'';
+    step.querySelector('.step-detail').append(h('div','cap','自動審查'),h('div','rvwhy',[RISK_TEXT[ev.risk],ev.reason].filter(Boolean).join('：')));
   }
   function diffView(ch,limit){
     const box=h('div','diff');
@@ -4621,7 +5442,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     const lines=ch.diff||[];
     if(!lines.length){box.appendChild(h('div','more',ch.created?'新檔案（空的）':'內容沒有改變'));return box;}
     lines.slice(0,limit||lines.length).forEach(l=>{const c=l[0]==='+'?'a':l[0]==='-'?'d':l[0]==='@'?'h':'';box.appendChild(h('div',c,l||' '));});
-    if((limit&&lines.length>limit)||ch.truncated)box.appendChild(h('div','more','還有更多行，完整差異在「檢視」裡'));
+    if((limit&&lines.length>limit)||ch.truncated)box.appendChild(h('div','more','還有更多行，完整差異在右側欄的「變更」'));
     return box;
   }
 
@@ -4632,13 +5453,13 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     const who=child?(inGroup()?'組員':'')+'「'+child[1]+'」':'',body=child?summary.slice(child[0].length):summary;
     const card=h('div','ask'),t=h('div','ask-t');t.append(icon('warn'),h('span',null,who+'需要你的許可'));
     card.append(t,h('div','ask-s',body));card.dataset.aid=ev.id;
-    const ch=changes.find(c=>c.call===ev.call),step=rows[ev.call];
+    const files=changes.filter(c=>c.call===ev.call),step=rows[ev.call];
     // The settled line uses the step's own words ("修改 通知.md"), not the raw summary with its full path.
     card.dataset.label=child?who+body.split('\n')[0]:step&&step._label?step._label:summary;
-    if(ch)card.appendChild(diffView(ch,40));
+    files.forEach(c=>{if(files.length>1)card.appendChild(h('div','cap',(c.deleted?'刪除 ':c.created?'新增 ':'修改 ')+c.path));card.appendChild(diffView(c,files.length>1?15:40));});
     const acts=h('div','acts'),ok=h('button','btn primary','允許'),no=h('button','btn','拒絕');
     acts.append(ok,no);
-    if(ch){const more=h('button','linkbtn','在檢視中看完整變更');more.onclick=()=>openReview('changes');acts.appendChild(more);}
+    if(files.length){const more=h('button','linkbtn','在右側看完整變更');more.onclick=()=>openChange(files[0].path);acts.appendChild(more);}
     const decide=async allow=>{ok.disabled=no.disabled=true;
       try{await api('/api/conversations/'+conv+'/approvals',{method:'POST',body:{id:ev.id,allow}});}
       catch(e){ok.disabled=no.disabled=false;toast('送出失敗：'+e.message,true);}};
@@ -4698,11 +5519,15 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   }
 
   function handle(ev){
-    deskEvent(ev);
     const t=ev.type;
-    if(t==='user'){showLanding(false);closeSteps();addUser(ev.text,ev.images,ev.reminder);setState('running');turnWasPlan=planOn;if(!convPreview)setTitle(ev.text);}
-    else if(t==='history'){showLanding(false);if(ev.role==='user'){addUser(ev.text);if(!convPreview)setTitle(ev.text);}
-      else{const a=h('div','m-ai');a.appendChild(md(ev.text));transcript.appendChild(a);replyBar(a,ev.turn,ev.text);}}
+    if(t==='user'){const b=$('#btn-resume');if(b)b.remove();showLanding(false);closeSteps();turnFrom=changes.length;addUser(ev.text,ev.images,ev.reminder);setState('running');turnWasPlan=planOn;if(!convPreview)setTitle(ev.text);}
+    else if(t==='history'){showLanding(false);if(ev.role==='user'){closeSteps();addUser(ev.text);if(!convPreview)setTitle(ev.text);}
+      else if(ev.role==='error'){closeSteps();addError(ev.text);}
+      else{closeSteps();const a=h('div','m-ai');a.appendChild(md(ev.text));transcript.appendChild(a);replyBar(a,ev.turn,ev.text,ev.spent);}}
+    else if(t==='interrupted'){settleSpinners();closeSteps();cutNote(ev);}
+    else if(t==='resumed'){const b=$('#btn-resume');if(b)b.remove();addNote('服務重新啟動後，接著做上面的工作。','layers');setState('running');}
+    else if(t==='branched')branchedNote(ev);
+    else if(t==='folders'||t==='machines')setOpened(t,ev.names);
     else if(t==='compacted')compactedNote(ev);
     else if(t==='plan')setPlan(ev.on);
     else if(t==='goal')goalEvent(ev);
@@ -4728,53 +5553,83 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     }
     else if(t==='tool_start'){toolStart(ev);setUsage(ev.usage);}
     else if(t==='change')onChange(ev);
-    else if(t==='tool_end')toolEnd(ev);
+    else if(t==='turn_changes')changeCard();
+    else if(t==='files'){madeFiles=ev.items||[];if(ev.replay)fileCard(madeFiles);}
+    else if(t==='tool_end'){toolEnd(ev);if(!ev.replay)timeSoon();}
+    else if(t==='review')onReview(ev);
+    else if(t==='access')setAccess(ev.mode);
     else if(t==='approval_request'){approvalCard(ev);setState('waiting');}
     else if(t==='approval_resolved'){settleApproval(ev.id,ev.allowed);if(running)setState('running');}
     else if(t==='question'){renderQuestion(ev);setState('waiting');}
     else if(t==='question_resolved'){settleQuestion(ev.id,ev.answer);if(running)setState('running');}
-    else if(t==='subagent_start'){finishAssistant();addNote((inGroup()?'組員「'+ev.name+'」接手：':'子代理「'+ev.name+'」開始：')+ev.task,'users');}
-    else if(t==='subagent_end'){addNote((inGroup()?'組員「':'子代理「')+ev.name+'」'+(ev.ok?(inGroup()?'交回成果':'完成'):'沒有完成'),'users');}
+    else if(t==='subagent_start')memberStart(ev);
+    else if(t==='subagent_step')memberStep(ev);
+    else if(t==='subagent_end')memberEnd(ev);
     else if(t==='stop_requested'){addNote('已要求停止：下一次呼叫模型前會停下，等待中的許可一律拒絕。','stop');}
     else if(t==='done'){
       if(assistantEl)renderAssistant(true);
       const replyText=assistantText||ev.answer||'';
       if(!ev.answer&&!assistantText&&!assistantEl)addNote('（模型沒有回覆文字）');
-      else if(lastAiEl&&transcript.lastElementChild===lastAiEl)replyBar(lastAiEl,ev.turn,replyText);
+      else if(lastAiEl&&transcript.lastElementChild===lastAiEl)replyBar(lastAiEl,ev.turn,replyText,ev.spent);
       if(turnWasPlan&&planOn&&replyText){const b=h('button','btn primary approve-plan');b.append(icon('check'),document.createTextNode('核准計畫並執行'));
         b.onclick=async()=>{b.disabled=true;await planCommand(false);input.value='計畫核准，請照計畫執行，完成後說明你檢查了什麼。';send();b.remove();};transcript.appendChild(b);toBottom();}
-      finishAssistant();settleSpinners();closeSteps();
+      finishAssistant();settleSpinners();closeSteps();if(madeFiles.length&&!ev.replay)fileCard(madeFiles);changeCard();
       transcript.querySelectorAll('.steps').forEach(b=>{if(!b.querySelector('.badmark'))b.classList.add('closed');});
-      setState('idle');setUsage(ev.usage);refreshTasks();
+      setState('idle');setUsage(ev.usage);refreshTasks();timeSoon();if(!ev.replay)filesMoved();
     }
-    else if(t==='error'){finishAssistant();settleSpinners();closeSteps();addError(ev.message);setState('error');setUsage(ev.usage);refreshTasks();}
+    else if(t==='error'){finishAssistant();settleSpinners();closeSteps();changeCard();addError(ev.message);setState('error');setUsage(ev.usage);refreshTasks();}
+    leadEvent(ev);deskEvent(ev);
   }
 
   async function connect(id,after){
     if(es)es.close();
     let url='/api/conversations/'+id+'/events?after='+(after||0);
     if(token){const t=await api('/api/tickets',{method:'POST'});url+='&ticket='+encodeURIComponent(t.ticket);}
-    es=new EventSource(url);
-    es.onmessage=e=>{try{handle(JSON.parse(e.data))}catch(err){console.error(err)}};
-    es.onerror=()=>{/* EventSource reconnects with Last-Event-ID */};
+    const source=new EventSource(url);let seen=after||0;es=source;
+    source.onmessage=e=>{seen=+e.lastEventId||seen;try{handle(JSON.parse(e.data))}catch(err){console.error(err)}};
+    source.onerror=()=>{if(source.readyState===EventSource.CLOSED)setTimeout(()=>reattach(source,id,seen),2000);};
+  }
+  // The browser retries a dropped stream by itself, until the server refuses it: the ticket is used up,
+  // or a restart gave this conversation a new id. Then find the same conversation again.
+  async function reattach(source,id,seen){
+    if(es!==source||conv!==id)return;
+    if(view==='chat'&&!gateOn)try{
+      liveConvs=await api('/api/conversations');
+      if(es!==source)return;
+      if(liveConvs.some(c=>c.id===id)){await connect(id,seen);return;}
+      const same=convSession&&liveConvs.find(c=>c.session===convSession);
+      if(same){await openConversation(same);return;}
+      if(convSession){await newConversation(convSession);return;}
+    }catch(e){}
+    setTimeout(()=>reattach(source,id,seen),4000);
   }
   function resetThread(){
-    transcript.textContent='';assistantEl=null;assistantText='';stepsBox=null;changes=[];lastAiEl=null;convTitle='';knownRatings={};
+    cards={};leadNow=null;paintNow();transcript.textContent='';assistantEl=null;assistantText='';stepsBox=null;changes=[];turnFrom=0;changeAt='';lastAiEl=null;convTitle='';knownRatings={};
     jobs={};reminders=[];renderJobs();agents=[];discs={};lastRoute='';renderAgents();$('#goalbar').hidden=true;setPlan(false);
     Object.keys(rows).forEach(k=>delete rows[k]);renderChanges();$('#conv-use').textContent='';clearWork();
+    sides=[];sideClear();sideHint();sideTabs();timeSig='';timeOpen.clear();$('#rv-time').textContent='';$('#ask-sel').hidden=true;
   }
   async function openConversation(c){
-    conv=c.id;resetThread();convSession=c.session||'';convTitle=c.title||'';knownRatings=c.ratings||{};setTitle(c.preview||'');showLanding(false);setState(c.state||'idle');setUsage(c.usage);
-    setModelShown(c.provider,c.model);setPlan(c.plan_mode);(c.jobs||[]).forEach(j=>{jobs[j.id]=j;});reminders=c.reminders||[];renderJobs();agents=c.agents||[];renderAgents();
-    hint.textContent='';showView('chat');seedWork(c);setChatHead(c.chat);await connect(conv,0);closeDrawer();renderTasks();
+    if(c.side_of){await openById(null,c.side_of);await openSide(c.session);return;}
+    conv=c.id;resetThread();seedContinuing(c);convSession=c.session||'';convTitle=c.title||'';knownRatings=c.ratings||{};setTitle(c.preview||'');showLanding(false);setState(c.state||'idle');setUsage(c.usage);
+    setModelShown(c.provider,c.model);setAccess(c.access);setPlan(c.plan_mode);(c.jobs||[]).forEach(j=>{jobs[j.id]=j;});reminders=c.reminders||[];renderJobs();agents=c.agents||[];renderAgents();
+    hint.textContent='';showView('chat');seedWork(c);setChatHead(c.chat);await connect(conv,0);railSheet(false);renderChats();
+  }
+  function seedContinuing(c){
+    canResume=c.interrupted?c.requests:0;setOpened('folders',c.folders);setOpened('machines',c.machines);
+    const row=chatData&&chatData.items.find(it=>it.session===c.session);syncSides(row?row.sides:[]);
+    if(rvTab==='time')loadTimeline();
   }
   async function newConversation(resume){
     const body=resume?{resume}:{};const choice=pendingProvider||($('#model-select').value||'');
     if(choice&&choice!==models.default)body.provider=choice;
+    if(!resume&&pendingAccess)body.access=pendingAccess;
+    if(!resume)for(const k in opened)if(opened[k].on.length)body[k]=opened[k].on;
     const c=await api('/api/conversations',{method:'POST',body});
-    conv=c.id;resetThread();convSession=c.session||'';convTitle=c.title||'';setTitle('');showLanding(false);setState('idle');setModelShown(c.provider,c.model);seedWork(c);setChatHead(c.chat);
-    hint.textContent=resume?'接續session '+resume:'';showView('chat');
-    await connect(conv,0);refreshTasks();closeDrawer();input.focus();return c;
+    if(c.side_of){await openConversation(c);return c;}
+    conv=c.id;resetThread();seedContinuing(c);convSession=c.session||'';convTitle=c.title||'';setTitle('');showLanding(false);setState('idle');setModelShown(c.provider,c.model);setAccess(c.access);seedWork(c);setChatHead(c.chat);
+    hint.textContent='';showView('chat');
+    await connect(conv,0);refreshTasks();input.focus();return c;
   }
   function commandOf(text){
     if(!text.startsWith('/'))return null;
@@ -4787,6 +5642,8 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     if(cmd.name==='plan'){const w=text.split(/\s+/)[1];if(running){toast('任務進行中，等它結束再切換計畫模式。');return;}await planCommand(w==='off'?false:w==='on'?true:!planOn);input.value='';autosize();return;}
     if(cmd.name==='stop'){if(running)await stopTask();else toast('沒有進行中的任務');return;}
     if(cmd.name==='export'){await exportConv();return;}
+    if(cmd.name==='side'){const q=text.replace(/^\/side\s*/i,'');newSide(q);if(q&&!$('#rv-side').hidden)sideSend();return;}
+    if(cmd.name==='branch'){if(!conv){toast('還沒有內容可以分支');return;}await branchFrom(null);return;}
     if(cmd.name==='goal'&&text.trim()!=='/goal'){
       if(running){toast('任務還在進行，等它結束再設目標。');return;}
       if(!conv)await newConversation();
@@ -4804,6 +5661,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     }catch(e){cmdNote(text,e.message,false);}
   }
   async function send(){
+    $('#folderpop').hidden=true;
     const typed0=input.value.trim();
     if(commandOf(typed0)){await runCommand(typed0);return;}
     // A bare /word that is not a command never reaches the model, which would
@@ -4813,11 +5671,11 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     const typed=input.value.trim();
     // Attached files are named in the message itself, so the agent knows they
     // exist and where they are without any special protocol.
-    const text=(typed||(pendingImages.length?'請看這張圖片。':''))+takeQueued();
+    const text=(typed||(pendingImages.length?'請看這張圖片。':queued.length?'請讀完我上傳的檔案，直接告訴我重點和需要注意的地方。':''))+takeQueued();
     if(!text.trim())return;
     if(!conv)await newConversation();
     const images=pendingImages.map(i=>({name:i.name,type:i.type,data:i.data}));
-    try{await api('/api/conversations/'+conv+'/messages',{method:'POST',body:images.length?{text,images}:{text}});input.value='';autosize();
+    try{await api('/api/conversations/'+conv+'/messages',{method:'POST',body:images.length?{text,images}:{text}});input.value='';autosize();hint.textContent='';
       pendingImages.forEach(i=>URL.revokeObjectURL(i.url));pendingImages=[];renderQueued();}
     catch(e){addError(e.message);}
   }
@@ -4853,6 +5711,30 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     models.providers.forEach(p=>{const o=document.createElement('option');o.value=p.name;o.textContent=p.name+'・'+p.model+(p.hosting==='self-hosted'?'':'（外部）');sel.appendChild(o);});
     sel.value=models.default;shownProvider=models.default;sel.hidden=!models.switchable||models.providers.length<2;
   }
+  // ---- how far a conversation may go without asking --------------------------------------
+  const ACCESS_TEXT={prompt:['手動','每個會改東西或跑程式的動作都先問你'],review:['自動','直接做到有答案，不一直問你；只有刪資料、對外傳送這類收不回來的事才停下來'],auto:['自動','直接做到有答案，所有動作都不問你']};
+  let accessMode='',pendingAccess='';   // pending: for the next new conversation; the last choice is remembered
+  const accessLabel=m=>m==='auto'&&meta.access_modes.includes('review')?'全部放行':(ACCESS_TEXT[m]||[m])[0];
+  function setAccess(mode){
+    if(!mode)return;
+    accessMode=mode;const sel=$('#access-select');
+    if(![...sel.options].some(o=>o.value===mode)){const o=h('option',null,accessLabel(mode));o.value=mode;sel.appendChild(o);}
+    sel.value=mode;sel.title=(ACCESS_TEXT[mode]||['',''])[1];sel.classList.toggle('auto',mode==='auto');
+  }
+  function fillAccess(){
+    const sel=$('#access-select');sel.textContent='';
+    (meta.access_modes||[meta.approval]).forEach(m=>{const o=h('option',null,accessLabel(m));o.value=m;sel.appendChild(o);});
+    const last=readLS('xh-access');pendingAccess=(meta.access_modes||[]).includes(last)?last:'';
+    sel.disabled=sel.options.length<2;setAccess(pendingAccess||meta.approval);
+  }
+  $('#access-select').onchange=async e=>{
+    const mode=e.target.value,before=accessMode;
+    if(accessLabel(mode)==='全部放行'&&!await askConfirm('這段交談全部放行？','之後改檔案、跑指令、對外傳送都不再問你，做錯了不一定能還原。隨時可以改回來，改了馬上生效。','全部放行')){setAccess(before);return;}
+    if(conv){try{await api('/api/conversations/'+conv+'/access',{method:'POST',body:{mode}});}
+      catch(err){toast('沒有改成功：'+err.message,true);setAccess(before);return;}}
+    pendingAccess=mode;writeLS('xh-access',mode);
+    setAccess(mode);toast(ACCESS_TEXT[mode][1]);
+  };
   let shownProvider='';
   $('#model-select').onchange=async e=>{
     const name=e.target.value,p=models.providers.find(x=>x.name===name);
@@ -4901,7 +5783,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   function updatePop(){
     const t=input.value;const pop=$('#cmdpop');
     const q=mentionQuery();
-    if(q!==null){clearTimeout(mentionTimer);mentionTimer=setTimeout(async()=>{try{showMentions(await api('/api/workspace/files?q='+encodeURIComponent(q)));}catch(e){closePop();}},150);return;}
+    if(q!==null){clearTimeout(mentionTimer);mentionTimer=setTimeout(async()=>{try{showMentions(await api('/api/workspace/files?q='+encodeURIComponent(q)+(opened.folders.on.length?'&folders='+encodeURIComponent(opened.folders.on.join(',')):'')));}catch(e){closePop();}},150);return;}
     popMode='cmd';
     if(!t.startsWith('/')||/\s/.test(t.trim())||t.indexOf('\n')>=0){closePop();return;}
     const prefix=t.slice(1).toLowerCase();popItems=commands.filter(c=>c.name.indexOf(prefix)===0);
@@ -4931,12 +5813,19 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   input.addEventListener('blur',()=>$('#composer').classList.remove('focus'));
   $('#btn-send').onclick=()=>running?stopTask():send();
 
-  function renderLanding(){renderChats();}
+  function renderLanding(){
+    const box=$('#starts'),mates=mateData.items.slice(0,5),sig=mates.map(m=>m.name+JSON.stringify(m.avatar)).join('|');
+    if(box.dataset.sig===sig)return;box.dataset.sig=sig;box.textContent='';
+    const add=(face,text,go)=>{const b=h('button');b.type='button';b.append(face,document.createTextNode(text));b.onclick=go;box.appendChild(b);};
+    mates.forEach(m=>add(avatar(m.avatar,24),'找'+m.name,()=>openChat(chatData.items.find(it=>it.chat.kind==='colleague'&&it.chat.colleague===m.name)||{chat:{kind:'colleague',colleague:m.name}})));
+    if(mates.length)add(icon('users'),'開群組',()=>openGroupForm());
+    else add(icon('users'),'新增第一位同事',()=>{showView('team');openMateForm(null);});
+  }
 
-  // ---- chats: the list is the home page, and the drawer when a chat is open -------
+  // ---- chats: listed on the left of the work area ------------------------------------
   let chatData={sections:[],items:[],limits:{members:[1,5]}},mateData={items:[],models:[],shapes:[],colors:[],eyes:[],tools:[],can_share:false};
   let chatQuery='',chatAll='',mateEditing=null,groupDraft=null,picking=null;
-  const chatSigs={};
+  let chatSig='';
   let collapsed=[];try{collapsed=JSON.parse(localStorage.getItem('xh-collapsed')||'[]');}catch(e){}
   const SECTION_ROWS=6;
   const ASSISTANT_FACE={shape:'square',color:'#8fa3b8',eyes:'oval'};
@@ -4976,14 +5865,13 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   }
   function groupAvatar(members){
     const w=h('span','cstack');
-    members.slice(0,3).forEach(m=>w.appendChild(avatar(m.avatar,members.length>1?32:56)));
+    members.slice(0,3).forEach(m=>w.appendChild(avatar(m.avatar,members.length>1?20:34)));
     if(members.length>3)w.appendChild(h('span','more','+'+(members.length-3)));
     return w;
   }
-  function chatFace(it,size){
+  function chatFace(it){
     const k=it.chat.kind;
-    if(k==='group')return groupAvatar(it.members||[]);
-    return avatar(k==='colleague'&&it.colleague?it.colleague.avatar:null,size);
+    return k==='colleague'?avatar(it.colleague&&it.colleague.avatar,22):icon({group:'users',channel:'globe'}[k]||'note');
   }
   function chatName(it){
     const c=it.chat;
@@ -4992,11 +5880,9 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     return it.title||it.last||'助理';
   }
   function chatDate(ts){
-    if(!ts)return '';const d=new Date(ts*1000),now=new Date();
-    if(d.toDateString()===now.toDateString())return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
-    return (d.getFullYear()!==now.getFullYear()?d.getFullYear()+'年':'')+(d.getMonth()+1)+'月'+d.getDate()+'日';
+    if(!ts)return '';const m=Math.floor((Date.now()/1000-ts)/60);
+    return m<1?'剛剛':m<60?m+'分':m<1440?Math.floor(m/60)+'小時':m<43200?Math.floor(m/1440)+'天':Math.floor(m/43200)+'個月';
   }
-  function cloudModels(){return new Set(mateData.models.filter(m=>m.hosting!=='self-hosted').map(m=>m.name));}
   function chatRow(it,pick){
     const k=it.chat.kind,r=h('button','crow'+(it.conv&&it.conv===conv&&!pick?' on':''));r.type='button';
     if(pick){
@@ -5005,19 +5891,12 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       const ck=h('span','ck');ck.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="m5 12 5 5 9-10"/></svg>';
       if(can)r.appendChild(ck);
     }
-    r.appendChild(chatFace(it,56));
-    const b=h('span','cb'),top=h('span','ct'),bot=h('span','cl');
-    top.appendChild(h('b','cn',chatName(it)));
-    const motto=k==='colleague'&&it.colleague?it.colleague.description:k==='group'?(it.chat.lead?'組長'+it.chat.lead+'・':'')+(it.members||[]).length+'人':'';
-    if(motto)top.appendChild(h('span','cm',motto));
-    top.appendChild(h('span','grow'));
-    if(it.time||it.since)top.appendChild(h('span','cd',chatDate(it.time||it.since)));
-    bot.appendChild(h('span','cx',it.state==='running'?'正在回覆…':(it.last||'還沒有訊息')));
-    const cloud=cloudModels();
-    if(k==='colleague'&&it.colleague&&cloud.has(it.colleague.model))bot.appendChild(h('span','pill','雲端'));
-    if(it.pending)bot.appendChild(h('span','pill waiting','待核准'));
-    else if(it.unread)bot.appendChild(h('span','cu','新訊息'));
-    b.append(top,bot);r.appendChild(b);
+    const b=h('span','cb');b.appendChild(h('span','cn',chatName(it)));if(it.snippet)b.appendChild(h('span','cx',it.snippet));
+    r.append(chatFace(it),b);r.title=it.last||chatName(it);
+    if(it.pending)r.appendChild(h('span','pill waiting','等你'));
+    else if(it.state==='running')r.appendChild(h('span','spin'));
+    else if(it.unread)r.appendChild(h('span','dot new'));
+    if(!it.pending)r.appendChild(h('span','cd',chatDate(it.time)));
     r.setAttribute('aria-label',chatName(it)+(it.unread?'，有新訊息':'')+(it.pending?'，待核准':''));
     r.onclick=pick?()=>{if(!it.session||it.state!=='idle')return;
       picking.picked.has(it.session)?picking.picked.delete(it.session):picking.picked.add(it.session);renderChats();}:()=>openChat(it);
@@ -5035,8 +5914,9 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     const acts=[[collapsed.includes(name)?'展開這一區':'收合這一區',()=>toggleSection(name)]];
     if(rows.length>SECTION_ROWS&&!chatAll)acts.push(['只看這一區',()=>{chatAll=name;renderChats();}]);
     if(rows.some(it=>it.session))acts.push(['選取要刪除的交談',()=>{picking={section:name,picked:new Set()};chatAll=name;renderChats();}]);
-    if(name==='助手')acts.push(['跟助理講話',()=>$('#nc-assistant').click()],['新增同事',()=>{showView('team');openMateForm(null);}]);
+    if(name==='助手')acts.push(['開新交談',()=>newChat()],['新增同事',()=>{showView('team');openMateForm(null);}]);
     else if(name==='群組')acts.push(['開群組',()=>openGroupForm()]);
+    else if(opened.folders.list.some(f=>f.name===name))acts.push(['在這個資料夾開新交談',()=>newChat(name)]);
     else if(!FIXED_SECTIONS.includes(name)){
       const mates=rows.filter(it=>it.chat.kind==='colleague').map(it=>it.chat.colleague);
       acts.push(['新增同事到「'+name+'」',()=>{showView('team');openMateForm(null,{section:name});}]);
@@ -5044,13 +5924,12 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     }
     return acts;
   }
-  function sectionHead(name,rows,shut,compact){
+  function sectionHead(name,rows,shut){
     const head=h('div','csec-h'),t=h('button','csec-t');t.type='button';t.setAttribute('aria-expanded',shut?'false':'true');
     if(!FIXED_SECTIONS.includes(name))t.insertAdjacentHTML('beforeend','<svg class="fold" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/></svg>');
     t.append(h('span',null,name),h('span','n',rows.length?String(rows.length):''));
     t.insertAdjacentHTML('beforeend','<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m6 9 6 6 6-6"/></svg>');
     t.onclick=()=>toggleSection(name);head.appendChild(t);
-    if(compact)return head;
     const wrap=h('div','csec-m'),more=h('button','iconbtn');more.type='button';
     more.setAttribute('aria-label','「'+name+'」的動作');more.setAttribute('aria-haspopup','true');more.setAttribute('aria-expanded','false');
     more.innerHTML='<svg class="i" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>';
@@ -5063,33 +5942,35 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     wrap.append(more,menu);head.appendChild(wrap);return head;
   }
   document.addEventListener('click',e=>{if(!e.target.closest('.csec-m'))document.querySelectorAll('.csec-m .menu.open').forEach(x=>x.classList.remove('open'));});
-  function renderChatBox(box,compact){
-    const sig=JSON.stringify([chatData,chatQuery,chatAll,collapsed,conv,searchHits,mateData.models,compact,picking&&[picking.section,[...picking.picked]]]);
-    if(chatSigs[box.id]===sig)return;chatSigs[box.id]=sig;
-    box.textContent='';
-    const items=chatData.items.filter(chatMatches),sections=chatAll?[chatAll]:chatData.sections;
+  function renderChats(){
+    const box=$('#task-list'),sig=JSON.stringify([chatData,chatQuery,chatAll,collapsed,conv,searchHits,opened.folders.list,Math.floor(Date.now()/60000),picking&&[picking.section,[...picking.picked]]]);
+    if(chatSig===sig)return;chatSig=sig;
+    if(box.querySelector('.menu.open'))return;
+    const top=box.scrollTop;box.textContent='';
+    const items=chatData.items.filter(it=>(it.session||chatQuery)&&chatMatches(it)),sections=chatAll?[chatAll]:chatData.sections;
     if(chatAll){const back=h('button','cmore','回到全部交談');back.type='button';back.onclick=()=>{chatAll='';picking=null;renderChats();};box.appendChild(back);}
     let shown=0;
     sections.forEach(name=>{
       const rows=items.filter(it=>it.section===name);
-      if(!rows.length&&(chatQuery||name==='外部頻道'))return;
-      const sec=h('div','csec'+(collapsed.includes(name)&&!chatQuery&&!chatAll?' shut':'')),head=sectionHead(name,rows,sec.classList.contains('shut'),compact);
-      const list=h('div','crows'),limit=chatAll?rows.length:SECTION_ROWS,pick=!compact&&picking&&picking.section===name;
+      if(!rows.length&&(chatQuery||name!=='助手'))return;
+      const sec=h('div','csec'+(collapsed.includes(name)&&!chatQuery&&!chatAll?' shut':'')),head=sectionHead(name,rows,sec.classList.contains('shut'));
+      const list=h('div','crows'),limit=chatAll?rows.length:SECTION_ROWS,pick=picking&&picking.section===name;
       if(pick)list.appendChild(pickBar(rows));
       rows.slice(0,limit).forEach(it=>{shown++;list.appendChild(chatRow(it,pick));});
-      if(!rows.length)list.appendChild(h('div','cempty',name==='群組'?'還沒有群組。按「新交談」→「開群組」，挑一位組長帶幾位組員做事。':
-        name==='助手'?'還沒有交談。直接在下面的輸入框交代一件事，或按「新交談」。':'這一區還沒有交談。'));
+      if(!rows.length)list.appendChild(h('div','cempty','還沒有交談。在右邊交代一件事就會出現在這裡。'));
       if(rows.length>limit){const more=h('button','cmore','看這一區全部（'+rows.length+'）');more.type='button';
         more.onclick=()=>{chatAll=name;renderChats();};list.appendChild(more);}
       sec.append(head,list);box.appendChild(sec);
     });
     if(searchHits){
-      const known=new Set(chatData.items.map(it=>it.session).filter(Boolean)),hits=searchHits.filter(s=>!known.has(s.id)).slice(0,SECTION_ROWS);
+      const listed=new Set(items.map(it=>it.session).filter(Boolean)),hits=searchHits.filter(s=>!listed.has(s.id)).slice(0,SECTION_ROWS);
       if(hits.length){const sec=h('div','csec');sec.appendChild(h('div','csec-h csec-hit','內容裡提到「'+chatQuery+'」的交談'));
-        hits.forEach(s=>{shown++;sec.appendChild(chatRow({chat:{kind:'assistant'},session:s.id,title:s.title||s.preview,last:s.snippet,time:s.mtime,state:'idle'}));});
+        hits.forEach(s=>{shown++;sec.appendChild(chatRow(Object.assign({chat:{kind:'assistant'},session:s.id,title:(s.side_of?'側欄・':'')+(s.title||s.preview),time:s.mtime,state:'idle'},
+          chatData.items.find(it=>it.session===s.id),{snippet:(s.kind==='tool'?'工具：':'')+s.snippet})));});
         box.appendChild(sec);}
     }
     if(!shown&&chatQuery)box.appendChild(h('div','cempty','沒有符合「'+chatQuery+'」的交談或同事。'));
+    box.scrollTop=top;
   }
   function pickBar(rows){
     const bar=h('div','cpick'),n=picking.picked.size,can=rows.filter(it=>it.session&&it.state==='idle').map(it=>it.session);
@@ -5103,18 +5984,12 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     const quit=h('button','btn sm quiet','完成');quit.type='button';quit.onclick=()=>{picking=null;chatAll='';renderChats();};
     bar.append(all,del,quit);return bar;
   }
-  function renderChats(){renderChatBox($('#chat-list'),false);renderChatBox($('#task-list'),true);}
-  function renderTasks(){renderChats();}
   async function refreshTasks(){
     try{const [l,c]=await Promise.all([api('/api/conversations'),api('/api/chats')]);liveConvs=l;chatData=c;}catch(e){return;}
-    const waiting=chatData.items.filter(it=>it.pending).length,unread=chatData.items.filter(it=>it.unread).length;
     planWaitN=chatData.plan_waiting||0;setDeskBadge(chatData.items.reduce((n,it)=>n+(it.pending||0),0)+planWaitN);
-    setFacts({chats:chatData.items.length,groups:chatData.items.filter(it=>it.section==='群組').length});
-    const busy=chatData.items.filter(it=>it.state&&it.state!=='idle').length,fresh=chatData.items.filter(it=>it.unread).length;
-    heroTiles($('#chat-tiles'),[{icon:'chat',hue:'blue',n:railFacts.chats,label:'段交談'},{icon:'group',hue:'violet',n:railFacts.groups,label:'個群組'},
-      {icon:'bell',hue:'red',n:fresh,label:'段有新訊息',hot:fresh>0},{icon:'work',hue:'green',n:busy,label:'段正在進行'}]);
-    const badge=$('#drawer-badge');badge.hidden=!(waiting+unread);badge.textContent=waiting+unread;
+    setFacts({groups:chatData.items.filter(it=>it.section==='群組').length});
     const open=convSession&&chatData.items.find(it=>it.session===convSession);
+    if(open)syncSides(open.sides);
     if(open&&open.unread&&!document.body.classList.contains('landing')){open.unread=false;markSeen(convSession);}
     renderChats();
   }
@@ -5127,7 +6002,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
         if(c){await openConversation(c);markSeen(it.session);refreshTasks();return;}
       }
       if(it.session){await newConversation(it.session);markSeen(it.session);return;}
-      const c=await api('/api/chats',{method:'POST',body:{kind:it.chat.kind,colleague:it.chat.colleague}});
+      const c=await api('/api/chats',{method:'POST',body:{kind:it.chat.kind,colleague:it.chat.colleague,access:pendingAccess}});
       await openConversation(c);refreshTasks();input.focus();
     }catch(e){toast(e.message,true);}
   }
@@ -5145,33 +6020,23 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     groupMode();
   }
   function backToList(){
-    if(es){es.close();es=null;}conv=null;convSession='';convTitle='';resetThread();setTitle('');setState('idle');showLanding(true);setChatHead(null);closeDrawer();refreshTasks();
+    if(es){es.close();es=null;}conv=null;convSession='';convTitle='';resetThread();setTitle('');setState('idle');showLanding(true);setChatHead(null);refreshTasks();
   }
-  $('#btn-back').onclick=backToList;
-  function openDrawer(){document.body.classList.add('drawer-open');$('#btn-drawer').setAttribute('aria-expanded','true');$('#btn-drawer').classList.add('on');refreshTasks();}
-  function closeDrawer(){document.body.classList.remove('drawer-open');$('#btn-drawer').setAttribute('aria-expanded','false');$('#btn-drawer').classList.remove('on');}
-  $('#btn-drawer').onclick=()=>{
-    if(document.body.classList.contains('landing')&&view==='chat'){$('#chat-filter').focus();return;}   // the list is already the page
-    document.body.classList.contains('drawer-open')?closeDrawer():openDrawer();};
-  $('#drawer-close').onclick=closeDrawer;
-  const ncMenu=$('#newchat-menu');
-  function toggleNew(open){ncMenu.classList.toggle('open',open);$('#btn-newchat').setAttribute('aria-expanded',open?'true':'false');}
-  $('#btn-newchat').onclick=e=>{e.stopPropagation();toggleNew(!ncMenu.classList.contains('open'));};
-  document.addEventListener('click',e=>{if(!e.target.closest('.newwrap'))toggleNew(false);});
-  $('#nc-assistant').onclick=()=>{toggleNew(false);newConversation();};
-  $('#nc-mate').onclick=()=>{toggleNew(false);loadMates();showView('team');};
-  $('#nc-group').onclick=()=>{toggleNew(false);openGroupForm();};
-  $('#btn-newtask').onclick=()=>{closeDrawer();backToList();$('#btn-newchat').click();};
+  // A fresh start: the question, the composer, and only the folder it was opened in.
+  function newChat(folder){
+    backToList();setOpened('folders',folder?[folder]:[]);setOpened('machines',[]);showView('chat');railSheet(false);input.focus();
+  }
+  $('#btn-newchat').onclick=()=>newChat();
+  $('#btn-find').onclick=()=>{const box=$('#wfind'),on=box.hidden,field=$('#task-filter');box.hidden=!on;$('#btn-find').setAttribute('aria-expanded',String(on));
+    if(on)field.focus();else if(field.value){field.value='';onSearch();}};
   let searchTimer=null;
-  function onSearch(e){
-    chatQuery=e.target.value.trim().toLowerCase();chatAll='';
-    ['#chat-filter','#task-filter'].forEach(s=>{if($(s)!==e.target)$(s).value=e.target.value;});
+  function onSearch(){
+    chatQuery=$('#task-filter').value.trim().toLowerCase();chatAll='';
     clearTimeout(searchTimer);
     if(chatQuery.length<2){searchHits=null;renderChats();return;}
     renderChats();
     searchTimer=setTimeout(async()=>{try{searchHits=await api('/api/sessions?q='+encodeURIComponent(chatQuery));}catch(e){searchHits=[];}renderChats();},300);
   }
-  $('#chat-filter').addEventListener('input',onSearch);
   $('#task-filter').addEventListener('input',onSearch);
 
   // ---- colleagues -----------------------------------------------------------------
@@ -5317,42 +6182,413 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     cancel.onclick=()=>{groupDraft=null;showView('chat');};acts.append(cancel,go);form.appendChild(acts);
     imeGuard([name]);
     form.onsubmit=async e=>{e.preventDefault();err.textContent='';go.disabled=true;
-      try{const c=await api('/api/chats',{method:'POST',body:{kind:'group',name:name.value.trim(),lead:groupDraft.lead,members:groupDraft.members}});
+      try{const c=await api('/api/chats',{method:'POST',body:{kind:'group',name:name.value.trim(),lead:groupDraft.lead,members:groupDraft.members,access:pendingAccess}});
         groupDraft=null;showView('chat');await openConversation(c);refreshTasks();input.focus();}
       catch(x){err.textContent=x.message;}finally{go.disabled=false;}};
     f.appendChild(form);name.focus();
   }
 
-  // ---- review pane: changes, files, tools, memory ------------------------------------
-  let rvTab='changes';
-  function openReview(tab){if(tab)rvShow(tab);document.body.classList.add('review-open');$('#btn-review').classList.add('on');$('#btn-review').setAttribute('aria-expanded','true');}
-  function closeReview(){document.body.classList.remove('review-open');$('#btn-review').classList.remove('on');$('#btn-review').setAttribute('aria-expanded','false');}
-  $('#btn-review').onclick=()=>document.body.classList.contains('review-open')?closeReview():openReview();
-  $('#review-close').onclick=closeReview;
-  document.querySelectorAll('[data-rv]').forEach(b=>b.onclick=()=>rvShow(b.dataset.rv));
-  function rvShow(tab){
-    rvTab=tab;document.querySelectorAll('[data-rv]').forEach(b=>b.classList.toggle('on',b.dataset.rv===tab));
-    if(tab==='jobs')renderJobs();
-    if(tab==='agents'){roles=null;board=null;renderAgents();}
-    ['changes','files','jobs','agents','tools','memory'].forEach(k=>{$('#rv-'+k).hidden=k!==tab;});
-    if(tab==='files')loadFiles();if(tab==='tools')loadTools();if(tab==='memory')loadMemory();
+  // ---- side conversations: ask beside the main one without adding to it ------------------
+  // They know everything said so far, live in the panel, and are made when the first question is sent.
+  let sides=[],sideAt=null,sideEs=null,sideConv='',sideBusy=false,sideTyping=null,sideText='',sideTool=null,canResume=false;
+  function syncSides(list){
+    const fresh=new Map((list||[]).map(s=>[s.session,s])),kept=sides.filter(s=>fresh.has(s.session)||s.session===sideAt);
+    const next=kept.map(s=>Object.assign({},s,fresh.get(s.session))).concat([...fresh.values()].filter(s=>!kept.some(k=>k.session===s.session)));
+    if(JSON.stringify(next)===JSON.stringify(sides))return;
+    sides=next;sideTabs();
   }
-  const STATUS={pending:'等你許可',applied:'已套用',skipped:'沒有套用',denied:'已拒絕'};
-  function renderChanges(){
-    const box=$('#rv-changes');box.textContent='';
-    const n=changes.length,pend=changes.filter(c=>c.status==='pending').length;
-    const cnt=$('#review-cnt');cnt.hidden=!n;cnt.textContent=n;cnt.classList.toggle('hot',!!pend);
-    $('#rv-changes-cnt').textContent=n?String(n):'';
-    if(!n){const e=h('div','empty');e.append(h('b',null,'這個任務還沒有改任何檔案'),document.createTextNode('agent寫入或修改檔案時，差異會出現在這裡；需要許可的會先停下來等你。'));box.appendChild(e);return;}
-    changes.slice().reverse().forEach((c,i)=>{
-      const card=h('div','chg'+(i>2?' closed':'')),hd=h('div','chg-h');
-      hd.append(h('span','pill '+c.status,STATUS[c.status]||c.status),h('span','p',c.path));
-      const d=h('span','delta');d.append(h('span','a','+'+c.added),h('span','d','−'+c.removed));hd.appendChild(d);
-      hd.onclick=()=>card.classList.toggle('closed');card.appendChild(hd);
-      if(c.created)card.appendChild(h('div','note','新建立的檔案'));
-      card.appendChild(diffView(c));box.appendChild(card);
-    });
+  function sideTabs(){
+    const box=$('#side-tabs'),wait=sides.reduce((n,s)=>n+(s.pending||0),0);box.textContent='';paneCount('side',sides.length,wait>0);
+    const tab=(text,on,hot,go)=>{const b=h('button',on?'on':'',text);b.type='button';b.title=text;if(hot)b.append(h('span','dot waiting'));b.onclick=go;box.appendChild(b);};
+    sides.forEach(s=>tab(s.title||s.last||'側欄對話',s.session===sideAt,s.pending,()=>openSide(s.session)));
+    tab('新的問題',!sideAt,false,()=>newSide(''));
+    $('#side-bar').hidden=!sideAt;box.hidden=!sides.length;
   }
+  function sideState(on){sideBusy=on;const b=$('#side-send');b.classList.toggle('stop',on);b.textContent='';b.appendChild(icon(on?'stop':'send'));
+    b.title=on?'停止回答':'送出';b.setAttribute('aria-label',b.title);}
+  function sideClear(){if(sideEs)sideEs.close();sideEs=null;sideConv='';sideAt=null;sideTyping=sideTool=null;sideText='';$('#side-thread').textContent='';sideState(false);}
+  function sideHint(){
+    const e=h('div','empty');e.append(h('b',null,'在旁邊問一句，不打斷主對話'),document.createTextNode('側欄知道主對話到目前為止說過的事；在這裡問的不會進到主對話，要用的再引用過去。'));
+    $('#side-thread').appendChild(e);}
+  function newSide(text){
+    if(!conv||document.body.classList.contains('landing')){toast('先在主對話交代一件事，才有內容可以在側欄問。');return;}
+    sideClear();sideHint();sideTabs();openReview('side');
+    const f=$('#side-input');if(text)f.value=text;f.focus();sideSize();
+  }
+  async function openSide(session){
+    sideClear();sideAt=session;sideTabs();openReview('side');
+    try{
+      const c=await api('/api/conversations',{method:'POST',body:{resume:session}});
+      if(sideAt===session)await sideConnect(c.id,c.running);
+    }catch(e){if(sideAt===session)$('#side-thread').appendChild(h('div','m-error','打不開：'+e.message));}
+  }
+  async function sideConnect(id,busy){
+    sideConv=id;sideState(!!busy);
+    let url='/api/conversations/'+id+'/events?after=0';
+    if(token){const t=await api('/api/tickets',{method:'POST'});url+='&ticket='+encodeURIComponent(t.ticket);}
+    if(sideConv!==id)return;
+    const source=new EventSource(url);sideEs=source;
+    source.onmessage=e=>{if(sideEs===source)try{sideEvent(JSON.parse(e.data));}catch(err){console.error(err);}};
+    source.onerror=()=>{if(source.readyState===EventSource.CLOSED)setTimeout(()=>{
+      if(sideEs===source&&sideAt){if(rvTab==='side'&&document.body.classList.contains('review-open'))openSide(sideAt);else{sideClear();sideHint();sideTabs();}}},3000);};
+  }
+  function sideReply(text){
+    const a=h('div','m-ai');a.appendChild(md(text));$('#side-thread').appendChild(a);return a;}
+  function sideUse(el,text){
+    const bar=h('div','replybar'),q=h('button','linkbtn','引用到主對話'),cp=h('button','linkbtn','複製');
+    q.type=cp.type='button';
+    q.onclick=()=>{input.value=(input.value.trim()?input.value.trimEnd()+'\n\n':'')+text.trim().split('\n').map(l=>'> '+l).join('\n')+'\n\n';
+      autosize();input.focus();if(innerWidth<1280)closeReview();toast('已放進主對話的輸入框，補上你要交代的事再送出');};
+    cp.onclick=async()=>toast(await copyText(text)?'已複製':'複製失敗，請手動選取');
+    bar.append(q,cp);el.after(bar);
+  }
+  function sideEvent(ev){
+    const t=ev.type,box=$('#side-thread'),low=box.scrollHeight-box.scrollTop-box.clientHeight<80;
+    const settle=()=>{if(sideTool){sideTool.remove();sideTool=null;}};
+    if(t==='user'||(t==='history'&&ev.role==='user')){const e=box.querySelector('.empty');if(e)e.remove();const w=h('div','m-user');w.appendChild(h('div','bubble',ev.text));box.appendChild(w);if(t==='user')sideState(true);}
+    else if(t==='history'&&ev.role==='assistant')sideUse(sideReply(ev.text),ev.text);
+    else if(t==='delta'){settle();if(!sideTyping){sideTyping=sideReply('');sideText='';}sideText+=ev.text;sideTyping.textContent='';sideTyping.appendChild(md(sideText));}
+    else if(t==='tool_start'&&!ev.replay){sideTyping=null;if(!sideTool){sideTool=h('div','m-note');box.appendChild(sideTool);}
+      const lab=toolLabel(ev.name,ev.args);sideTool.textContent='';sideTool.append(icon(lab.icon),document.createTextNode(lab.verb+(lab.target?' '+lab.target:'')));}
+    else if(t==='approval_request'||t==='question'){settle();
+      const card=decideCard(Object.assign({},ev,{kind:t==='question'?'question':'approval'}),sideConv);card.dataset.did=ev.id;box.appendChild(card);}
+    else if(t==='approval_resolved'||t==='question_resolved'){const c=box.querySelector('[data-did="'+ev.id+'"]');if(c)c.remove();}
+    else if(t==='resumed')sideState(true);
+    else if(t==='interrupted'){const n=h('div','m-note');n.append(icon('warn'),document.createTextNode('服務在這時重新啟動，這一題沒有答完。再問一次就好。'));box.appendChild(n);}
+    else if(t==='done'){settle();const text=sideText||ev.answer||'';if(text)sideUse(sideTyping||sideReply(text),text);sideTyping=null;sideText='';sideState(false);refreshTasks();}
+    else if(t==='error'||(t==='history'&&ev.role==='error')){settle();sideTyping=null;sideText='';box.appendChild(h('div','m-error',ev.message||ev.text));sideState(false);}
+    else return;
+    if(low||t==='user')box.scrollTop=box.scrollHeight;
+  }
+  const sideInput=$('#side-input');
+  function sideSize(){sideInput.style.height='auto';sideInput.style.height=Math.min(160,sideInput.scrollHeight)+'px';}
+  async function sideSend(){
+    if(sideBusy){toast('側欄還在回答；要換問題先按停止。');return;}
+    const text=sideInput.value.trim();if(!text)return;
+    const from=conv;sideState(true);
+    try{
+      if(sideConv)await api('/api/conversations/'+sideConv+'/messages',{method:'POST',body:{text}});
+      else if(sideAt)throw new Error('這段側欄對話沒有打開，請再點一次上面的分頁');
+      else{
+        const c=await api('/api/conversations/'+from+'/branch',{method:'POST',body:{side:true,text}});
+        if(conv!==from)return;
+        sideAt=c.session;sides=sides.filter(s=>s.session!==c.session).concat([{session:c.session,conv:c.id,title:c.title,state:c.state,pending:0}]);
+        $('#side-thread').textContent='';sideTabs();await sideConnect(c.id,true);
+      }
+      sideInput.value='';sideSize();
+    }catch(e){sideState(false);toast('沒有送出：'+e.message,true);}
+  }
+  sideInput.addEventListener('input',sideSize);imeSafeEnter(sideInput,sideSend);
+  $('#side-send').onclick=()=>{if(!sideBusy){sideSend();return;}
+    if(sideConv)api('/api/conversations/'+sideConv+'/stop',{method:'POST',body:{}}).catch(e=>toast('停止失敗：'+e.message,true));};
+  $('#side-del').onclick=async()=>{const s=sideAt;if(!s)return;
+    if(sideBusy){toast('側欄還在回答，先按停止再刪除',true);return;}
+    if(await deleteChats([s],'這段側欄對話')){sides=sides.filter(x=>x.session!==s);sideClear();sideHint();sideTabs();refreshTasks();}};
+  $('#side-open').onclick=async()=>{   // the side question turned into work of its own
+    if(!sideConv)return;
+    if(sideBusy){toast('側欄還在回答，等它答完再轉成交談。');return;}
+    await branchFrom(null,sideConv);};
+  // Selected text in the conversation: one button to ask about it on the side.
+  const askSel=$('#ask-sel');
+  document.addEventListener('selectionchange',()=>{const s=getSelection();if(!s||s.isCollapsed)askSel.hidden=true;});
+  transcript.addEventListener('pointerup',()=>setTimeout(()=>{
+    const s=getSelection(),text=s?s.toString().trim():'';
+    if(!text||!transcript.contains(s.anchorNode)||!transcript.contains(s.focusNode)){askSel.hidden=true;return;}
+    const r=s.getRangeAt(0).getBoundingClientRect();askSel.hidden=false;
+    askSel.style.left=Math.max(8,Math.min(innerWidth-askSel.offsetWidth-8,r.left+r.width/2-askSel.offsetWidth/2))+'px';
+    askSel.style.top=Math.max(64,Math.min(innerHeight-52,r.top-46))+'px';
+  },0));
+  askSel.onmousedown=e=>e.preventDefault();   // keep the selection until it is read
+  askSel.onclick=()=>{const text=getSelection().toString().trim().slice(0,2000);askSel.hidden=true;
+    newSide(text.split('\n').map(l=>'> '+l).join('\n')+'\n\n');};
+
+  // ---- a branch: another conversation from this point on ---------------------------------
+  async function branchFrom(turn,from){
+    try{const c=await api('/api/conversations/'+(from||conv)+'/branch',{method:'POST',body:turn?{turn}:{}});
+      await openConversation(c);refreshTasks();toast('已分支出新的交談，原本的不受影響');input.focus();}
+    catch(e){toast('沒有分支成功：'+e.message,true);}
+  }
+  function branchedNote(ev){
+    const n=h('div','m-note'),b=h('button','linkbtn','回原本的交談');n.append(icon('branch'),document.createTextNode('以上帶自「'+(ev.title||'原本的交談')+'」，從這裡開始分開。'));
+    b.onclick=()=>openById(null,ev.of);n.appendChild(b);transcript.appendChild(n);}
+  function cutNote(ev){
+    const n=h('div','m-note');n.append(icon('warn'),document.createTextNode('服務在這時重新啟動，這件工作沒有做完。'));
+    if(canResume&&ev.turn===canResume){const b=h('button','btn sm primary','接著做');b.id='btn-resume';
+      b.onclick=async()=>{b.disabled=true;try{await api('/api/conversations/'+conv+'/resume',{method:'POST',body:{}});}catch(e){b.disabled=false;toast(e.message,true);}};n.appendChild(b);}
+    transcript.appendChild(n);toBottom();}
+
+  // ---- the timeline: what each request did, how long it took, what it used --------------
+  let timeSig='',timeTimer=null;const timeOpen=new Map();
+  const fmtSecs=s=>s==null?'':s<60?(s<10?s.toFixed(1):Math.round(s))+'秒':Math.floor(s/60)+'分'+Math.round(s%60)+'秒';
+  const spentText=s=>[s.calls+'次模型呼叫',s.tools?s.tools+'個工具':'',s.tokens?fmtNum(s.tokens)+' tokens':'',fmtSecs(s.seconds)].filter(Boolean).join('・');
+  const clock=t=>t?new Date(t*1000).toLocaleTimeString('zh-TW',{timeZone:'Asia/Taipei',hour12:false,hour:'2-digit',minute:'2-digit'}):'';
+  const shortPath=t=>/^(\/|[A-Za-z]:\\)\S*$/.test(t)?t.split(/[\\/]/).filter(Boolean).slice(-2).join('/'):t;
+  const TODO_TEXT={pending:'還沒做',in_progress:'正在做',completed:'做完了'};
+  function timeSoon(){if(rvTab==='time'&&document.body.classList.contains('review-open')&&!timeTimer)timeTimer=setTimeout(()=>{timeTimer=null;loadTimeline();},1500);}
+  async function loadTimeline(){
+    const box=$('#rv-time'),id=conv;let d={turns:[],todos:[]};
+    if(id)try{d=await api('/api/conversations/'+id+'/timeline');}catch(e){if(!timeSig)box.textContent='讀取失敗：'+e.message;return;}
+    if(id!==conv)return;
+    const sig=id+JSON.stringify(d);if(sig===timeSig)return;timeSig=sig;
+    const top=box.scrollTop;box.textContent='';
+    if(!d.turns.length){const e=h('div','empty');e.append(h('b',null,'還沒有做過的事'),document.createTextNode('交代一件事之後，這裡會照順序列出每一步花的時間和用量。'));box.appendChild(e);return;}
+    if(d.todos.length){
+      const done=d.todos.filter(t=>t.status==='completed').length,card=h('div','tl-todo'),bar=h('div','tl-bar'),fill=h('i');
+      fill.style.width=done/d.todos.length*100+'%';bar.appendChild(fill);card.append(h('b',null,'待辦清單 '+done+'/'+d.todos.length),bar);
+      d.todos.forEach(t=>{const r=h('div','tl-do '+t.status);r.append(h('span','st',TODO_TEXT[t.status]||t.status),h('span',null,t.content));card.appendChild(r);});
+      box.appendChild(card);}
+    d.turns.slice().reverse().forEach((t,i)=>{
+      const live=i===0&&running,card=document.createElement('details'),head=document.createElement('summary');card.className='tl-turn';
+      card.open=timeOpen.has(t.turn)?timeOpen.get(t.turn):i===0;card.addEventListener('toggle',()=>timeOpen.set(t.turn,card.open));
+      const state=live?'執行中':{done:'',error:'出錯',stopped:'已停止'}[t.state]??'中斷';
+      const line=h('div','tl-h');line.append(h('b',null,t.turn+'. '+(t.text||'（沒有文字）')));if(state)line.append(h('span','pill '+(live?'running':'waiting'),state));
+      head.append(line,h('div','tl-m',[clock(t.start),spentText({calls:t.calls,tools:t.tools,seconds:t.seconds,tokens:t.metered?t.prompt_tokens+t.completion_tokens:null})].filter(Boolean).join('　')));
+      card.appendChild(head);
+      const longest=Math.max(1,...t.steps.map(s=>s.seconds));
+      t.steps.forEach(s=>{
+        const r=h('div','tl-s '+s.kind+(s.ok===false?' bad':'')),lab=s.kind==='tool'?toolLabel(s.name,'{}'):null,bar=h('div','tl-bar'),fill=h('i');
+        fill.style.width=Math.max(1,s.seconds/longest*100)+'%';bar.appendChild(fill);
+        const name=s.kind==='model'?'模型'+(s.tools?'，決定用'+s.tools+'個工具':'，寫回覆'):s.kind==='compaction'?'整理較早的內容':lab.verb+(s.about?' '+shortPath(s.about):'');
+        const l=h('div','tl-l');l.append(h('span','nm',(s.agent?'「'+s.agent+'」':'')+name+(s.ok===false?'（沒有成功）':'')),h('span','tm',fmtSecs(s.seconds)));l.firstChild.title=s.about||name;
+        r.append(l,bar);
+        if(s.prompt_tokens||s.completion_tokens)r.append(h('div','tl-t','讀'+fmtNum(s.prompt_tokens)+'・寫'+fmtNum(s.completion_tokens)+' tokens'));
+        card.appendChild(r);});
+      if(t.more)card.appendChild(h('div','tl-m',fill('還有%s步沒有列出',t.more)));
+      box.appendChild(card);});
+    box.scrollTop=top;
+  }
+
+  // ---- folders and machines this conversation may use besides its own working directory ----
+  const opened={folders:{list:[],on:[],word:'資料夾',ask:'這段交談還能用哪些資料夾',may:'可以改'},
+    machines:{list:[],on:[],word:'機器',ask:'這段交談還能連到哪些機器',may:'可以執行指令'}};
+  let popKind='';
+  async function loadOpened(kind){const o=opened[kind];try{o.list=(await api('/api/'+kind)).usable;}catch(e){o.list=[];}openedButton(kind);}
+  function openedButton(kind){const o=opened[kind];$('#btn-'+kind).hidden=!o.list.length&&!o.on.length;paintCtx();}
+  function setOpened(kind,names){opened[kind].on=(names||[]).slice();openedButton(kind);if(!$('#folderpop').hidden&&popKind===kind)showOpened(kind);}
+  function showOpened(kind){
+    const pop=$('#folderpop'),o=opened[kind];popKind=kind;pop.textContent='';pop.hidden=false;
+    pop.appendChild(h('div','fp-h',o.ask));
+    o.list.forEach(f=>{const l=h('label','fp-i'),c=h('input');c.type='checkbox';c.checked=o.on.includes(f.name);
+      c.onchange=async()=>{const names=o.list.map(x=>x.name).filter(n=>n===f.name?c.checked:o.on.includes(n));
+        if(conv){try{setOpened(kind,(await api('/api/conversations/'+conv+'/'+kind,{method:'POST',body:{names}})).names);}catch(e){toast(e.message,true);c.checked=!c.checked;}}
+        else setOpened(kind,names);};
+      l.append(c,h('span','grow',f.name),h('span','m',f.write?o.may:'只能看'));pop.appendChild(l);});
+  }
+  async function chooseOpened(kind){await loadOpened(kind);showOpened(kind);}
+  document.addEventListener('click',e=>{if(!$('#folderpop').contains(e.target))$('#folderpop').hidden=true;});
+
+  let dirData=null;
+  const dirPost=body=>api('/api/folders',{method:'POST',body});
+  async function loadDirs(){
+    const box=$('#dir-list');
+    try{dirData=await api('/api/folders');}catch(e){box.textContent='讀取失敗：'+e.message;return;}
+    setFacts({dirs:dirData.all.length});box.textContent='';
+    if(!dirData.all.length){const e=h('div','empty');e.append(h('b',null,'還沒有開放其他資料夾'),document.createTextNode('按「開放資料夾」填上這台伺服器看得到的路徑，例如掛載的共用磁碟。開放後，同仁在輸入框的加號選單按「資料夾」勾選就能用。'));box.appendChild(e);return;}
+    dirData.all.forEach(f=>{
+      const card=h('div','chcard'+(f.ok?'':' off')),hd=h('div','hd');hd.append(h('h3',null,f.name),h('span','pill '+(f.ok?'idle':'waiting'),f.ok?(f.write?'可以改':'只能看'):'找不到'));
+      card.append(hd,h('div','ln',f.path),h('div','ln','誰可以用：'+(f.users.length?f.users.join('、'):'所有人')));
+      if(!f.ok)card.appendChild(h('div','ln bad','這台伺服器現在看不到這個資料夾，可能是磁碟沒有掛上。'));
+      const acts=h('div','acts');
+      if(f.source==='page'){
+        const ed=h('button','btn sm quiet','編輯'),del=h('button','btn sm quiet','停止開放');ed.onclick=()=>openDirForm(f);
+        del.onclick=async()=>{if(!await askConfirm('停止開放「'+f.name+'」？','資料夾和裡面的檔案不會動，只是交談不能再用它，正在用的也馬上停止。','停止開放'))return;
+          try{await dirPost({action:'delete',name:f.name});toast('已停止開放'+f.name);}catch(e){toast(e.message,true);}loadDirs();loadOpened('folders');};
+        acts.append(ed,del);
+      }else acts.appendChild(h('span','m','由xharness.toml設定，網頁上只能看'));
+      card.appendChild(acts);box.appendChild(card);});
+  }
+  function closeDirForm(){const f=$('#dir-form');f.hidden=true;f.textContent='';}
+  function openDirForm(x){
+    const f=$('#dir-form');f.textContent='';f.hidden=false;f.appendChild(h('h3',null,x?'編輯「'+x.name+'」':'開放資料夾'));
+    const form=document.createElement('form'),row=mcpFormRow(form);form.autocomplete='off';
+    const field=(tag,props)=>Object.assign(h(tag,'field'),props);
+    const path=row('路徑',field('input',{id:'dir-path',value:x?x.path:'',placeholder:'/srv/share/案件資料',spellcheck:false}),'這台伺服器上的完整路徑。裡面所有子資料夾都會一起開放。');
+    const name=row('名稱',field('input',{id:'dir-name',value:x?x.name:'',maxLength:32,placeholder:'案件資料',spellcheck:false}),'同仁看到的名稱，不能有空格。輸入@名稱/ 可以直接挑裡面的檔案。');
+    const write=row('可以做什麼',field('select',{id:'dir-write'}),'「可以改」代表助理能新增、修改、刪除裡面的檔案。');
+    [['','只能看'],['1','可以改']].forEach(([v,t])=>{const o=h('option',null,t);o.value=v;write.appendChild(o);});write.value=x&&x.write?'1':'';
+    const users=row('誰可以用',field('input',{id:'dir-users',value:x?x.users.join('、'):'',placeholder:'留空就是所有人',spellcheck:false}),'填帳號，用頓號或逗號分開。');
+    const err=h('div','err'),acts=h('div','acts'),cancel=h('button','btn quiet','取消'),save=h('button','btn primary',x?'儲存':'開放');
+    cancel.type='button';save.type='submit';cancel.onclick=closeDirForm;acts.append(cancel,save);form.append(err,acts);
+    form.onsubmit=async e=>{e.preventDefault();err.textContent='';save.disabled=true;
+      try{await dirPost({action:'save',replace:x?x.name:'',folder:{name:name.value.trim(),path:path.value.trim(),write:write.value==='1',users:users.value.split(/[、,，\s]+/).filter(Boolean)}});
+        closeDirForm();toast(x?'已儲存':'已開放，同仁在輸入框的加號選單就能選');loadDirs();loadOpened('folders');}
+      catch(e2){err.textContent=e2.message;save.disabled=false;}};
+    f.appendChild(form);path.focus();
+  }
+  $('#dir-add').onclick=()=>openDirForm(null);
+
+  // ---- machines reached over SSH (admin) ---------------------------------------------
+  const sshPost=body=>api('/api/machines',{method:'POST',body}),sshSaw={};
+  const userNames=text=>text.split(/[、,，\s]+/).filter(Boolean);
+  async function loadMachines(){
+    const box=$('#ssh-list');let d;
+    try{d=await api('/api/machines');}catch(e){box.textContent='讀取失敗：'+e.message;return;}
+    setFacts({machines:d.all.length});box.textContent='';loadOpened('machines');
+    if(!d.all.length){const e=h('div','empty');e.append(h('b',null,'還沒有開放其他機器'),document.createTextNode('先把執行xHarness的帳號的SSH公鑰加進那台機器，再按「加入機器」。加好後，同仁在輸入框的加號選單按「機器」勾選就能用。'));box.appendChild(e);return;}
+    d.all.forEach(m=>box.appendChild(sshCard(m)));
+  }
+  function sshCard(m){
+    const card=h('div','chcard'),hd=h('div','hd'),seen=sshSaw[m.name],acts=h('div','acts');
+    hd.append(h('h3',null,m.name),h('span','pill '+(m.run?'waiting':'idle'),m.run?'可以執行指令':'只能看'));
+    card.append(hd,h('div','ln',m.host+(m.port?'，埠'+m.port:'')),h('div','ln',m.dir),h('div','ln','誰可以用：'+(m.users.length?m.users.join('、'):'所有人')));
+    if(seen)card.appendChild(h('div','ln'+(seen.ok?'':' bad'),seen.text));
+    const btn=(text,fn)=>{const b=h('button','btn sm quiet',text);b.onclick=()=>fn(b);acts.appendChild(b);};
+    const attempt=async(b,wait,work)=>{const was=b.textContent;b.disabled=true;b.textContent=wait;
+      try{await work();}catch(e){sshSaw[m.name]={ok:false,text:e.message};card.replaceWith(sshCard(m));}b.disabled=false;b.textContent=was;};
+    btn('試連',b=>attempt(b,'連線中…',async()=>{const r=await sshPost({action:'test',name:m.name});sshSaw[m.name]={ok:true,text:'連線正常，對方是'+r.hostname};card.replaceWith(sshCard(m));}));
+    btn('確認主機金鑰',b=>attempt(b,'讀取中…',async()=>sshKeys(m,await sshPost({action:'keys',name:m.name}))));
+    if(m.source==='page'){
+      btn('編輯',()=>openSshForm(m));
+      btn('停止開放',async()=>{if(!await askConfirm('停止開放「'+m.name+'」？','那台機器不會有任何改變，只是交談不能再連過去，正在用的也馬上停止。','停止開放'))return;
+        try{await sshPost({action:'delete',name:m.name});delete sshSaw[m.name];toast('已停止開放'+m.name);}catch(e){toast(e.message,true);}loadMachines();});
+    }else acts.appendChild(h('span','m','由xharness.toml設定，網頁上只能看'));
+    card.appendChild(acts);return card;
+  }
+  function sshForm(title){const f=$('#ssh-form');f.textContent='';f.hidden=!title;if(title)f.appendChild(h('h3',null,title));return f;}
+  function sshKeys(m,k){
+    const f=sshForm('確認「'+m.name+'」的主機金鑰'),box=h('div','keys'),acts=h('div','acts'),cancel=h('button','btn quiet',k.known?'關閉':'取消');
+    f.appendChild(h('div',k.changed?'err':'chhint',k.changed?'跟上次確認的不一樣。機器重灌過才會這樣；沒有重灌就不要繼續，可能有人冒充這台機器。'
+      :k.known?'這台機器的金鑰已經確認過，跟現在讀到的一樣。':'到那台機器上執行ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub，跟下面的指紋比對，一樣才按確認。'));
+    k.fingerprints.forEach(x=>box.appendChild(h('div',null,x.kind+'　'+x.print)));f.append(box,acts);
+    cancel.onclick=()=>sshForm();acts.appendChild(cancel);
+    if(!k.known){const ok=h('button','btn primary',k.changed?'已查證，換成新的金鑰':'指紋一樣，確認');acts.appendChild(ok);
+      ok.onclick=async()=>{ok.disabled=true;try{await sshPost({action:'trust',name:m.name,fingerprints:k.fingerprints.map(x=>x.print)});sshForm();
+        sshSaw[m.name]={ok:true,text:'主機金鑰已確認，按「試連」看看'};toast('已確認'+m.name+'的主機金鑰');loadMachines();}catch(e){toast(e.message,true);ok.disabled=false;}};}
+    f.scrollIntoView({behavior:'smooth',block:'nearest'});
+  }
+  function openSshForm(x){
+    const f=sshForm(x?'編輯「'+x.name+'」':'加入機器'),form=document.createElement('form'),row=mcpFormRow(form);form.autocomplete='off';
+    const field=(tag,props)=>Object.assign(h(tag,'field'),props);
+    const host=row('主機',field('input',{id:'ssh-host',value:x?x.host:'',placeholder:'deploy@build-server',spellcheck:false}),'帳號@位址，或伺服器上~/.ssh/config裡的名稱。對方帳號的權限就是助理能做到的範圍，請用權限最小的。');
+    const port=row('連接埠',field('input',{id:'ssh-port',type:'number',min:1,max:65535,value:x&&x.port?x.port:'',placeholder:'22'}));
+    const dir=row('資料夾',field('input',{id:'ssh-dir',value:x?x.dir:'',placeholder:'/srv/app',spellcheck:false}),'那台機器上的完整路徑。讀寫檔案只限這裡面，指令也從這裡開始。');
+    const name=row('名稱',field('input',{id:'ssh-name',value:x?x.name:'',maxLength:32,placeholder:'測試主機',spellcheck:false}),'同仁看到的名稱，不能有空格。');
+    const run=row('可以做什麼',field('select',{id:'ssh-run'}),'「可以執行指令」不受資料夾限制，每一次照交談的核准方式詢問。');
+    [['','只能看資料夾裡的檔案'],['1','可以改檔案、執行指令']].forEach(([v,t])=>{const o=h('option',null,t);o.value=v;run.appendChild(o);});run.value=x&&x.run?'1':'';
+    const users=row('誰可以用',field('input',{id:'ssh-users',value:x?x.users.join('、'):'',placeholder:'留空就是所有人',spellcheck:false}),'填帳號，用頓號或逗號分開。');
+    const err=h('div','err'),acts=h('div','acts'),cancel=h('button','btn quiet','取消'),save=h('button','btn primary',x?'儲存':'加入');
+    cancel.type='button';save.type='submit';cancel.onclick=()=>sshForm();acts.append(cancel,save);form.append(err,acts);
+    form.onsubmit=async e=>{e.preventDefault();err.textContent='';save.disabled=true;
+      try{await sshPost({action:'save',replace:x?x.name:'',machine:{name:name.value.trim(),host:host.value.trim(),port:port.value,dir:dir.value.trim(),run:run.value==='1',users:userNames(users.value)}});
+        sshForm();toast(x?'已儲存':'已加入，接著按「確認主機金鑰」');loadMachines();}
+      catch(e2){err.textContent=e2.message;save.disabled=false;}};
+    imeGuard([host,port,dir,name,users]);f.appendChild(form);host.focus();
+  }
+  $('#ssh-add').onclick=()=>openSshForm(null);
+
+  // ---- plugins, their market, and agents of other companies (admin) -------------------
+  const plgPost=(action,body)=>api('/api/plugins',{method:'POST',body:Object.assign({action},body)});
+  const plgOn=d=>d.plugins.filter(x=>x.enabled&&!x.problem).length+d.agents.filter(a=>a.enabled&&a.found).length+d.configured.filter(x=>x.on).length;
+  let plgTab='mine',plgData=null,plgSeq=0;
+  const PLG_NOTE={mine:'啟用或停用後，交談從下一個請求開始套用。',market:'只有按下「市集」才會連到來源。',agent:'用它們自己的模型與帳號工作，內容會送到該公司。'};
+  function plgShow(tab){
+    plgTab=tab;plgForm();$('#plg-list').textContent='';$('#plg-bar').textContent='';$('#plg-note').textContent=PLG_NOTE[tab];
+    document.querySelectorAll('[data-pg]').forEach(b=>b.classList.toggle('on',b.dataset.pg===tab));
+    $('#plg-up').hidden=tab!=='mine';$('#plg-src').hidden=tab!=='market';loadPlugins();
+  }
+  function plgForm(title){const f=$('#plg-form');f.textContent='';f.hidden=!title;if(title)f.appendChild(h('h3',null,title));return f;}
+  async function loadPlugins(){
+    const seq=++plgSeq,box=$('#plg-list');
+    try{plgData=await api('/api/plugins');}catch(e){box.textContent='讀取失敗：'+e.message;return;}
+    if(seq!==plgSeq)return;
+    setFacts({plugins:plgOn(plgData)});
+    if(plgTab==='market'){loadMarket(seq);return;}
+    box.textContent='';
+    if(plgTab==='agent'){plgData.agents.forEach(a=>box.appendChild(agentCard(a)));return;}
+    if(!plgData.plugins.length&&!plgData.configured.length){const e=h('div','empty');e.append(h('b',null,'還沒有外掛'),document.createTextNode('按「上傳外掛」選一個zip檔，或到「市集」加入來源。Claude Code的外掛也可以用，會取用裡面的技能與同事。'));box.appendChild(e);}
+    plgData.plugins.forEach(x=>box.appendChild(plgCard(x)));
+    plgData.configured.forEach(x=>{const c=h('div','chcard'+(x.on?'':' off')),hd=h('div','hd');hd.append(h('h3',null,x.id),h('span','pill '+(x.on?'idle':'skipped'),x.on?'啟用中':'已停用'));
+      c.append(hd,h('div','ln','由xharness.toml設定，網頁上只能看'));box.appendChild(c);});
+  }
+  const plgHolds=x=>[x.skills.length?'技能：'+x.skills.join('、'):'',x.agents.length?'同事：'+x.agents.join('、'):''].filter(Boolean);
+  async function plgDo(action,body,done){try{await plgPost(action,body);toast(done);}catch(e){toast(e.message,true);}loadPlugins();}
+  function plgCard(x){
+    const card=h('div','chcard'+(x.enabled?'':' off')),hd=h('div','hd'),acts=h('div','acts');
+    hd.append(h('h3',null,x.label),h('span','pill '+(x.problem?'waiting':x.enabled?'idle':'skipped'),x.problem?'有問題':x.enabled?'啟用中':'沒有啟用'));card.appendChild(hd);
+    if(x.description)card.appendChild(h('div','ln',x.description));
+    plgHolds(x).forEach(t=>card.appendChild(h('div','ln',t)));
+    if(x.entry)card.appendChild(h('div','ln','含有會在這台伺服器上執行的程式，權限跟xHarness一樣大。'));
+    if(x.unused.length)card.appendChild(h('div','ln','不會用到裡面的'+x.unused.join('、')+'。'));
+    if(x.problem)card.appendChild(h('div','ln bad',x.problem));
+    card.appendChild(h('div','ln','版本'+x.version+(x.author?'，'+x.author:'')+'，'+fmtTaipei(x.installed_at)+'由'+x.installed_by+'安裝'));
+    const btn=(text,fn)=>{const b=h('button','btn sm quiet',text);b.onclick=fn;acts.appendChild(b);return b;};
+    if(x.enabled)btn('停用',()=>plgDo('disable',{id:x.id},'已停用'+x.label));
+    else if(x.web_may_enable)btn('啟用',()=>plgDo('enable',{id:x.id},'已啟用'+x.label)).className='btn sm primary';
+    else card.appendChild(h('div','ln','要啟用，請在伺服器上執行xharness plugin enable '+x.id));
+    btn('移除',async()=>{if(await askConfirm('移除「'+x.label+'」？','裡面的技能、同事與工具會從所有交談消失，檔案也會刪掉。','移除'))plgDo('remove',{id:x.id},'已移除'+x.label);});
+    card.appendChild(acts);return card;
+  }
+  async function loadMarket(seq){
+    const box=$('#plg-list'),bar=$('#plg-bar');
+    if(!plgData.sources.length){bar.textContent='';box.textContent='';const e=h('div','empty');e.append(h('b',null,'還沒有來源'),document.createTextNode('按「加入來源」填上外掛清單的網址。公司可以用xharness plugin pack把自己的外掛做成清單，放在內部網站上。'));box.appendChild(e);return;}
+    if(!box.children.length)box.textContent='讀取清單中…';
+    let d;try{d=await plgPost('market',{});}catch(e){if(seq===plgSeq)box.textContent='讀取失敗：'+e.message;return;}
+    if(seq!==plgSeq)return;
+    bar.textContent='';const srcs=h('div','srcs'),find=Object.assign(h('input','field'),{type:'search',placeholder:'找外掛'});find.setAttribute('aria-label','找外掛');srcs.appendChild(find);
+    plgData.sources.forEach(x=>{const bad=d.problems.find(p=>p.url===x.url),n=h('span',bad?'bad':null,x.name+(bad?'：'+bad.error:'')+' '),rm=h('button','btn sm quiet','移除來源');n.title=x.url;
+      rm.onclick=async()=>{if(await askConfirm('移除來源「'+x.name+'」？','已經安裝的外掛不受影響。','移除'))plgDo('source-remove',{url:x.url},'已移除'+x.name);};n.appendChild(rm);srcs.appendChild(n);});
+    bar.appendChild(srcs);
+    const paint=()=>{const q=find.value.trim().toLowerCase(),rows=d.offers.filter(o=>(o.label+o.id+o.description).toLowerCase().includes(q));box.textContent='';
+      if(!rows.length)box.appendChild(h('div','empty',q?'沒有符合的外掛。':'來源裡沒有外掛。'));rows.forEach(o=>box.appendChild(offerCard(o)));};
+    find.oninput=paint;paint();
+  }
+  function offerCard(o){
+    const card=h('div','chcard'),hd=h('div','hd'),acts=h('div','acts');
+    hd.append(h('h3',null,o.label),h('span','pill '+(o.state==='update'?'waiting':o.state==='installed'?'idle':'skipped'),{new:'還沒安裝',update:'有新版本',installed:'已安裝'}[o.state]));card.appendChild(hd);
+    if(o.description)card.appendChild(h('div','ln',o.description));
+    if(o.code)card.appendChild(h('div','ln','含有會在伺服器上執行的程式。'));
+    card.appendChild(h('div','ln','版本'+o.version+(o.state==='update'?'，現在裝的是'+o.installed_version:'')+(o.author?'，'+o.author:'')+'，來自'+o.source_name));
+    if(o.state!=='installed'){const b=h('button','btn sm primary',o.state==='update'?'更新':'安裝');acts.appendChild(b);card.appendChild(acts);
+      b.onclick=async()=>{b.disabled=true;b.textContent='下載中…';
+        try{const r=await plgPost('install',{source:o.source,id:o.id,version:o.version});toast(r.plugin.enabled?'已更新'+o.label:'已安裝'+o.label+'，到「已安裝」看過內容再啟用');}catch(e){toast(e.message,true);}loadPlugins();};}
+    return card;
+  }
+  function agentCard(a){
+    const card=h('div','chcard'+(a.enabled?'':' off')),hd=h('div','hd'),acts=h('div','acts'),on=a.enabled&&a.found;
+    hd.append(h('h3',null,a.label),h('span','pill '+(on?'idle':a.found?'skipped':'waiting'),on?(a.write?'可以改檔案':'只能看'):a.found?'沒有啟用':'沒有安裝'));
+    card.append(hd,h('div','ln','在交談裡說「請'+a.label+'做…」，助理就把那件事交給它，做完帶回答案。'),
+      h('div','ln',a.found?'用這台伺服器上登入的'+a.company+'帳號，費用算在那個帳號，所有同仁共用。':'這台伺服器上找不到'+a.id+'指令。請用執行xHarness的帳號安裝並登入，再回來啟用。'));
+    if(on)card.appendChild(h('div','ln','模型：'+(a.model||'照它自己的設定')+'，每次最長'+a.minutes+'分鐘'));
+    const set=h('button','btn sm '+(a.enabled?'quiet':'primary'),a.enabled?'設定':'啟用');set.disabled=!a.found;set.onclick=()=>openAgentForm(a);acts.appendChild(set);
+    if(a.enabled){const off=h('button','btn sm quiet','停用');off.onclick=()=>plgDo('agent',{id:a.id,form:{enabled:false,write:a.write,model:a.model,minutes:a.minutes}},'已停用'+a.label);acts.appendChild(off);}
+    card.appendChild(acts);return card;
+  }
+  function openAgentForm(a){
+    const f=plgForm((a.enabled?'設定':'啟用')+a.label),form=document.createElement('form'),row=mcpFormRow(form);form.autocomplete='off';
+    f.appendChild(h('div','chhint','它讀到的檔案與你們交代的內容會送到'+a.company+'的雲端服務。確認公司規定允許再啟用。'));
+    const write=row('可以做什麼',Object.assign(h('select','field'),{id:'oa-write'}),a.id==='codex'?'改檔案與執行指令都限在交談的工作目錄裡。':'只能讀寫交談工作目錄裡的檔案，不能執行指令。');
+    [['','只能看檔案、回答問題'],['1','可以改工作目錄裡的檔案']].forEach(([v,t])=>{const o=h('option',null,t);o.value=v;write.appendChild(o);});write.value=a.write?'1':'';
+    const model=row('模型',Object.assign(h('input','field'),{id:'oa-model',value:a.model,placeholder:'留空就照它自己的設定',spellcheck:false}));
+    const minutes=row('最長幾分鐘',Object.assign(h('input','field'),{id:'oa-min',type:'number',min:1,max:120,value:a.minutes}));
+    const err=h('div','err'),acts=h('div','acts'),cancel=h('button','btn quiet','取消'),save=h('button','btn primary',a.enabled?'儲存':'啟用');
+    cancel.type='button';save.type='submit';cancel.onclick=()=>plgForm();acts.append(cancel,save);form.append(err,acts);
+    form.onsubmit=async e=>{e.preventDefault();save.disabled=true;
+      try{await plgPost('agent',{id:a.id,form:{enabled:true,write:write.value==='1',model:model.value.trim(),minutes:minutes.value}});plgForm();toast('已啟用'+a.label);loadPlugins();}
+      catch(e2){err.textContent=e2.message;save.disabled=false;}};
+    imeGuard([model,minutes]);f.appendChild(form);f.scrollIntoView({behavior:'smooth',block:'nearest'});
+  }
+  function openSourceForm(){
+    const f=plgForm('加入來源'),form=document.createElement('form'),row=mcpFormRow(form);form.autocomplete='off';
+    const url=row('清單網址',Object.assign(h('input','field'),{id:'ps-url',placeholder:'https://plugins.example.com/index.json',inputMode:'url',spellcheck:false}),'清單由對方維護。只加入你信任的來源，外掛的內容會影響所有同仁的助理。');
+    const ca=row('對方的CA憑證',Object.assign(h('textarea','field'),{id:'ps-ca',rows:3,spellcheck:false,placeholder:'-----BEGIN CERTIFICATE-----'}),'只有對方用自建CA才要填。');
+    const err=h('div','err'),acts=h('div','acts'),cancel=h('button','btn quiet','取消'),save=h('button','btn primary','加入');
+    cancel.type='button';save.type='submit';cancel.onclick=()=>plgForm();acts.append(cancel,save);form.append(err,acts);
+    form.onsubmit=async e=>{e.preventDefault();save.disabled=true;err.textContent='';
+      try{const r=await plgPost('source-add',{url:url.value.trim(),ca_pem:ca.value});plgForm();toast('已加入'+r.name);loadPlugins();}catch(e2){err.textContent=e2.message;save.disabled=false;}};
+    imeGuard([url]);f.appendChild(form);url.focus();
+  }
+  document.querySelectorAll('[data-pg]').forEach(b=>b.onclick=()=>plgShow(b.dataset.pg));
+  $('#plg-src').onclick=openSourceForm;
+  $('#plg-up').onclick=()=>$('#plg-file').click();
+  $('#plg-file').onchange=async()=>{
+    const input=$('#plg-file'),file=input.files[0];if(!file)return;
+    if(file.size>20e6){toast('外掛壓縮檔最大20MB。',true);input.value='';return;}
+    try{const data=await new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result.split(',')[1]||'');r.onerror=()=>no(new Error('讀不到這個檔案'));r.readAsDataURL(file);});
+      const r=await plgPost('upload',{name:file.name,data});toast(r.plugin.enabled?'已更新'+r.plugin.label:'已安裝'+r.plugin.label+'，看過內容再按「啟用」');}
+    catch(e){toast(e.message,true);}
+    input.value='';loadPlugins();
+  };
+
   async function loadTools(){
     const box=$('#rv-tools');box.textContent='';
     try{
@@ -5406,7 +6642,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       if(r.status===401){token=null;saveToken();showGate(true,d.auth==='users'?'users':'token');return;}
       (d.refused||[]).forEach(item=>toast('沒有上傳'+item.name+'：'+item.reason,true));
       const stored=d.stored||[];
-      if(stored.length){stored.forEach(f=>queued.push(f));renderQueued();if(rvTab==='files')loadFiles();
+      if(stored.length){stored.forEach(f=>queued.push(f));renderQueued();loadFiles();
         hint.textContent='已上傳'+stored.length+'個檔案，送出時會一併告訴agent。';}
       else{hint.textContent='';if(!d.refused||!d.refused.length)toast('上傳失敗：'+(d.error||('HTTP '+r.status)),true);}
     }catch(err){hint.textContent='';toast('上傳失敗：'+err.message,true);}
@@ -5426,7 +6662,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     if(!queued.length)return '';
     const lines=queued.map(f=>'- '+f.path).join('\n');
     queued.length=0;renderQueued();
-    return '\n\n我已上傳以下檔案，請用read工具讀取：\n'+lines;
+    return '\n\n上傳的檔案（用read讀取）：\n'+lines;
   }
   const IMAGE_TYPES=['image/png','image/jpeg','image/webp','image/gif'];
   function canSee(){const p=models.providers.find(x=>x.name===(shownProvider||models.default));return (p&&p.vision)||!!models.describer;}
@@ -5445,7 +6681,6 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     if(images.length)await addImages(images);
     if(others.length)uploadFiles(others);
   }
-  $('#btn-attach').onclick=()=>$('#file-input').click();
   $('#file-input').onchange=e=>{takeFiles(e.target.files);e.target.value='';};
   input.addEventListener('paste',e=>{const items=[...(e.clipboardData&&e.clipboardData.files||[])].filter(f=>IMAGE_TYPES.includes(f.type));
     if(items.length){e.preventDefault();addImages(items);}});
@@ -5454,36 +6689,11 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   ['dragleave','drop'].forEach(type=>composer.addEventListener(type,e=>{
     e.preventDefault();if(type==='drop'||!composer.contains(e.relatedTarget))composer.classList.remove('over');}));
   composer.addEventListener('drop',e=>{if(e.dataTransfer&&e.dataTransfer.files)takeFiles(e.dataTransfer.files);});
-  async function loadFiles(){
-    const box=$('#rv-files');box.textContent='';
-    try{
-      const d=await api('/api/files');
-      uploadsOn=!!d.workspace;
-      // images are always accepted (they travel with the message); documents need a workspace
-      if(!uploadsOn){const e=h('div','empty');e.append(h('b',null,'沒有個人檔案區'),document.createTextNode('這台伺服器沒有啟用帳號，agent直接使用伺服器的工作目錄。'));box.appendChild(e);return;}
-      const up=h('button','btn sm');up.append(icon('upload'),document.createTextNode('上傳檔案'));up.onclick=()=>$('#file-input').click();
-      const head=h('div','row');head.append(h('span','rn','已用'+humanSize(d.used_bytes)+' / '+humanSize(d.max_total_bytes)),up);box.appendChild(head);
-      if(!d.files.length){box.appendChild(h('div','muted','還沒有上傳任何檔案。單檔上限'+humanSize(d.max_file_bytes)+'；也可以直接把檔案拖到輸入框。'));return;}
-      d.files.forEach(f=>{
-        const row=h('div','row'),ic=h('span','ic');ic.appendChild(icon('file'));
-        const name=h('span','rn',f.path);name.title=f.path;
-        const attach=h('button','linkbtn','附加');attach.onclick=()=>{queued.push(f);renderQueued();toast('送出下一則訊息時會附上'+f.name);};
-        const drop=h('button','linkbtn','刪除');
-        drop.onclick=async()=>{
-          if(!await askConfirm('刪除'+f.name+'？','檔案會從你的工作區移除，agent之後讀不到。','刪除'))return;
-          try{await api('/api/files',{method:'POST',body:{action:'delete',name:f.name}});loadFiles();toast('已刪除'+f.name);}
-          catch(e){toast('刪除失敗：'+e.message,true);}
-        };
-        row.append(ic,name,h('span','rm',humanSize(f.bytes)),attach,drop);box.appendChild(row);
-      });
-    }catch(e){box.appendChild(h('div','muted','讀取失敗：'+e.message));}
-  }
-
   // ---- dispatch desk, a group's work, rules --------------------------------------------
   // The person directs: work goes to a group's members, and only what no rule settles comes
   // back as a decision. Polled parts are updated in place, keyed, so nothing typed is lost.
   const DSTATE={running:'進行中',waiting:'等你判斷',done:'已完成'},MSTATE={running:'處理中',waiting:'等你判斷',idle:'空閒'};
-  let leadFailed=false,workItems=[],pendQ={},pendA={},rulesApplied={},ruleCache=null,lastAnswer='',lastRequest='',convView='work',selItem=null,deskTimer=null,workRaf=0;
+  let leadFailed=false,workItems=[],pendQ={},pendA={},rulesApplied={},ruleCache=null,lastAnswer='',lastRequest='',madeFiles=[],convView='log',selItem=null,deskTimer=null,workRaf=0;
   const HOME=()=>window.innerWidth>=900?'desk':'chat';
   async function loadRules(){try{ruleCache=await api('/api/rules');}catch(e){ruleCache=ruleCache||{items:[],groups:[],admin:false};}return ruleCache;}
   function ruleText(id){const r=ruleCache&&ruleCache.items.find(x=>x.id===id);return r?r.text:'';}
@@ -5622,11 +6832,11 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   // ---- a group's work, in the conversation
   function seedWork(c){workItems=(c.work||[]).map(w=>Object.assign({},w));rulesApplied=Object.assign({},c.rules_applied||{});
     if(Object.keys(rulesApplied).length&&!ruleCache)loadRules().then(workChanged);}
-  function clearWork(){leadFailed=false;workItems=[];pendQ={};pendA={};rulesApplied={};lastAnswer='';lastRequest='';selItem=null;$('#workview').textContent='';}
+  function clearWork(){leadFailed=false;workItems=[];pendQ={};pendA={};rulesApplied={};lastAnswer='';lastRequest='';madeFiles=[];selItem=null;$('#workview').textContent='';}
   function setConvView(v){convView=v;document.body.classList.toggle('work-on',inGroup()&&v==='work');
     $('#conv-seg').querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.cv===v));if(v==='work')workChanged();else toBottom(true);}
   $('#conv-seg').querySelectorAll('button').forEach(b=>b.onclick=()=>setConvView(b.dataset.cv));
-  function groupMode(){const g=inGroup();$('#conv-seg').hidden=!g;if(g)setConvView('work');else document.body.classList.remove('work-on');}
+  function groupMode(){const g=inGroup();$('#conv-seg').hidden=!g;if(g)setConvView('log');else document.body.classList.remove('work-on');}
   function workChanged(){if(!inGroup()||workRaf)return;workRaf=requestAnimationFrame(()=>{workRaf=0;renderWork();});}
   function deskEvent(ev){
     const t=ev.type;
@@ -5637,11 +6847,11 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     else if(t==='approval_resolved')delete pendA[ev.id];
     else if(t==='rules_applied'){rulesApplied=ev.counts||{};if(Object.keys(rulesApplied).some(id=>!ruleText(id)))loadRules().then(workChanged);}
     else if(t==='rule_added'){if(ruleCache&&ev.rule)ruleCache.items.push(ev.rule);}
-    else if(t==='user'){leadFailed=false;lastAnswer='';if(!ev.keep_work){lastRequest=ev.text||'';workItems=[];}}
+    else if(t==='user'){leadFailed=false;lastAnswer='';madeFiles=[];if(!ev.keep_work){lastRequest=ev.text||'';workItems=[];}}
     else if(t==='error')leadFailed=true;
-    else if(t==='history'){if(ev.role==='user')lastRequest=ev.text||'';else lastAnswer=ev.text||'';}
+    else if(t==='history'){if(ev.role==='user')lastRequest=ev.text||'';else if(ev.role==='assistant')lastAnswer=ev.text||'';}
     else if(t==='done'){if(ev.answer||assistantText)lastAnswer=ev.answer||assistantText;}
-    else if(!['delta','tool_start','tool_end','error'].includes(t))return;
+    else if(!['delta','tool_start','tool_end','error','subagent_step'].includes(t))return;
     if(t==='delta'||t==='tool_start')return;
     workChanged();
   }
@@ -5686,11 +6896,11 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     const redo=$('#wv-redo');redo.hidden=!(broken&&saved.length);
     if(!redo.hidden)setText(redo.querySelector('.m'),'組員交回的'+saved.length+'件成果都已存檔，不必重做；按下面的按鈕，組長只讀這些成果重新整合。');
     const ans=$('#wv-answer-box');ans.hidden=running||!lastAnswer||broken;
-    if(!ans.hidden&&ans.dataset.sig!==lastAnswer){ans.dataset.sig=lastAnswer;const a=ans.lastChild;a.textContent='';a.appendChild(md(lastAnswer));}
+    if(!ans.hidden&&ans.dataset.sig!==lastAnswer){ans.dataset.sig=lastAnswer;const a=ans.lastChild;a.textContent='';if(madeFiles.length)a.appendChild(fileRows(madeFiles));a.appendChild(md(lastAnswer));linkFiles(a);}
     const people=peopleOf(chat).map(n=>{
       const mine=workItems.filter(w=>w.who===n),cur=[...mine].reverse().find(w=>w.state==='running'||w.state==='waiting');
-      const lead=n===chat.lead,state=cur?cur.state:(lead&&running?'running':'idle');
-      return {n,lead,state,task:cur?cur.task:(lead?(running?(c.running+c.waiting?'等組員交回成果':'調度與整合'):'等你交代'):(mine.length?'交回'+mine.filter(w=>w.state==='done').length+'件':'還沒派到工作')),
+      const lead=n===chat.lead,state=cur?cur.state:(lead&&running?'running':'idle'),card=Object.values(cards).reverse().find(c=>c.name===n&&c.state==='running');
+      return {n,lead,state,task:cur?(card?card.doing+'・'+cur.task:cur.task):(lead?(running?(c.running+c.waiting?'等組員交回成果':'調度與整合'):'等你交代'):(mine.length?'交回'+mine.filter(w=>w.state==='done').length+'件':'還沒派到工作')),
         done:mine.filter(w=>w.state==='done').length,all:mine.length};});
     syncSig(box.querySelector('.wv-mates'),people,p=>p.n,p=>JSON.stringify(p),p=>{
       const m=mateOf(p.n),d=h('div','wv-mate'),hd=h('div','hd'),nm=h('div');nm.style.minWidth='0';nm.style.flex='1';
@@ -5702,13 +6912,13 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     workItems.forEach((w,i)=>{let b=sq.children[i];
       if(!b){b=h('button','wsq');b.onclick=()=>{selItem=workItems[i]&&workItems[i].id;workChanged();};sq.appendChild(b);}
       const cls='wsq '+w.state+(selItem===w.id?' sel':'');if(b.className!==cls)b.className=cls;
-      const tip='第'+w.id+'件・'+w.who+'・'+({running:'處理中',waiting:'等你判斷',done:'完成',failed:'沒做完'}[w.state]||w.state);
+      const tip=fill('第%s件・',w.id)+w.who+'・'+({running:'處理中',waiting:'等你判斷',done:'完成',failed:'沒做完'}[w.state]||w.state);
       if(b.title!==tip){b.title=tip;b.setAttribute('aria-label',tip);}});
     while(sq.children.length>workItems.length)sq.lastChild.remove();
     const det=ib.querySelector('.wv-detail'),sel=workItems.find(w=>w.id===selItem);det.hidden=!sel;
     if(sel){const sig=[sel.id,sel.state,sel.about,sel.interrupted,(sel.answer||'').length].join('|');
       if(det.dataset.sig!==sig){det.dataset.sig=sig;det.textContent='';
-        det.appendChild(h('div','wd-task','第'+sel.id+'件・交給「'+sel.who+'」'+(sel.about?'・'+sel.about:'')+(sel.interrupted?'（服務重開時中斷）':'')+'\n'+sel.task));
+        det.appendChild(h('div','wd-task',fill('第%s件・交給「',sel.id)+sel.who+'」'+(sel.about?'・'+sel.about:'')+(sel.interrupted?'（服務重開時中斷）':'')+'\n'+sel.task));
         if(sel.answer){const r=h('div','wd-result');r.append(h('div','wd-h','「'+sel.who+'」交回的成果'+(sel.file?'・已存成'+sel.file:'')),md(sel.answer));det.appendChild(r);}}}
     const waits=Object.values(pendQ).map(q=>Object.assign({kind:'question',chat},q)).concat(Object.values(pendA).map(a=>Object.assign({kind:'approval',chat},a)));
     syncKeyed($('#wv-wait'),waits,x=>x.kind+':'+x.id,x=>decideCard(x,conv,null),()=>h('div','dq-empty','組員目前都照規則在做，沒有要你決定的事。'));
@@ -5717,7 +6927,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   }
   async function reintegrate(){
     if(running||!conv)return;
-    const files=workItems.filter(w=>w.file).map(w=>'- 第'+w.id+'件「'+w.who+'」：'+w.file).join('\n');
+    const files=workItems.filter(w=>w.file).map(w=>fill('- 第%s件「',w.id)+w.who+'」：'+w.file).join('\n');
     const text='上一次整合沒有完成。組員的成果都已存檔，請直接讀下面這些檔案，整合成一份答覆，說明每位組員做了哪一塊；不要再派工作給組員。\n'+files;
     try{await api('/api/conversations/'+conv+'/messages',{method:'POST',body:{text,keep_work:true}});}catch(e){toast(e.message,true);}
   }
@@ -5863,7 +7073,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       const r=await fetch('/api/plans/'+encodeURIComponent(planCur.id)+'/export?format='+fmt,{headers});
       if(!r.ok)throw new Error('HTTP '+r.status);
       const url=URL.createObjectURL(await r.blob()),a=document.createElement('a');a.href=url;
-      a.download=(planCur.title||'行動計畫').replace(/[\\/:*?"<>|\s]+/g,'_').slice(0,40)+'-第'+planCur.version+'版.'+fmt;a.click();URL.revokeObjectURL(url);
+      a.download=(planCur.title||'行動計畫').replace(/[\\/:*?"<>|\s]+/g,'_').slice(0,40)+fill('-第%s版.',planCur.version)+fmt;a.click();URL.revokeObjectURL(url);
     }catch(e){toast('匯出失敗：'+e.message,true);}
   }
   async function planFile(f){
@@ -5880,7 +7090,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   function drawPlan(){
     const p=planCur,box=$('#plan-detail');box.textContent='';if(!p)return;
     const conv=p.convener_view,pr=p.progress,head=h('div','pcard');
-    const eb=h('div','eyebrow',[p.status_label,'第'+p.version+'版',p.convener?'召集人：'+whoName(p.convener):''].filter(Boolean).join('・'));
+    const eb=h('div','eyebrow',[p.status_label,fill('第%s版',p.version),p.convener?'召集人：'+whoName(p.convener):''].filter(Boolean).join('・'));
     head.append(eb,h('h2',null,p.title));
     if(p.goal)head.appendChild(h('p','pgoal','目標：'+p.goal));
     const meta=h('div','pmeta'),w=p.deadline||{};
@@ -5891,7 +7101,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     const btn=(text,cls,fn)=>{const b=h('button','btn sm'+(cls?' '+cls:''),text);b.type='button';b.onclick=()=>fn(b);acts.appendChild(b);return b;};
     if(conv&&p.status==='draft'){
       btn('修改計畫資訊','',()=>planInfoForm());
-      btn('發出','primary',async b=>{if(p.problems.length){toast('還有'+p.problems.length+'個問題要先修正',true);return;}
+      btn('發出','primary',async b=>{if(p.problems.length){toast(fill('還有%s個問題要先修正',p.problems.length),true);return;}
         if(!await askConfirm('發出這份計畫？','每位負責人會收到通知；輪到誰做，誰就會在調度台看到。','發出'))return;
         if(await planAct('/'+p.id+'/issue',{},b,'已發出'))openPlan(p.id,true);});
     }
@@ -5924,7 +7134,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     part('風險',p.risks);part('待確認',p.open);
     part('不同意見',(p.dissent||[]).map(d=>(d.who||'')+(d.step?'（'+d.step+'）':'')+'：'+d.why));
     part('人員',(p.roster||[]).map(r=>(r.display||r.name)+(r.role?'：'+r.role:'')+(r.kind==='agent'?'（同事）':'')));
-    part('改版紀錄',(p.history||[]).slice(-6).reverse().map(x=>'第'+x.version+'版・'+fmtTime(x.at)+'・'+whoName(x.by||'')+'：'+(x.why||'')+((x.changed||[]).length?'（改了'+x.changed.join('、')+'）':'')));
+    part('改版紀錄',(p.history||[]).slice(-6).reverse().map(x=>fill('第%s版・',x.version)+fmtTime(x.at)+'・'+whoName(x.by||'')+'：'+(x.why||'')+((x.changed||[]).length?'（改了'+x.changed.join('、')+'）':'')));
     if(more.children.length){
       const n=[p.risks,p.open,p.dissent,p.roster].reduce((t,x)=>t+((x||[]).length),0);
       const d=h('details','pcard pextra'),sum=h('summary',null,'風險、待確認、人員與改版紀錄（'+n+'項）');
@@ -5937,10 +7147,10 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     const p=planCur,li=h('li','pstep '+s.status+(planOpen===s.id?' open':'')),row=h('button','pstep-h');row.type='button';
     const num=h('span','pnum',String(s.n)),main=h('span','pmain');
     main.appendChild(h('span','pa',s.action||'（沒有寫要做什麼）'));
-    const sub=[ '負責：'+whoName(s.owner),s.due?'期限'+s.due:'',s.after.length?'前置：'+s.after.map(a=>{const x=p.steps.find(y=>y.id===a);return x?'第'+x.n+'步':a;}).join('、'):''].filter(Boolean).join('・');
+    const sub=[ '負責：'+whoName(s.owner),s.due?'期限'+s.due:'',s.after.length?'前置：'+s.after.map(a=>{const x=p.steps.find(y=>y.id===a);return x?fill('第%s步',x.n):a;}).join('、'):''].filter(Boolean).join('・');
     main.appendChild(h('span','ps',sub));
     const tags=h('span','ptags');
-    if(s.one_sided&&s.proposed_by)tags.appendChild(h('span','ptag','僅'+s.proposed_by+'提出'));
+    if(s.one_sided&&s.proposed_by)tags.appendChild(h('span','ptag',fill('僅%s提出',s.proposed_by)));
     if(s.task&&s.task.state==='running')tags.appendChild(h('span','ptag','「'+s.task.group+'」處理中'));
     if(s.task&&s.task.state==='returned')tags.appendChild(h('span','ptag hot','組員已交回，等確認'));
     if(s.task&&s.task.state==='lost'&&s.status==='now')tags.appendChild(h('span','ptag hot','交辦中斷，請重新交給組員'));
@@ -5966,7 +7176,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       b.appendChild(ul);
     }
     if(s.needs)b.append(h('h4',null,'需要的資料'),h('p',null,s.needs));
-    p.steps.filter(x=>s.after.includes(x.id)&&x.result).forEach(x=>{b.append(h('h4',null,'第'+x.n+'步交出的結果'),h('div','pres',x.result));});
+    p.steps.filter(x=>s.after.includes(x.id)&&x.result).forEach(x=>{b.append(h('h4',null,fill('第%s步交出的結果',x.n)),h('div','pres',x.result));});
     if(s.status==='stuck'&&s.stuck_reason)b.append(h('h4',null,'卡在哪裡'),h('p','pstuck',s.stuck_reason));
     b.appendChild(h('h4',null,'結果'));
     let res=null;
@@ -6009,21 +7219,21 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     }
     if(p.convener_view&&p.status!=='closed'&&s.status!=='done'){
       btn('修改這一步','quiet',x=>stepForm(s,x));
-      btn('刪除這一步','quiet',async x=>{if(!await askConfirm('刪除第'+s.n+'步？','其他步驟若以它為前置，會被程式標出來要你修正。','刪除'))return;
-        const r=await planAct('/'+p.id+'/edit',{steps:stepsForSave(p.steps.filter(y=>y.id!==s.id)),why:'刪除第'+s.n+'步'},x,'已刪除');if(r){planCur=Object.assign({},planCur,r);planOpen='';drawPlan();}});
+      btn('刪除這一步','quiet',async x=>{if(!await askConfirm(fill('刪除第%s步？',s.n),'其他步驟若以它為前置，會被程式標出來要你修正。','刪除'))return;
+        const r=await planAct('/'+p.id+'/edit',{steps:stepsForSave(p.steps.filter(y=>y.id!==s.id)),why:fill('刪除第%s步',s.n)},x,'已刪除');if(r){planCur=Object.assign({},planCur,r);planOpen='';drawPlan();}});
     }
     if(res)imeGuard([res]);
     b.append(err,acts);return b;
   }
   function stepForm(s,anchor){
     const p=planCur,f=h('div','pform editing'),err=h('div','err');
-    const sec=h('div','sect');sec.append(h('h2',null,s?'修改第'+s.n+'步':'新增步驟'),h('span','m','動詞開頭，寫清楚做到什麼算完成'));f.appendChild(sec);
+    const sec=h('div','sect');sec.append(h('h2',null,s?fill('修改第%s步',s.n):'新增步驟'),h('span','m','動詞開頭，寫清楚做到什麼算完成'));f.appendChild(sec);
     const form=document.createElement('form');form.autocomplete='off';
     const act=formRow(form,'要做什麼',Object.assign(h('input','field'),{value:s?s.action:'',maxLength:300,placeholder:'例：整理近三年各系招生資料'}));
     const own=Object.assign(h('select','field'));[{name:'待指派'}].concat(p.roster||[]).forEach(r=>{const o=h('option',null,(r.display||r.name)+(r.role?'・'+r.role:''));o.value=r.name;own.appendChild(o);});
     own.value=s?s.owner:'待指派';formRow(form,'負責人',own,(p.roster||[]).length?'只能從人員名單挑；名單在「修改計畫資訊」裡改。':'這份計畫還沒有人員名單；先到「修改計畫資訊」加上執行的人，才能指派。');
     const after=h('div','gpick'),others=p.steps.filter(x=>!s||x.id!==s.id);
-    others.forEach(x=>{const l=h('label'),c=h('input');c.type='checkbox';c.value=x.id;c.checked=!!(s&&s.after.includes(x.id));l.append(c,document.createTextNode('第'+x.n+'步'));after.appendChild(l);});
+    others.forEach(x=>{const l=h('label'),c=h('input');c.type='checkbox';c.value=x.id;c.checked=!!(s&&s.after.includes(x.id));l.append(c,document.createTextNode(fill('第%s步',x.n)));after.appendChild(l);});
     if(others.length)formRow(form,'要先完成',after);
     const due=formRow(form,'期限',Object.assign(h('input','field'),{type:'date',value:s?s.due:''}));
     const crit=formRow(form,'完成標準',Object.assign(h('textarea','field'),{rows:3,value:s?s.done_when.join('\n'):'',placeholder:'一行一條，做到才算完成'}));
@@ -6036,7 +7246,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       if(!item.action){err.textContent='請寫要做什麼';return;}
       if(!s){let n=p.steps.length+1;while(p.steps.some(x=>x.id==='S'+n))n++;item.id='S'+n;}
       const steps=stepsForSave(p.steps).map(x=>x.id===item.id?Object.assign(x,item):x);if(!s)steps.push(item);
-      const r=await planAct('/'+p.id+'/edit',{steps,why:s?'修改第'+s.n+'步':'新增步驟'},go,'已儲存');
+      const r=await planAct('/'+p.id+'/edit',{steps,why:s?fill('修改第%s步',s.n):'新增步驟'},go,'已儲存');
       if(r){planCur=Object.assign({},planCur,r);if(!s)planOpen='';drawPlan();}};
     imeGuard([act,needs]);
     document.querySelectorAll('#plans .pform.editing').forEach(x=>x.remove());
@@ -6131,7 +7341,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     let groups=[];try{const c=await api('/api/chats');groups=c.items.filter(x=>x.chat&&x.chat.kind==='group'&&(x.conv||x.session));}catch(e){}
     const {rows,form,go,err}=slotForm('交給組員','勾選的步驟交給一個群組去做；做完的結果回到這裡，由你確認後才算完成');
     if(!ready.length){rows.appendChild(h('div','note','現在沒有可以交辦的步驟：前置步驟還沒完成，或都已經交出去了。'));go.disabled=true;return;}
-    const pick=h('div','gpick');ready.forEach(s=>{const l=h('label'),c=h('input');c.type='checkbox';c.value=s.id;c.checked=true;l.append(c,document.createTextNode('第'+s.n+'步 '+s.action));pick.appendChild(l);});
+    const pick=h('div','gpick');ready.forEach(s=>{const l=h('label'),c=h('input');c.type='checkbox';c.value=s.id;c.checked=true;l.append(c,document.createTextNode(fill('第%s步 ',s.n)+s.action));pick.appendChild(l);});
     formRow(rows,'步驟',pick);
     if(!groups.length){
       const n=h('div','note','你還沒有群組。先開一個群組（一位組長帶幾位組員），再回來交辦。'),b=h('button','btn sm','開群組');
@@ -6145,7 +7355,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     await loadMates();
     const p=planCur,stuck=p.steps.filter(s=>s.status==='stuck');
     const {slot,rows,form,go,err}=slotForm('重開會議','同事會看到目前的進度與卡住的原因；已完成的步驟不會被改，改完會變成新的草稿等你重新發出');
-    if(stuck.length)rows.appendChild(h('div','note','卡住的步驟：'+stuck.map(s=>'第'+s.n+'步（'+(s.stuck_reason||'沒寫原因')+'）').join('；')));
+    if(stuck.length)rows.appendChild(h('div','note','卡住的步驟：'+stuck.map(s=>fill('第%s步（',s.n)+(s.stuck_reason||'沒寫原因')+'）').join('；')));
     const note=formRow(rows,'補充說明',Object.assign(h('textarea','field'),{rows:2,maxLength:500,placeholder:'例：主管名單要等人事室，先改成用去年的名單'}));
     const mates=mateChecks(2,6);formRow(rows,'與會同事',mates);
     go.textContent='開始開會';
@@ -6180,7 +7390,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     const card=h('div','dcard'),from=h('div','from');
     from.append(h('b',null,x.title),h('span',null,PKIND[x.kind]||''));
     const text=x.kind==='meeting'?x.why:x.kind==='plan'?x.steps+'個步驟'+(x.problems?'，程式核對出'+x.problems+'個問題要先修正':'，程式核對通過'):
-      '第'+x.n+'步：'+x.text+(x.due?'（期限'+x.due+(x.overdue?'，已逾期':'')+'）':'')+(x.why?'；'+x.why:'');
+      fill('第%s步：',x.n)+x.text+(x.due?'（期限'+x.due+(x.overdue?'，已逾期':'')+'）':'')+(x.why?'；'+x.why:'');
     const o=h('div','opts'),go=h('button','opt pick',x.kind==='meeting'?'去重新開會':x.kind==='plan'?'去確認':'去看這一步');go.type='button';
     go.onclick=()=>{if(x.plan)planSel=x.plan;planOpen=x.kind==='plan'?'':x.id;showView('plans');if(onDone)onDone();};
     o.appendChild(go);card.append(from,h('div','q',text),o);return card;
@@ -6194,42 +7404,52 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   // uses them. Setup areas number their steps and work out each step's state from live data.
   const AREAS={
     work:{label:'工作',items:[
-      {id:'desk',title:'調度台',why:'進行中的工作一次看完；組員拿不定主意、規則沒寫到的事在這裡等你判斷。'},
-      {id:'chat',title:'交談',why:'跟助理、同事或群組交代一件事，他們自己讀檔案、查資料，做完回報。'},
-      {id:'plans',title:'行動計畫',why:'開會討論出的做法寫成步驟，誰做、先後、期限、做到什麼算完成都清楚，照順序做完。'}]},
+      {id:'desk',icon:'list',title:'調度台',why:'進行中的工作一次看完；組員拿不定主意、規則沒寫到的事在這裡等你判斷。'},
+      {id:'plans',icon:'check',title:'行動計畫',why:'開會討論出的做法寫成步驟，誰做、先後、期限、做到什麼算完成都清楚，照順序做完。'},
+      {id:'forge',icon:'branch',title:'程式審閱',why:'GitHub與GitLab上等你審的變更，在這裡看差異、留言、核准與合併。'}]},
     team:{label:'團隊',setup:true,items:[
       {id:'team',title:'準備同事',why:'每位同事負責一件事，用自己的模型與工具；群組要從同事裡挑人。'},
       {id:'group',title:'開群組',why:'一位組長帶幾位組員，你交代的事由組長拆給組員去做。',needs:['team']},
-      {id:'rules',title:'記下規則',why:'把判斷過的例外記成規則，組員照規則辦，同樣的事不再來問。',optional:true}]},
+      {id:'rules',title:'記下規則',why:'把判斷過的例外記成規則，組員照規則辦，同樣的事不再來問。',optional:true},
+      {id:'mcp',title:'接外部工具',why:'接上GitHub、Notion這類系統，助理與同事就能直接在裡面查資料、做事。',optional:true}]},
     fleet:{label:'機器',items:[
       {id:'fleet',title:'每台機器在做什麼',why:'各節點上誰在跑、誰在等你、用了多少，可以直接在這裡核准或停止。'},
       {id:'agent',title:'常駐代理',why:'代理自己聽GitHub與群組的事件，接下的工作交給隔離的工作代理去做。',extra:true,cond:'agentOn'}]},
     admin:{label:'管理',setup:true,items:[
       {id:'mdl',title:'加入模型',why:'沒有模型，助理與同事都沒辦法工作。'},
       {id:'usr',title:'建立帳號',why:'每位同仁用自己的帳號登入，用量與權限才分得清楚。'},
+      {id:'dir',title:'開放資料夾',why:'讓同仁在交談裡使用共用磁碟上的檔案。',optional:true},
+      {id:'ssh',title:'連上其他機器',why:'讓同仁在交談裡交代助理到別台機器看檔案、執行指令。',optional:true},
+      {id:'plg',title:'加裝外掛',why:'裝上別人做好的技能、同事與工具，或把工作交給本機的Codex與Claude Code。',optional:true},
+      {id:'spk',title:'設定語音',why:'接上語音服務後，同仁可以用說的交代事情，也能聽助理唸回覆。',optional:true},
       {id:'ch',title:'設定通知頻道',why:'任務完成、失敗或等你核准時傳到手機，不必一直盯著網頁。',optional:true},
       {id:'tls',title:'換上正式憑證',why:'暫用的自簽憑證會讓瀏覽器跳出警告，同仁也無法確認連到的是這台。'},
       {id:'sec',title:'機密防護檢查',why:'確認金鑰與密碼放在對的地方，外人讀不到。'},
       {id:'rep',title:'服務使用報告',why:'多少人在用、花多少、系統健不健康，給主管看的月報。',extra:true}]}
   };
-  const VIEW_AREA={chat:'work',desk:'work',plans:'work',team:'team',group:'team',rules:'team',fleet:'fleet',agent:'fleet',admin:'admin'};
-  const ADM=['mdl','usr','ch','tls','sec','rep'];
+  const VIEW_AREA={chat:'work',desk:'work',plans:'work',forge:'work',team:'team',group:'team',rules:'team',mcp:'team',fleet:'fleet',agent:'fleet',admin:'admin'};
+  const ADM=['mdl','usr','dir','ssh','plg','spk','ch','tls','sec','rep'];
   const VERDICT={pass:'通過',warn:'有建議事項',fail:'有必須修正的項目'};
   const lastIn={};
   let area='',admTab='mdl',railFacts={},adminFactsAt=0,deskSeen=null;
   function factOf(id){
     const f=railFacts;
     switch(id){
-      case 'chat':return {text:f.chats==null?'':f.chats+'段交談'};
       case 'desk':return f.waiting?{text:f.waiting+'件等你',hot:true}:{text:'沒有等你的事'};
+      case 'forge':return f.reviews?{text:f.reviews+'件待審',hot:true}:{};
       case 'plans':return f.planNow?{text:f.planNow+'步輪到你',hot:true}:{text:f.plans==null?'':f.plans?f.plans+'份進行中':'還沒有計畫'};
       case 'team':return f.mates==null?{}:{done:f.mates>0,text:f.mates+'位同事'};
       case 'group':return f.groups==null?{}:{done:f.groups>0,text:f.groups?f.groups+'個群組':''};
       case 'rules':return f.rules==null?{}:{done:f.rules>0,text:f.rules?f.rules+'條規則':''};
+      case 'mcp':return f.mcp==null?{}:{done:f.mcp>0,text:f.mcp?f.mcp+'台可以用':''};
       case 'fleet':return f.fleet?{text:f.fleet.running+'件執行中'+(f.fleet.waiting?'・'+f.fleet.waiting+'件等你':''),hot:!!f.fleet.waiting}:{};
       case 'agent':return f.agent?{text:f.agent+'件待處理',hot:true}:{};
       case 'mdl':return f.models==null?{}:{done:f.models>0,text:f.models?f.models+'個模型':''};
       case 'usr':return f.identity===false?{done:null,skip:'這台沒有啟用帳號'}:f.users==null?{}:{done:f.users>1,text:f.users+'個帳號'};
+      case 'dir':return f.dirs==null?{}:{done:f.dirs>0,text:f.dirs?f.dirs+'個資料夾':''};
+      case 'ssh':return f.machines==null?{}:{done:f.machines>0,text:f.machines?f.machines+'台機器':''};
+      case 'plg':return f.plugins==null?{}:{done:f.plugins>0,text:f.plugins?f.plugins+'個啟用中':''};
+      case 'spk':return f.speech==null?{}:{done:f.speech>0,text:f.speech?f.speech+'項使用中':''};
       case 'ch':return f.channels==null?{}:{done:f.channels>0,text:f.channels?f.channels+'個頻道':''};
       case 'tls':return f.tls==null?{}:f.tls==='off'?{done:null,skip:'這台只開http'}:{done:f.tls==='ok',text:f.tls==='ok'?'正式憑證':'目前是暫用自簽'};
       case 'sec':return f.sec==null?{}:{done:f.sec==='pass',text:VERDICT[f.sec]||''};
@@ -6247,7 +7467,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       else if(x.done){r.state='done';r.label='已完成'+(x.text?'・'+x.text:'');}
       else{
         const need=(it.needs||[]).map(k=>out.find(o=>o.it.id===k)).find(o=>o&&o.state!=='done'&&o.state!=='skip');
-        if(need){r.state='blocked';r.label='還不能做：要先完成第'+need.n+'步';}
+        if(need){r.state='blocked';r.label=fill('還不能做：要先完成第%s步',need.n);}
         else if(!nowSet&&!it.optional){r.state='now';r.label='現在做這步'+(x.text?'・'+x.text:'');nowSet=true;}
         else{r.state='todo';r.label=(it.optional?'可略過・還沒做':'還沒做')+(x.text?'・'+x.text:'');}
       }
@@ -6258,13 +7478,13 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   const CHECK='<svg class="i ck" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
   function buildRail(){
     if(!area)return;
-    $('#rail-title').textContent=AREAS[area].label;
+    document.body.classList.toggle('area-work',area==='work');$('#rail-title').textContent=AREAS[area].label;
     const list=$('#rail-list');list.textContent='';let sep=false;
     resolve(area).forEach(r=>{
       if(r.it.extra&&!sep){sep=true;list.appendChild(h('li','rsep','其他'));}
       const li=h('li','ri');li.dataset.id=r.it.id;
       const b=h('button','rl-b');b.title=r.it.why;
-      const num=h('span','rl-n');num.innerHTML=CHECK;num.prepend(h('span','rl-d',r.n?String(r.n):''));
+      const num=h('span','rl-n');if(r.it.icon)num.appendChild(icon(r.it.icon));else{num.innerHTML=CHECK;num.prepend(h('span','rl-d',r.n?String(r.n):''));}
       const t=h('span','rl-t');t.append(h('b',null,r.it.title),h('span','rl-s',''));
       b.append(num,t);b.onclick=()=>{go(r.it.id);railSheet(false);};
       li.appendChild(b);list.appendChild(li);});
@@ -6303,7 +7523,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     const sig=rs.map(r=>r.it.id+r.state+r.label).join('|');if(panel.dataset.sig===sig)return;panel.dataset.sig=sig;
     panel.textContent='';const g=h('div','steps');
     rs.filter(r=>!r.it.extra).forEach(r=>{const st=h('button','step '+(r.state||''));
-      st.append(h('span','sn','第'+r.n+'步'),h('span','st',r.it.title),h('span','sw',r.it.why),h('span','ss',r.label));
+      st.append(h('span','sn',fill('第%s步',r.n)),h('span','st',r.it.title),h('span','sw',r.it.why),h('span','ss',r.label));
       st.onclick=()=>go(r.it.id);g.appendChild(st);});
     panel.appendChild(g);
   }
@@ -6343,13 +7563,17 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   function setFacts(part){let changed=false;for(const k in part){if(railFacts[k]!==part[k]){railFacts[k]=part[k];changed=true;}}if(changed){paintRail();deskTiles();}}
   async function loadAdminFacts(force){
     if(!admin||(!force&&Date.now()-adminFactsAt<30000))return;adminFactsAt=Date.now();
-    const [m,u,c,t,x]=await Promise.allSettled(['/api/model-providers','/api/users','/api/channels','/api/tls','/api/security-check'].map(p=>api(p)));
+    const [m,u,c,t,x,d,s,g,v]=await Promise.allSettled(['/api/model-providers','/api/users','/api/channels','/api/tls','/api/security-check','/api/folders','/api/machines','/api/plugins','/api/speech'].map(p=>api(p)));
     const part={};
     if(m.status==='fulfilled')part.models=m.value.models.length+m.value.file_models.length;
     if(u.status==='fulfilled')part.users=u.value.users.filter(x=>!x.disabled).length;
     if(c.status==='fulfilled')part.channels=c.value.channels.length+(c.value.config_telegram?1:0);
     if(t.status==='fulfilled')part.tls=!t.value.enabled?'off':(t.value.current&&!t.value.current.selfSigned?'ok':'self');
     if(x.status==='fulfilled')part.sec=x.value.verdict;
+    if(d.status==='fulfilled')part.dirs=d.value.all.length;
+    if(s.status==='fulfilled')part.machines=s.value.all.length;
+    if(g.status==='fulfilled')part.plugins=plgOn(g.value);
+    if(v.status==='fulfilled')part.speech=Object.values(v.value.offered).filter(Boolean).length;
     part.identity=!!(meta&&meta.identity);
     setFacts(part);
   }
@@ -6365,7 +7589,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   $('#btn-rail').onclick=()=>railSheet(!document.body.classList.contains('rail-open'));
   $('#rail-back').onclick=()=>railSheet(false);
   function railFold(fold){document.body.classList.toggle('rail-fold',fold);writeLS('xh-rail',fold?'fold':'');
-    $('#rail-fold').title=fold?'展開左側步驟':'收合左側步驟';$('#rail-fold').setAttribute('aria-label',$('#rail-fold').title);}
+    $('#rail-fold').title=fold?'展開左側':'收合左側';$('#rail-fold').setAttribute('aria-label',$('#rail-fold').title);}
   $('#rail-fold').onclick=()=>railFold(!document.body.classList.contains('rail-fold'));
   railFold(readLS('xh-rail')==='fold');
 
@@ -6373,20 +7597,22 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   let fleetTimer=null;
   function showView(name){
     const moved=view!==name;
-    view=name;['desk','chat','plans','fleet','admin','agent','team','group','rules'].forEach(k=>document.body.classList.toggle('view-'+k,k===name));
+    view=name;['desk','chat','plans','forge','fleet','admin','agent','team','group','rules','mcp'].forEach(k=>document.body.classList.toggle('view-'+k,k===name));
     const a=VIEW_AREA[name];if(name!=='admin')lastIn[a]=name;
     document.querySelectorAll('#areas .tab').forEach(t=>t.classList.toggle('on',t.dataset.area===a));
     if(a!==area){area=a;buildRail();}else paintRail();
     if(moved){const page=name==='chat'?null:document.getElementById(name==='group'?'groupnew':name);
       if(page){page.scrollTop=0;page.classList.remove('enter');void page.offsetWidth;page.classList.add('enter');setTimeout(()=>page.classList.remove('enter'),900);}}
     if(a==='admin')loadAdminFacts(false);
-    if(a==='team'){loadRules().then(r=>setFacts({rules:r.items.length}));}
+    if(a==='team'){loadRules().then(r=>setFacts({rules:r.items.length}));if(name!=='mcp')api('/api/mcp').then(mcpFacts).catch(()=>{});}
     if(name==='team')renderMates();
     if(name==='group')renderGroupForm();
     if(deskTimer){clearInterval(deskTimer);deskTimer=null;}
     if(name==='desk'){renderDesk();deskTimer=setInterval(()=>{if(!document.hidden&&!gateOn)renderDesk();},3000);}
+    if(name==='mcp')loadMcp();
     if(name==='rules'){$('#rule-form').textContent='';renderRules();}
     if(planTimer){clearInterval(planTimer);planTimer=null;}
+    if(name==='forge')openForge();
     if(name==='plans'){if(moved)$('#plan-form').textContent='';renderPlans();planTimer=setInterval(()=>{if(!document.hidden&&!gateOn)refreshPlans();},10000);}
     if(fleetTimer){clearInterval(fleetTimer);fleetTimer=null;}
     if(name==='fleet'){renderFleet();loadUsage();fleetTimer=setInterval(()=>{if(!document.hidden&&!gateOn)renderFleet();},2500);}
@@ -6400,14 +7626,14 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   async function renderFleet(){
     try{
       const f=await api('/api/fleet');const k=Object.assign({},f.summary);
-      (f.nodes||[]).forEach(n=>{const s=n.summary||{};['conversations','running','waiting','children','total_tokens'].forEach(key=>{k[key]=(k[key]||0)+(s[key]||0);});});
+      (f.nodes||[]).forEach(n=>{const s=n.summary||{};['conversations','running','waiting','children'].forEach(key=>{k[key]=(k[key]||0)+(s[key]||0);});});
       const nodesUp=(f.nodes||[]).filter(n=>n.ok).length,nodesAll=(f.nodes||[]).length;
       // Redrawn every 2.5 s: only what changed is touched, and the entrance animation
       // plays once per element -- rebuilding everything made the whole page jump.
       const kp=$('#kpis');
       heroTiles(kp,[{icon:'chat',hue:'blue',n:k.conversations,label:'件任務'},{icon:'work',hue:'green',n:k.running,label:'件執行中'},
-        {icon:'bell',hue:'red',n:k.waiting,label:'件等你回應',hot:k.waiting>0},{icon:'bot',hue:'violet',n:k.children,label:'個代理'},
-        {icon:'bolt',hue:'orange',n:fmtNum(k.total_tokens),label:'總tokens'}].concat(nodesAll?[{icon:'node',hue:'cyan',n:nodesUp+'/'+nodesAll,label:'個節點在線'}]:[]));
+        {icon:'bell',hue:'red',n:k.waiting,label:'件等你回應',hot:k.waiting>0},
+        nodesAll?{icon:'node',hue:'violet',n:nodesUp+'/'+nodesAll,label:'個節點在線'}:{icon:'bot',hue:'violet',n:k.children,label:'個代理'}]);
       const fc=$('#fleet-cnt');fc.hidden=!k.waiting;fc.textContent=k.waiting||'';setFacts({fleet:{running:k.running||0,waiting:k.waiting||0}});
       const lh=$('#local-head'),head='本機：'+f.node+'|v'+f.version+'・'+f.model;
       if(lh.dataset.sig!==head){lh.dataset.sig=head;lh.textContent='';lh.append(h('h2',null,'本機：'+f.node),h('span','m','v'+f.version+'・'+f.model));}
@@ -6427,7 +7653,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     // Keyed by conversation: unchanged cards stay put (a card being typed into is never replaced),
     // a card whose only change is the running time just updates that number.
     const seen=new Set();
-    grid.querySelectorAll(':scope > .empty').forEach(e=>e.remove());
+    if(items.length||!emptyText)grid.querySelectorAll(':scope > .empty').forEach(e=>e.remove());
     items.forEach((it,i)=>{const key=it.id;seen.add(key);const sig=JSON.stringify(Object.assign({},it,{elapsed:null,last_activity:null}));
       let el=grid.querySelector(':scope > [data-key="'+CSS.escape(key)+'"]');
       if(el&&el.dataset.sig!==sig&&!el.contains(document.activeElement)){const fresh=card(it,node);fresh.dataset.key=key;fresh.dataset.sig=sig;el.replaceWith(fresh);el=fresh;}
@@ -6594,7 +7820,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     token=null;saveToken();location.reload();
   };
 
-  const APPROVAL_TEXT={prompt:'有副作用的動作會先問你',auto:'自動核准所有動作'};
+  const APPROVAL_TEXT={prompt:'手動：每個動作先問你',review:'自動：收不回來的事才問你',auto:'自動：所有動作都不問你'};
   function applyMeta(m){
     meta=m;
     $('#model-name').textContent=m.model;$('#modelchip').title='模型'+m.model+'・'+m.base_url;
@@ -6602,8 +7828,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     $('#menu-sandbox').textContent=m.sandbox||'未啟用';
     $('#menu-approval').textContent=APPROVAL_TEXT[m.approval]||m.approval;
     $('#menu-node').textContent=(m.node||'-')+'・v'+m.version;
-    $('#modepill').textContent=APPROVAL_TEXT[m.approval]||('審批：'+m.approval);
-    $('#hero-eyebrow').textContent='xHarness・'+(m.node||'本機');
+    fillAccess();
     $('#hero-sub').textContent=m.approval==='auto'?'目前設定為自動核准：代理改東西之前不會先問你。':'';$('#hero-sub').hidden=m.approval!=='auto';
     me=m.user;admin=!!m.admin;
     tlsBar(m.tls);
@@ -6612,7 +7837,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       $('#who-initial').textContent=(me.display||me.name).trim().charAt(0);
       $('#menu-name').textContent=me.display;
       $('#menu-role').textContent=me.role==='admin'?'管理者':'一般使用者';
-      $('#btn-logout').hidden=false;
+      $('#btn-logout').hidden=$('#btn-devices').hidden=false;
     }
     $('#nav-admin').hidden=!admin;
     if(admin)api('/api/superagent').then(agBadge).catch(()=>{});
@@ -6692,8 +7917,8 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       steps.forEach((x,i)=>{
         const blocked=x.need&&!steps[x.need-1].done;
         const b=h('button','step '+(x.done?'done':blocked?'blocked':i===next?'now':x.opt?'skip':''));b.type='button';
-        b.append(h('span','sn','第'+(i+1)+'步'),h('span','st',x.t),h('span','sw',x.bad||x.w),
-          h('span','ss',x.done?'已完成':blocked?'要先完成第'+x.need+'步':i===next?'現在做這步':x.opt?'可略過':'未完成'));
+        b.append(h('span','sn',fill('第%s步',(i+1))),h('span','st',x.t),h('span','sw',x.bad||x.w),
+          h('span','ss',x.done?'已完成':blocked?fill('要先完成第%s步',x.need):i===next?'現在做這步':x.opt?'可略過':'未完成'));
         b.onclick=()=>agShow('settings');g.appendChild(b);
       });
       box.appendChild(g);
@@ -6818,7 +8043,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   function admShow(which){
     admTab=which;ADM.forEach(k=>{$('#adm-'+k).hidden=(k!==which);});
     const r=resolve('admin').find(x=>x.it.id===which);
-    if(r){$('#adm-eb').textContent=r.n?'管理・第'+r.n+'步':'管理';$('#adm-h1').textContent=r.it.title;$('#adm-p').textContent=r.it.why;}
+    if(r){$('#adm-eb').textContent=r.n?fill('管理・第%s步',r.n):'管理';$('#adm-h1').textContent=r.it.title;$('#adm-p').textContent=r.it.why;}
     paintRail();
     if(which==='mdl')loadModelAdmin();
     if(which==='sec')loadSecurity();
@@ -6826,6 +8051,10 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     if(which==='rep')loadReport();
     if(which==='usr')loadUsers();
     if(which==='ch')loadChannels();
+    if(which==='dir'){closeDirForm();loadDirs();}
+    if(which==='ssh'){sshForm();loadMachines();}
+    if(which==='plg')plgShow('mine');
+    if(which==='spk')loadSpeechAdmin();
   }
   function checkRow(state,label,title,detail,fix){
     const row=h('div','chk');row.append(h('span','st '+state,label));
@@ -6837,7 +8066,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     const bar=$('#tlsbar');
     if(!t||!(t.level==='urgent'||t.level==='expired')){bar.hidden=true;return;}
     bar.textContent='';bar.className='tlsbar'+(t.level==='expired'?' bad':'');
-    bar.append(h('b',null,t.level==='expired'?'HTTPS憑證已過期':'HTTPS憑證剩'+t.daysLeft+'天'),
+    bar.append(h('b',null,t.level==='expired'?'HTTPS憑證已過期':fill('HTTPS憑證剩%s天',t.daysLeft)),
       h('span',null,t.level==='expired'?t.validToTaipei+'（台北時間）過期，使用者連線會看到憑證錯誤。':t.validToTaipei+'（台北時間）到期，請向憑證廠商續約後上傳。'));
     const fix=h('button','btn sm primary','去換憑證');fix.onclick=()=>go('tls');
     bar.appendChild(fix);bar.hidden=false;
@@ -6860,8 +8089,8 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     steps.forEach((x,i)=>{
       const blocked=x.need&&!steps[x.need-1].done;
       const b=h('button','step '+(x.done?'done':blocked?'blocked':i===next?'now':''));b.type='button';
-      b.append(h('span','sn','第'+(i+1)+'步'),h('span','st',x.t),h('span','sw',x.w),
-        h('span','ss',x.done?'已完成':blocked?'要先完成第'+x.need+'步':i===next?'現在做這步':'未完成'));
+      b.append(h('span','sn',fill('第%s步',(i+1))),h('span','st',x.t),h('span','sw',x.w),
+        h('span','ss',x.done?'已完成':blocked?fill('要先完成第%s步',x.need):i===next?'現在做這步':'未完成'));
       b.onclick=()=>tlsShow(x.pane);g.appendChild(b);
     });
     box.appendChild(g);
@@ -6876,7 +8105,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     kv('來源',c.source==='imported'?(c.selfSigned?'已匯入（自簽）':'已匯入'):'暫用自簽（瀏覽器會警告）');
     kv('網址涵蓋',[...c.dns,...c.ips].join('、')||'無');
     kv('發行者',c.issuer);
-    kv('到期（台北時間）',(c.daysLeft<0?'已過期':'剩'+c.daysLeft+'天')+'\n'+c.validToTaipei);
+    kv('到期（台北時間）',(c.daysLeft<0?'已過期':fill('剩%s天',c.daysLeft))+'\n'+c.validToTaipei);
     kv('指紋（SHA-256前16碼）',c.fingerprint256.replace(/:/g,'').slice(0,16),true);
     kv('HSTS',c.hsts?'已開啟':'未開啟');
   }
@@ -6995,7 +8224,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     const bs=h('button','btn','重產暫用自簽');
     bs.onclick=async()=>{
       try{const r=await api('/api/tls/bootstrap',{method:'POST',body:{}});toast(r.message);tlsRender(r);}
-      catch(e){if(/正式憑證/.test(e.message)&&confirm(e.message)){tlsAct('bootstrap',{confirm:true},bs);}else toast(e.message,true);}
+      catch(e){if(e.confirm&&confirm(e.message)){tlsAct('bootstrap',{confirm:true},bs);}else toast(e.message,true);}
     };
     a2.append(rb,bs);f.appendChild(a2);
     const hist=tlsData.history||[];
@@ -7039,7 +8268,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
         repCard('設備',String(d.machines.configured_nodes)+'個節點',d.machines.unreachable.length?('連不上'+d.machines.unreachable.join('、')):'全部可連線'),
         repCard('對外串接',d.outbound.unsafe.length?'有缺口':'無缺口',d.outbound.unsafe.length?d.outbound.unsafe.join('、'):'沙箱、身分、對外連線皆符合建議'),
         repCard('健康與治理',String(d.health.issues.length)+'項待處理',d.health.errors+'次失敗・'+d.health.failed_signins+'次登入失敗'),
-        repCard('HTTPS憑證',d.tls?(d.tls.daysLeft<0?'已過期':'剩'+d.tls.daysLeft+'天'):'只有http',
+        repCard('HTTPS憑證',d.tls?(d.tls.daysLeft<0?'已過期':fill('剩%s天',d.tls.daysLeft)):'只有http',
           d.tls?((d.tls.selfSigned?'暫用自簽，待換正式憑證・':d.tls.issuer+'簽發・')+d.tls.validToTaipei+'（台北時間）到期'):'登入密碼以明文傳送，待改善'));
       const hd=h('div','sect');hd.appendChild(h('h2',null,'用量前幾名'));detail.appendChild(hd);
       const table=h('table','tbl'),hr=h('tr');['使用者','任務','tokens','工具呼叫'].forEach(t=>hr.appendChild(h('th',null,t)));table.appendChild(hr);
@@ -7279,6 +8508,169 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   }
   $('#ch-add').onclick=()=>openChForm(null);
 
+  // ---- external tools (MCP) --------------------------------------------------------------
+  let mcpData=null;
+  const MCP_AUTH={none:'不用登入',token:'共用一把金鑰',oauth:'每個人各自登入'};
+  const mcpPost=body=>api('/api/mcp',{method:'POST',body});
+  function mcpFacts(d){const on=d.servers.filter(x=>x.enabled);
+    setFacts({mcp:on.filter(x=>x.auth!=='oauth'||x.signed_in).length});}
+  async function loadMcp(){
+    try{mcpData=await api('/api/mcp');}catch(e){$('#mcp-list').textContent='讀取失敗：'+e.message;return;}
+    mcpFacts(mcpData);renderMcp();
+  }
+  async function mcpAct(body,done){
+    try{await mcpPost(body);toast(done);}catch(e){toast(e.message,true);}
+    await loadMcp();
+  }
+  function renderMcp(){
+    const d=mcpData,list=$('#mcp-list'),alerts=$('#mcp-alerts');list.textContent='';alerts.textContent='';
+    $('#mcp-add').hidden=$('#mcp-import').hidden=!d.admin;$('#mcp-add').disabled=!d.encryption;
+    if(d.admin&&!d.encryption)alerts.appendChild(checkRow('fail','必修','這台伺服器缺少加密套件','沒有它就無法安全保存金鑰與登入，所以先不開放新增。',
+      '修法：在執行xharness的環境執行pip install cryptography，然後重新啟動xharness。'));
+    if(!d.servers.length){
+      const e=h('div','empty');
+      e.append(h('b',null,'還沒有外部工具'),document.createTextNode(d.admin?'按「新增伺服器」貼上MCP伺服器的網址；在Claude Code、Codex或Cursor設定過的，按「匯入設定」搬過來。'
+        :'請管理者在這一頁加入MCP伺服器，加好後你就能在這裡登入。'));
+      list.appendChild(e);
+    }
+    d.servers.forEach(x=>list.appendChild(mcpCard(x)));
+    const shelf=$('#mcp-offers'),rest=d.connectors.filter(c=>!c.added);shelf.textContent='';$('#mcp-shelf').hidden=!rest.length||!d.encryption;
+    rest.forEach(c=>{const r=h('div','sv'),w=h('div'),b=h('button','btn sm','加入');w.append(h('b',null,c.label),h('span',null,c.about));b.setAttribute('aria-label','加入'+c.label);
+      b.onclick=()=>addConnector(c,b);r.append(w,b);shelf.appendChild(r);});
+  }
+  async function addConnector(c,b){
+    if(c.auth==='token'){openMcpForm(null,c);return;}
+    if(!await askConfirm('加入'+c.label+'？','這是外部服務：助理用它的工具時，查詢內容會送到對方。'+c.how,'加入'))return;
+    b.disabled=true;try{await mcpPost({action:'connect',name:c.id});toast(c.auth==='oauth'?'已加入'+c.label+'，按「登入」就能用':'已加入'+c.label+'，新開的交談就能用');}catch(e){toast(e.message,true);}
+    await loadMcp();
+  }
+  function mcpCard(x){
+    const d=mcpData,card=h('div','chcard'+(x.enabled?'':' off')),hd=h('div','hd'),needs=x.auth==='oauth'&&!x.signed_in;
+    hd.append(h('h3',null,x.label),h('span','pill '+(!x.enabled?'skipped':needs?'waiting':'idle'),!x.enabled?'已停用':needs?'等你登入':'可以用'));
+    card.appendChild(hd);
+    if(x.where)card.appendChild(h('div','ln',x.transport==='http'?x.where:'在這台伺服器執行：'+x.where));
+    card.appendChild(h('div','ln','登入方式：'+(MCP_AUTH[x.auth]||x.auth)+(d.admin&&x.auth==='token'&&!x.key_set?'（還沒填金鑰）':'')+(d.admin&&x.people?'，'+x.people+'人已登入':'')));
+    if(x.external)card.appendChild(h('div','ln','這是外部服務：交給它的內容會離開公司網路。'));
+    if(x.signed_in&&x.signed_in_at)card.appendChild(h('div','ln','你在'+fmtTaipei(x.signed_in_at)+'登入'));
+    const last=x.last_test;
+    if(last)card.appendChild(h('div','ln'+(last.ok?'':' bad'),'最近一次試連'+(last.ok?'成功，有'+last.tools+'個工具':'失敗：'+last.detail)+'，'+fmtTaipei(last.at)));
+    const out=h('div','mcptools');out.hidden=true;card.appendChild(out);
+    const acts=h('div','acts'),btn=(text,cls,fn)=>{const b=h('button','btn sm '+cls,text);b.onclick=()=>fn(b);acts.appendChild(b);};
+    if(x.enabled&&needs)btn('登入','primary',b=>mcpSignIn(x,b));
+    if(x.auth==='oauth'&&x.signed_in)btn('登出','quiet',async()=>{if(await askConfirm('登出'+x.label+'？','你的登入會從這台伺服器刪掉，之後新開的交談不能再用它的工具。','登出'))mcpAct({action:'signout',name:x.name},'已登出'+x.label);});
+    if(d.admin){
+      if(x.enabled&&!needs)btn('試連','',async b=>{
+        b.disabled=true;b.textContent='連線中…';
+        try{const r=await mcpPost({action:'test',name:x.name});out.textContent='';
+          r.tools.forEach(t=>{const n=h('div','t');n.append(h('b',null,t.name),document.createTextNode((t.read_only?'（唯讀）':'')+(t.description?'　'+t.description:'')));out.appendChild(n);});
+          out.hidden=!r.tools.length;toast(x.label+'接得通，有'+r.tools.length+'個工具');}
+        catch(e){toast('接不通：'+e.message,true);await loadMcp();return;}
+        b.disabled=false;b.textContent='試連';});
+      if(x.source==='page'){
+        btn('編輯','quiet',()=>openMcpForm(x));
+        btn(x.enabled?'停用':'啟用','quiet',()=>mcpAct({action:x.enabled?'disable':'enable',name:x.name},(x.enabled?'已停用':'已啟用')+x.label));
+        btn('刪除','quiet',async()=>{if(await askConfirm('刪除「'+x.label+'」？','金鑰與所有人的登入會一起刪掉，新開的交談不能再用它的工具。','刪除'))mcpAct({action:'delete',name:x.name},'已刪除'+x.label);});
+      }else acts.appendChild(h('span','m','由xharness.toml設定，網頁上只能看'));
+    }
+    if(acts.childNodes.length)card.appendChild(acts);
+    return card;
+  }
+  async function mcpSignIn(x,b){
+    b.disabled=true;b.textContent='準備登入…';
+    try{location.href=(await mcpPost({action:'signin',name:x.name,origin:location.origin})).url;}
+    catch(e){toast(e.message,true);b.disabled=false;b.textContent='登入';}
+  }
+  // Back from the other site's sign-in: the code leaves the address bar before anything else happens.
+  let mcpReturn=null;
+  function takeMcpReturn(){
+    if(location.pathname!=='/mcp/callback')return;
+    const q=new URLSearchParams(location.search);mcpReturn={};
+    ['state','code','iss','error'].forEach(k=>{if(q.get(k))mcpReturn[k]=q.get(k);});
+    history.replaceState(null,'','/');
+    try{sessionStorage.setItem('xh-mcp-return',JSON.stringify(mcpReturn));}catch(e){}
+  }
+  async function finishMcpReturn(){
+    // Signing in to xHarness itself reloads the page, so the answer waits in this tab.
+    try{mcpReturn=mcpReturn||JSON.parse(sessionStorage.getItem('xh-mcp-return')||'null');sessionStorage.removeItem('xh-mcp-return');}catch(e){}
+    if(!mcpReturn)return;
+    const answer=mcpReturn;mcpReturn=null;
+    try{const r=await mcpPost(Object.assign({action:'finish'},answer));toast('已登入'+r.name+'，新開的交談就能用它的工具');}catch(e){toast(e.message,true);}
+    go('mcp');
+  }
+  function closeMcpForm(){const f=$('#mcp-form');f.hidden=true;f.textContent='';}
+  function mcpFormRow(form){return (label,input,hint)=>{
+    const r=h('div','chrow'),l=h('label',null,label),w=h('div');if(input.id)l.htmlFor=input.id;
+    w.appendChild(input);if(hint)w.appendChild(h('div','chhint',hint));r.append(l,w);form.appendChild(r);return input;};}
+  function openMcpForm(x,ready){
+    const f=$('#mcp-form');f.textContent='';f.hidden=false;
+    f.appendChild(h('h3',null,x?'編輯「'+x.label+'」':'新增MCP伺服器'));
+    const form=document.createElement('form');form.autocomplete='off';const row=mcpFormRow(form);
+    const field=(tag,props)=>Object.assign(h(tag,'field'),props);
+    const url=row('網址',field('input',{id:'mcf-url',value:x?x.where:'',placeholder:'https://mcp.example.com/mcp',inputMode:'url',spellcheck:false}),'對方說明文件裡的MCP網址。公司以外的服務一定要用https。');
+    const name=x?null:row('代號',field('input',{id:'mcf-name',maxLength:40,placeholder:'github',spellcheck:false}),'英文小寫、數字與連字號；工具名稱會以它開頭，之後不能改。');
+    const label=row('顯示名稱',field('input',{id:'mcf-label',value:x?x.label:'',maxLength:60,placeholder:'GitHub'}));
+    const auth=row('登入方式',field('select',{id:'mcf-auth'}),'對方支援登入時選「每個人各自登入」，做的事會記在本人名下，權限也照本人的。');
+    Object.entries(MCP_AUTH).forEach(([k,t])=>{const o=h('option',null,t);o.value=k;auth.appendChild(o);});auth.value=x?x.auth:'none';
+    let asked=!!(x||ready);if(ready){url.value=ready.url;name.value=ready.id;label.value=ready.label;auth.value=ready.auth;}auth.addEventListener('change',()=>{asked=true;show();});
+    const token=row('金鑰',field('input',{id:'mcf-token',type:'password',autocomplete:'new-password',placeholder:x&&x.key_set?'已加密保存；留空表示不變':'貼上金鑰'}),'加密保存，之後不再顯示。所有人共用，請用權限最小的那一把。');
+    const more=document.createElement('details');more.append(h('summary',null,'進階設定'));form.appendChild(more);const mrow=mcpFormRow(more);
+    const heads=mrow('額外標頭',field('textarea',{id:'mcf-headers',rows:2,spellcheck:false,placeholder:x&&x.headers.length?'已有'+x.headers.join('、')+'；留空表示不變':'X-Api-Key: …'}),'一行一個「名稱: 內容」，加密保存。填了就整組換掉。');
+    const cid=mrow('Client ID',field('input',{id:'mcf-cid',value:x?x.client_id:'',spellcheck:false}),'各自登入時，對方不支援自動登記才要填。');
+    const csec=mrow('Client secret',field('input',{id:'mcf-csec',type:'password',autocomplete:'new-password',placeholder:x&&x.client_id?'留空表示不變':''}));
+    const wait=mrow('最多等幾秒',field('input',{id:'mcf-wait',type:'number',min:5,max:600,value:x&&x.timeout_seconds?x.timeout_seconds:60}));
+    const ca=mrow('對方的CA憑證',field('textarea',{id:'mcf-ca',rows:3,spellcheck:false,placeholder:'-----BEGIN CERTIFICATE-----',value:x?x.ca_pem:''}),'只有對方用自建CA才要填，連線照樣驗證對方。');
+    function show(){const o=auth.value==='oauth';token.closest('.chrow').hidden=auth.value!=='token';cid.closest('.chrow').hidden=csec.closest('.chrow').hidden=!o;}
+    show();
+    url.addEventListener('change',async()=>{
+      if(asked||!url.value.trim())return;
+      try{const r=await mcpPost({action:'check',server:{url:url.value.trim(),ca_pem:ca.value}});if(!asked&&r.sign_in){auth.value='oauth';show();toast('這台伺服器支援登入，已改成「每個人各自登入」');}}catch(e){}
+    });
+    const err=h('div','err');form.appendChild(err);
+    const acts=h('div','acts'),cancel=h('button','btn quiet','取消'),save=h('button','btn primary',x?'儲存':'新增');
+    cancel.type='button';save.type='submit';cancel.onclick=closeMcpForm;acts.append(cancel,save);form.appendChild(acts);
+    form.addEventListener('submit',async e=>{
+      e.preventDefault();err.textContent='';
+      const headers={};
+      for(const line of heads.value.split('\n').map(t=>t.trim()).filter(Boolean)){const i=line.indexOf(':');
+        if(i<1){err.textContent='額外標頭要寫成「名稱: 內容」，一行一個。';return;}headers[line.slice(0,i).trim()]=line.slice(i+1).trim();}
+      const body={action:x?'update':'create',name:x?x.name:name.value.trim().toLowerCase(),server:{url:url.value.trim(),label:label.value.trim(),auth:auth.value,
+        timeout_seconds:wait.value,ca_pem:ca.value,client_id:cid.value.trim()}};
+      if(token.value.trim())body.token=token.value.trim();
+      if(csec.value.trim())body.server.client_secret=csec.value.trim();
+      if(Object.keys(headers).length)body.headers=headers;
+      save.disabled=true;
+      try{await mcpPost(body);closeMcpForm();toast(x?'已儲存':auth.value==='oauth'?'已新增，按「登入」就能用':'已新增，按「試連」確認接得通');await loadMcp();}
+      catch(e2){err.textContent=e2.message;save.disabled=false;}
+    });
+    imeGuard([url,label,token,cid,csec,wait].concat(name?[name]:[]));
+    if(ready)f.appendChild(h('div','chhint',ready.how));
+    f.appendChild(form);(ready?token:url).focus({preventScroll:true});f.scrollIntoView({behavior:'smooth',block:'nearest'});
+  }
+  function openMcpImport(){
+    const f=$('#mcp-form');f.textContent='';f.hidden=false;
+    f.append(h('h3',null,'匯入設定'),h('div','chhint','貼上其他程式的MCP設定（JSON或TOML），或直接讀這台伺服器上找到的設定檔。先列出來讓你挑，不會直接加入。'));
+    const text=Object.assign(h('textarea','field'),{rows:5,spellcheck:false,placeholder:'{"mcpServers": {…}}'});text.setAttribute('aria-label','要匯入的設定');
+    text.style.width='100%';const out=h('div'),err=h('div','err'),acts=h('div','acts');
+    const look=async from=>{
+      err.textContent='';out.textContent='';
+      let r;try{r=await mcpPost(Object.assign({action:'import'},from));}catch(e){err.textContent=e.message;return;}
+      if(!r.found.length){err.textContent='裡面沒有MCP伺服器。';return;}
+      const boxes=r.found.map(x=>{const l=h('label','chinc'),cb=document.createElement('input');cb.type='checkbox';cb.value=x.name;cb.checked=!x.problem;cb.disabled=!!x.problem;
+        l.append(cb,document.createTextNode(x.name+'　'+x.where+(x.headers.length?'　含標頭'+x.headers.join('、'):'')+(x.problem?'　'+x.problem:'')));out.appendChild(l);return cb;});
+      const b=h('button','btn sm primary','加入勾選的');b.type='button';b.style.marginTop='10px';
+      b.onclick=async()=>{const pick=boxes.filter(c=>c.checked).map(c=>c.value);if(!pick.length){err.textContent='還沒有勾選。';return;}
+        b.disabled=true;try{const a=await mcpPost(Object.assign({action:'import',pick},from));closeMcpForm();toast('已加入'+a.added.length+'台');await loadMcp();}catch(e){err.textContent=e.message;b.disabled=false;}};
+      if(boxes.some(c=>!c.disabled))out.appendChild(b);
+    };
+    const cancel=h('button','btn quiet','取消'),read=h('button','btn primary','讀取貼上的設定');
+    cancel.onclick=closeMcpForm;read.onclick=()=>{if(text.value.trim())look({text:text.value});else err.textContent='請先貼上設定。';};
+    acts.appendChild(cancel);
+    mcpData.sources.forEach(x=>{const b=h('button','btn','讀取'+x.label);b.onclick=()=>look({source:x.source});acts.appendChild(b);});
+    acts.appendChild(read);f.append(text,out,err,acts);text.focus({preventScroll:true});
+  }
+  $('#mcp-add').onclick=()=>openMcpForm(null);
+  $('#mcp-import').onclick=openMcpImport;
+
   // ---- models (admin) -------------------------------------------------------------------
   let mdData=null,mdEditing=null;
   const WHERE_LABEL={local:'本機',private:'私有雲',public:'雲端'};
@@ -7307,8 +8699,8 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     });
     if(d.routed&&d.models.some(m=>!d.routed.includes(m.name)))alerts.appendChild(checkRow('warn','注意','這台開著自動路由',
       '自動路由只在設定檔 [routing.models] 列出的模型之間挑選（目前是'+d.routed.join('、')+'），所以本頁加入、沒列在裡面的模型使用者還選不到。',
-      '要讓它參與路由，請主機管理者在設定檔加上 [routing.models.<代號>]（標明位置、能力與成本）後重新啟動。'));
-    renderPolicy();
+      '要讓它參與路由，請主機管理者在設定檔加上 [routing.models.代號]（標明位置、能力與成本）後重新啟動。'));
+    renderPolicy();renderAux();
     if(!d.models.length){
       const e=h('div','empty');
       e.append(h('b',null,'還沒有從網頁加入的模型'),document.createTextNode('按「加入模型」選地端服務（llama.cpp、vLLM、xStudio…）或雲端廠商；加入後會自動問一題確認接得通。'));
@@ -7330,6 +8722,19 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       });
       file.appendChild(g);
     }
+  }
+  const AUX_WHY={title:'交談開始後取一個名字，小模型就夠用。',compaction:'交談太長時整理前文；要讀得長、記得準的模型。',
+    review:'「自動」時判斷每個動作能不能做；選判斷力好的模型。'};
+  function renderAux(){
+    const box=$('#md-aux');box.textContent='';
+    box.append(h('h3',null,'雜務用哪個模型'),h('div','chhint','這些小事可以交給別的模型，不必排隊等寫程式的那一個。改了馬上生效，進行中的交談也一樣。'));
+    mdData.auxiliary.forEach(x=>{
+      const row=h('div','auxrow'),l=h('label',null,x.label),sel=h('select','field');sel.id='aux-'+x.slot;l.htmlFor=sel.id;
+      const add=(v,t)=>{const o=h('option',null,t);o.value=v;sel.appendChild(o);};
+      add('','跟著交談的模型');mdData.usable.forEach(n=>add(n,n));if(x.model&&!mdData.usable.includes(x.model))add(x.model,x.model+'（目前不能用）');
+      sel.value=x.model;sel.disabled=x.locked;
+      sel.onchange=()=>mdAct({action:'auxiliary',slot:x.slot,name:sel.value},x.label+'改用'+(sel.value||'交談的模型'));
+      row.append(l,sel,h('span','m',x.locked?'由設定檔[auxiliary]決定':AUX_WHY[x.slot]||''));box.appendChild(row);});
   }
   function renderPolicy(){
     const st=mdData.settings,box=$('#md-policy');box.textContent='';
@@ -7524,6 +8929,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   }
   $('#md-add').onclick=()=>openMdForm(null);
 
+/*workbench.js*/
   // ---- menus and keys -------------------------------------------------------------------
   const whoMenu=$('#who-menu');
   $('#btn-who').onclick=e=>{
@@ -7537,9 +8943,9 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     if(e.key!=='Escape')return;
     if($('#dlg').classList.contains('on')){$('#dlg-no').click();return;}
     if(whoMenu.classList.contains('open')){whoMenu.classList.remove('open');return;}
-    if(document.body.classList.contains('review-open')){closeReview();return;}
-    if(document.body.classList.contains('drawer-open')){closeDrawer();return;}
-    if(document.body.classList.contains('rail-open'))railSheet(false);
+    if($('#plus-menu').classList.contains('open')){plusMenu(false);return;}
+    if(document.body.classList.contains('rail-open')){railSheet(false);return;}
+    if(innerWidth<1280&&document.body.classList.contains('review-open')&&!e.target.closest('.xterm'))closeReview();
   });
   setInterval(()=>{if(!document.hidden&&!gateOn)refreshTasks();},5000);
 
@@ -7547,16 +8953,19 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     // The saved credential must be loaded before any request goes out: the desk
     // view polls as soon as it is shown, and a request without the token gets a
     // 401 that clears the stored token and brings the gate straight back.
-    loadToken();
+    loadToken();takeMcpReturn();
+    const pair=location.hash.match(/^#pair=([\w-]+)$/);
+    if(pair){history.replaceState(null,'',location.pathname);await phoneSide(pair[1]);}
     showView(HOME());
     setState('idle');renderChanges();autosize();
     // With no saved token the HttpOnly sign-in cookie carries this request, so the session resumes without the gate.
     try{applyMeta(await api('/api/meta'));}
     catch(e){if(!gateOn)addError(e.message);return;}
-    loadFiles();   // also decides whether the attach button is shown
-    refreshTasks(true);loadMates();loadModels();if(view==='desk')renderDesk();
+    loadFiles();   // also learns whether uploads are possible
+    loadVoice();countReviews();refreshTasks(true);loadMates();loadModels();loadOpened('folders');loadOpened('machines');if(view==='desk')renderDesk();
     try{commands=await api('/api/commands');}catch(e){}
-    input.focus();
+    await finishMcpReturn();
+    if(view!=='mcp')input.focus();
     // A page left open across an upgrade keeps running the old interface: say so once, with a reload button.
     const loaded=meta.version;let told=false;
     setInterval(async()=>{if(told||document.hidden||gateOn)return;
@@ -7570,3 +8979,5 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
 </body>
 </html>
 """
+for _name in ("workbench.css", "workbench.js"):
+    INDEX_HTML = INDEX_HTML.replace(f"/*{_name}*/\n", workroutes.asset(_name).decode("utf-8"))

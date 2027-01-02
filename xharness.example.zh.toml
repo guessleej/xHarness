@@ -5,8 +5,9 @@
 
 default_provider = "local"
 
-# "prompt" | "auto" — 有副作用的工具（bash、write、edit）動手前是否先詢問。
-approval = "prompt"
+# "prompt" | "review" | "auto"：有副作用的工具（bash、write、edit）動手前怎麼核准。
+# prompt＝手動，每次問人；review＝自動，直接做到有答案，收不回來的事才問人；auto＝完全不問人。
+approval = "review"
 
 max_turns = 40
 
@@ -66,6 +67,7 @@ model = "your-model-id"
 # 選配內建工具。
 # [tools]
 # webfetch = false       # true 啟用 webfetch 工具（對外連線，走審批）
+# run_code = false       # true讓模型寫一支程式一次呼叫多個工具；程式裡每個呼叫仍各自走審批
 # browser = "http://127.0.0.1:9377"   # 地端 camofox 位址；設了就多 web_search／browser_open 兩個工具
 # browser_approval = true              # false 讓這兩個工具不走審批（瀏覽器已在節點自己的機器上）
 # desktop_control = false              # true 讓模型看這台電腦的畫面、操作滑鼠鍵盤（desktop_look／desktop_act，macOS 與 Windows）
@@ -88,6 +90,15 @@ model = "your-model-id"
 # args = ["-y", "@modelcontextprotocol/server-filesystem", "/data"]
 # env = { KEY = "value" }
 # timeout_seconds = 60
+#
+# 遠端MCP server（Streamable HTTP）。公司以外的一律要https。也可以在網頁「團隊」的「接外部工具」加入。
+# [mcp.servers.notion]
+# url = "https://mcp.notion.com/mcp"
+# auth = "oauth"                 # 每個人在網頁上各自登入；命令列用xharness mcp login notion
+# [mcp.servers.erp]
+# url = "https://erp.example.com/mcp"
+# token_env = "ERP_MCP_TOKEN"    # 放權杖的環境變數名稱，不要把權杖寫在這裡
+# ca_file = "/etc/ssl/erp-ca.pem"   # 對方用自建CA時
 
 # 使用者插件：一個 Python 檔，模組層級曝露 `plugin = Plugin(...)`。
 # [[plugins]]
@@ -187,8 +198,30 @@ model = "your-model-id"
 # threshold = 0.8
 # [sessions]
 # auto_title = true            # 第一個任務完成後，由這段對話的模型寫一個短標題
+# auto_resume = true           # 服務重開後自動接著做被中斷的工作（最多兩次）；false改由人按「接著做」
+# [[folders]]                  # 交談可以加用的資料夾；也能在網頁「管理 > 開放資料夾」設定
+# name = "案件資料"
+# path = "/srv/share/cases"
+# write = false                # true才能新增、修改、刪除裡面的檔案
+# users = ["amy"]              # 不寫就是所有人
+# [[machines]]                 # 交談可以用SSH連過去的機器；也能在網頁「管理 > 連上其他機器」設定
+# name = "測試主機"
+# host = "deploy@192.168.1.20" # 或~/.ssh/config裡的名稱；用執行xHarness的帳號的SSH金鑰登入
+# dir = "/srv/app"             # 讀寫檔案只限這裡面
+# run = false                  # true才能改檔案、執行指令
+# users = ["amy"]              # 不寫就是所有人
+# [plugin_store]
+# web_code = false             # true讓管理者可以在網頁上啟用含程式的外掛
+# [plugin_store.settings.my-plugin]       # 交給這個代號的外掛的設定
 # [web]
 # model_switch = true          # 使用者可以切換對話的模型（各層級可用 providers = [...] 限制）
+# approval_modes = ["prompt", "review"]   # 每段交談可以選的核准方式；["prompt", "auto"]＝「自動」完全不問人；三個都寫會多出「全部放行」
+
+# 雜務各自指定模型；沒寫的跟著交談的模型。
+# [auxiliary]
+# title = "small"          # 替交談取名
+# compaction = "local"     # 整理太長的交談
+# review = "local"         # 自動審查
 
 # ── 看圖、背景工作、終端機 ──────────────────────────────────
 # 看得懂圖的供應端設 vision = true。純文字模型可以指定一個會看圖的模型，先把圖轉成文字描述。
@@ -203,6 +236,9 @@ model = "your-model-id"
 # max_seconds = 7200           # 單一背景工作最長幾秒
 # [tools]
 # terminal = true              # 一直開著的 shell
+# [terminal]                   # 網頁上的終端機，只給管理者；等於用執行xHarness的帳號登入這台機器
+# enabled = false
+# shell = "/bin/bash"          # 不填就用這個帳號預設的shell
 
 # ── Hooks、語言伺服器 ───────────────────────────────────────
 # Claude Code 的 hook 協定。只能在這裡設定：專案本身不能註冊 hook。

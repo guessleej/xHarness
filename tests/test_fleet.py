@@ -1,6 +1,7 @@
 import io
 import json
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -138,6 +139,9 @@ def test_hub_aggregates_node_and_forwards_stop(two_servers):
     assert status == 200 and payload["ok"] is True
     status, payload = hub_client.request("POST", f"/api/nodes/nope/conversations/{conv['id']}/stop", body={})
     assert status == 404
+    deadline = time.time() + 5      # the turn closes its books after the stop is acknowledged
+    while time.time() < deadline and hub_client.request("GET", "/api/fleet")[1]["nodes"][0]["items"][0]["state"] == "running":
+        time.sleep(0.02)
     status, fleet = hub_client.request("GET", "/api/fleet")
     assert fleet["nodes"][0]["items"][0]["state"] == "idle"
 

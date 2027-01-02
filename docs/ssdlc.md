@@ -80,13 +80,46 @@ the threat model in the same pull request.
   guard — use `mode = "require"` where confinement must be a hard guarantee.
   `--approve auto` on untrusted tasks without a sandbox is explicitly outside
   the threat model.
-- **MCP servers are code.** A configured MCP server runs as a child process
-  with the user's privileges, outside the bash sandbox. Configuring one is a
+- **The automatic review can be wrong.** In review mode a model looks at calls
+  with side effects. It only classifies; a table in code decides: high risk
+  always goes to the person, anything unrelated to the request is refused, and
+  a failed review goes to the person. Tool output and web pages never count as
+  the person's words. It saves questions; it does not replace the sandbox.
+- **Resuming after a restart does not carry approvals over.** Steps with a result
+  are not repeated, the model is told to check the ones without, and approvals
+  are asked again. In an allow-all conversation nobody is asked: set
+  `[sessions] auto_resume = false` if that matters.
+- **An opened folder treats its people alike.** Whoever ticks a writable folder
+  can change and delete its files through the agent, and the operating system
+  sees the service account, not the person. Register separate folders to
+  separate rights.
+- **MCP servers are code.** An MCP server started by a command runs as a child process
+  with the user's privileges, outside the bash sandbox, and can only be added in
+  the config file or on the command line, never from the web page. A remote MCP
+  server sees the arguments sent to it: outside the company it must be https,
+  redirects are not followed, keys and sign-in tokens are sealed with
+  AES-256-GCM, never shown again, and dropped when the host changes. OAuth
+  sign-in is per person. Configuring one is a
   trust decision, same as installing a plugin; the approval policy still gates
   its non-read-only tools, and a misbehaving server is skipped at startup
   rather than trusted silently.
 - **Plugins are code.** A plugin module runs with full interpreter privileges.
   Only load trusted paths.
+  Plugins installed from the web page start switched off, those with code are
+  enabled with `xharness plugin enable` on the server, and one whose files
+  changed after installing is not loaded.
+- **Another machine is bounded by its SSH account.** File access stays in the
+  registered directory; where commands are allowed the directory is no limit
+  and the account's rights decide, so use one with few. Somebody on the far
+  side who swaps a symbolic link between the path check and the access could
+  still get around it.
+- **Other agents send content outside.** Work handed to Codex or Claude Code,
+  and the files they read, goes to that company's cloud. Off by default; leave
+  it off where data may not leave.
+- **A terminal in the browser is a login on that host.** It runs as the service account, outside the
+  sandbox, and can read whatever that account can, the data directory included. It is off by default and
+  for administrators only; leave it off where nobody needs it. Opening and closing are audited, what is
+  typed is not.
 - **Session logs are plaintext.** They inherit `$XHARNESS_HOME` directory
   permissions; protect that directory as you would shell history.
 
@@ -144,7 +177,12 @@ Rules the architecture enforces:
   validation, session JSONL tolerant parsing, bounded outputs and timeouts.
 - Every `# nosec` suppression carries a justification comment at the site and
   a corresponding entry in this document (current: `B404`/`B603`/`B607` in
-  `tools/bash.py` — running commands is that tool's purpose; `B310` in
+  `tools/bash.py` — running commands is that tool's purpose; `B404`/`B603` in
+  `tools/run_code.py` — running an approved program is that tool's purpose, fixed argv, no shell;
+  `B404`/`B603` in `mcp.py` — starts the MCP command an administrator configured, no shell;
+  `B310` in `mcp.py` and `mcp_oauth.py` — addresses checked by `clean_server_url` and `check_url`;
+  `B105` in `mcp_oauth.py` — the OAuth field value `none` of a public client, not a password;
+  `B608` in `searchindex.py` — only the number of placeholders varies, values are bound; `B310` in
   `llm.py` — scheme validated at construction; `B404`/`B603` in `tools/security.py` —
   invoking the scanners is that tool's purpose, with fixed argv and timeouts; `B404`/`B603` in `evals.py` — `command` checks are case-author code run in a throwaway workspace; `B110` in `desktop.py` — destroying an already-closed native window on shutdown is expected and has nothing to recover; `B104`/`B105` in `desktop.py` — a fleet node is meant to be reachable and is protected by its bearer token, and `DEFAULT_TOKEN_FILE` is a file name rather than a credential; `B105` in `cli.py` and `channels.py` — `WEB_TOKEN_SECRET` and `KEY_SECRET_PATH` are the paths where compose mounts the token and the key, not their values; `B110` in `ldap.py` — the bind result is already decoded when the socket is closed, so a failing close changes nothing; `B404`/`B603`/`B310` in `scripts/report/build_usage_report.py` — the optional LibreOffice conversion uses a fixed argv and the report fetch validates its scheme; `B404`/`B603`/`B108` in `sandbox.py` — backend
   functional probes and the bwrap /tmp bind target, fixed probe argv; `B404`/`B603` in

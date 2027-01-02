@@ -16,6 +16,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from . import searchindex
 from .context import Context, Plugin
 
 USER_ROOT = "u"
@@ -61,13 +62,14 @@ class SessionLog:
         os.makedirs(directory, exist_ok=True)
         self._file = os.path.join(directory, f"{self.id}.jsonl")
 
-    def append(self, event: dict[str, Any]) -> None:
+    def append(self, *events: dict[str, Any]) -> None:
         try:
             with open(self._file, "a", encoding="utf-8") as handle:
-                record = {"ts": _now(), **event}
-                if self.user and "user" not in record:
-                    record["user"] = self.user
-                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+                for event in events:
+                    record = {"ts": _now(), **event}
+                    if self.user and "user" not in record:
+                        record["user"] = self.user
+                    handle.write(json.dumps(record, ensure_ascii=False) + "\n")
         except OSError as error:
             print(f"[xharness] session append failed: {error}", file=sys.stderr)
 
@@ -104,6 +106,16 @@ class SessionLog:
         return sorted(entries, key=lambda entry: entry["mtime"], reverse=True)
 
 
+def person_words(messages: list[dict[str, Any]]) -> list[str]:
+    """What the person themselves wrote, without the context the harness adds to a request."""
+    words: list[str] = []
+    for message in messages:
+        words += message.get("requests") or []
+        if message.get("request"):
+            words.append(str(message["request"]))
+    return words
+
+
 def messages_from_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Rebuild chat messages from logged events, for --resume.
 
@@ -125,6 +137,8 @@ def messages_from_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 message["images"] = list(event["images"])
             if event.get("internal"):
                 message["internal"] = True
+            if message["role"] == "user" and not event.get("source"):
+                message["request"] = str(event.get("content") or "")
             messages.append(message)
         elif event.get("type") == "compaction":
             # Same cut the agent made: summary and acknowledgement, then what it kept.
@@ -132,7 +146,8 @@ def messages_from_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
             kept = int(event.get("kept") or 0)
             tail = messages[-kept:] if kept else []
-            messages = [{"role": "user", "content": SUMMARY_PREFIX + str(event.get("summary") or "")},
+            messages = [{"role": "user", "content": SUMMARY_PREFIX + str(event.get("summary") or ""),
+                         "requests": person_words(messages[:len(messages) - len(tail)])},
                         {"role": "assistant", "content": SUMMARY_ACK}] + tail
             continue
         elif event.get("type") == "tool-result":
@@ -143,11 +158,29 @@ def messages_from_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "tool_call_id": str(event.get("call_id") or ""),
                 }
             )
-    return messages
+    return _every_call_answered(messages)
+
+
+def _every_call_answered(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A log that stops in the middle of a tool call gets a result saying so: model servers refuse
+    a history in which a call has none."""
+    from .turns import NO_RESULT
+
+    whole: list[dict[str, Any]] = []
+    waiting: list[str] = []
+    for message in [*messages, None]:
+        if message is not None and message["role"] == "tool":
+            if message["tool_call_id"] in waiting:
+                waiting.remove(message["tool_call_id"])
+        else:
+            whole += [{"role": "tool", "content": NO_RESULT, "tool_call_id": call} for call in waiting]
+            waiting = [str(call.get("id") or "") for call in (message or {}).get("tool_calls") or []]
+        if message is not None:
+            whole.append(message)
+    return whole
 
 
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
-MAX_SEARCH_FILES = 400
 MAX_TITLE_CHARS = 40
 
 
@@ -163,6 +196,7 @@ def delete_session(session_id: str, user: str | None) -> bool:
     if path is None:
         return False
     os.remove(path)
+    searchindex.forget(sessions_dir(user), session_id)
     return True
 
 
@@ -213,13 +247,19 @@ def plain_line(text: str, limit: int = 80) -> str:
 def session_summary(session_id: str, user: str | None) -> dict[str, Any]:
     """Title (latest title event), first request, last line and the chat it was opened as, for lists."""
     path = _session_path(session_id, user)
-    title, first, last, chat = "", "", "", None
+    title, first, last, folder, chat, side_of = "", "", "", "", None, None
     for event in _events(path) if path else []:
         if event.get("agent") not in (None, "main"):
             continue
         kind = event.get("type")
+        if event.get("inherited"):
+            continue
         if kind == "title" and event.get("title"):
             title = str(event["title"])
+        elif kind == "folders":
+            folder = str(next(iter(event.get("names") or []), ""))
+        elif kind == "branch":
+            side_of = str(event.get("of") or "") if event.get("side") else None
         elif kind == "chat" and chat is None:
             chat = {k: v for k, v in event.items() if k not in ("type", "ts", "agent")}
         elif kind == "message" and event.get("role") in ("user", "assistant") and event.get("content") \
@@ -228,38 +268,18 @@ def session_summary(session_id: str, user: str | None) -> dict[str, Any]:
             last = plain_line(event["content"])
             if not first and event.get("role") == "user":
                 first = text[:80]
-    return {"title": title, "preview": first, "last": last, "chat": chat}
+    return {"title": title, "preview": first, "last": last, "chat": chat, "side_of": side_of, "folder": folder}
 
 
 def search_sessions(query: str, user: str | None, limit: int = 30) -> list[dict[str, Any]]:
-    """Sessions whose requests, replies or title contain `query` (case-insensitive)."""
-    needle = (query or "").strip().lower()
-    if not needle:
-        return []
-    results: list[dict[str, Any]] = []
-    for entry in SessionLog.list(user)[:MAX_SEARCH_FILES]:
-        path = _session_path(entry["id"], user)
-        if not path:
-            continue
-        title, first, hit = "", "", ""
-        for event in _events(path):
-            if event.get("agent") not in (None, "main"):
-                continue
-            kind = event.get("type")
-            text = str(event.get("title") if kind == "title" else event.get("content") or "")
-            if kind == "title":
-                title = text
-            elif kind == "message" and event.get("role") == "user" and not first:
-                first = text[:80]
-            if kind in ("title", "message") and not hit:
-                at = text.lower().find(needle)
-                if at >= 0:
-                    start = max(0, at - 30)
-                    hit = ("…" if start else "") + text[start: at + len(needle) + 50].replace("\n", " ")
-        if hit:
-            results.append({"id": entry["id"], "mtime": entry["mtime"], "title": title, "preview": first, "snippet": hit})
-            if len(results) >= limit:
-                break
+    """Conversations whose title, requests, replies or tool use contain every part of `query`, newest first."""
+    hits = searchindex.search(sessions_dir(user), query)
+    found = [entry for entry in SessionLog.list(user) if entry["id"] in hits][:limit]
+    results = []
+    for entry in found:
+        summary = session_summary(entry["id"], user)
+        results.append({"id": entry["id"], "mtime": entry["mtime"], "title": summary["title"],
+                        "preview": summary["preview"], "side_of": summary["side_of"], **hits[entry["id"]]})
     return results
 
 

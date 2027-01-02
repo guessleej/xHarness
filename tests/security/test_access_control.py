@@ -39,12 +39,12 @@ GET_ROUTES = [
     "/api/meta", "/api/conversations", "/api/sessions", "/api/sessions/x/export", "/api/commands",
     "/api/workspace/files", "/api/models", "/api/skills", "/api/agents/roles", "/api/board", "/api/me",
     "/api/usage-report", "/api/security-check", "/api/users", "/api/files", "/api/channels",
-    "/api/model-providers", "/api/superagent", "/api/access-audit", "/api/memory", "/api/tools",
+    "/api/model-providers", "/api/superagent", "/api/access-audit", "/api/memory", "/api/tools", "/api/mcp",
     "/api/usage", "/api/fleet/usage", "/api/fleet", "/api/conversations/abc/events",
 ]
 POST_ROUTES = [
     "/api/logout", "/api/tickets", "/api/users", "/api/channels", "/api/model-providers", "/api/superagent",
-    "/api/files", "/api/tools/web_search", "/api/notify", "/api/conversations",
+    "/api/mcp", "/api/files", "/api/tools/web_search", "/api/notify", "/api/conversations",
     "/api/conversations/abc/messages", "/api/conversations/abc/stop", "/api/nodes/n/conversations/c/stop",
 ]
 ADMIN_GET = ["/api/usage-report", "/api/security-check", "/api/users", "/api/channels",
@@ -53,6 +53,9 @@ ADMIN_POST = [
     ("/api/users", {"action": "add", "name": "mallory", "password": PASSWORD, "role": "admin"}),
     ("/api/channels", {"action": "delete", "id": "x"}),
     ("/api/model-providers", {"action": "settings", "cloud_enabled": True}),
+    ("/api/model-providers", {"action": "auxiliary", "slot": "review", "name": "fake"}),
+    ("/api/mcp", {"action": "create", "name": "x", "server": {"url": "https://mcp.example.com"}}),
+    ("/api/mcp", {"action": "import", "source": "codex"}),
     ("/api/superagent", {"action": "pause"}),
     ("/api/notify", {"text": "spam to every channel"}),
     ("/api/nodes/n/conversations/c/stop", {}),
@@ -60,7 +63,7 @@ ADMIN_POST = [
 CONVERSATION_ACTIONS = [
     ("messages", {"text": "do it for me"}), ("approvals", {"id": "1", "allow": True}),
     ("answers", {"id": "1", "answer": "yes"}), ("stop", {}), ("commands", {"line": "/clear"}),
-    ("model", {"provider": "fake"}), ("reminders", {"cancel": "x"}), ("jobs", {"stop": "x"}),
+    ("model", {"provider": "fake"}), ("access", {"mode": "review"}), ("reminders", {"cancel": "x"}), ("jobs", {"stop": "x"}),
     ("agents", {"stop": "all"}), ("feedback", {"turn": 1, "rating": "down"}),
 ]
 

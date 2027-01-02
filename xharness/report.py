@@ -381,8 +381,7 @@ def _outbound_posture(config: Any, users: UserStore | None) -> dict[str, Any]:
         {"name": "操作桌面", "state": "on" if getattr(config, "desktop_control", False) else "off",
          "detail": "每次看畫面與操作都要人核准" if getattr(config, "desktop_approval", True) else "走一般審批策略",
          "safe": bool(getattr(config, "desktop_approval", True))},
-        {"name": "MCP外部工具", "state": "on" if getattr(config, "mcp_servers", None) else "off",
-         "detail": f"{len(getattr(config, 'mcp_servers', None) or {})}個server，未標唯讀者一律走審批", "safe": True},
+        _mcp_row(config),
         _channels_row(config),
         {"name": "沙箱", "state": f"{mode}（{active}）" if active else f"{mode}（無後端）",
          "detail": sandbox_detail, "safe": bool(active)},
@@ -391,6 +390,18 @@ def _outbound_posture(config: Any, users: UserStore | None) -> dict[str, Any]:
         {"name": "遙測外傳", "state": "off", "detail": "xHarness不對外回傳任何使用資料", "safe": True},
     ]
     return {"items": items, "unsafe": [item["name"] for item in items if not item["safe"]]}
+
+
+def _mcp_row(config: Any) -> dict[str, Any]:
+    from .mcpstore import McpStore, McpStoreError
+
+    try:
+        rows = [row for row in McpStore(getattr(config, "mcp_servers", None) or {}).list(None) if row["enabled"]]
+    except McpStoreError as error:
+        return {"name": "MCP外部工具", "state": "設定檔損壞", "detail": str(error), "safe": False}
+    outside = sum(row["external"] for row in rows)
+    return {"name": "MCP外部工具", "state": "on" if rows else "off",
+            "detail": f"{len(rows)}台伺服器，其中{outside}台在外部；未標唯讀的工具一律走審批", "safe": True}
 
 
 def _channels_row(config: Any) -> dict[str, Any]:

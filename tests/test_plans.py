@@ -451,10 +451,9 @@ def test_only_drafts_and_closed_plans_can_be_deleted(desk):
 
 def test_dark_page_heads_cannot_be_scrolled_sideways():
     from xharness.web import INDEX_HTML
-    for selector in (".page-head{position:relative", ".hero{position:relative"):
-        rule = INDEX_HTML[INDEX_HTML.index(selector):].split("}", 1)[0]
-        # The drifting glow is wider than the band; overflow:hidden alone still scrolls on focus.
-        assert "overflow:clip" in rule
+    rule = INDEX_HTML[INDEX_HTML.index(".page-head{position:relative"):].split("}", 1)[0]
+    # The drifting glow is wider than the band; overflow:hidden alone still scrolls on focus.
+    assert "overflow:clip" in rule
 
 
 def test_a_long_request_cannot_push_the_desk_wider_than_the_page():

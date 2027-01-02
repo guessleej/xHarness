@@ -13,6 +13,10 @@ from .providers import apply_preset
 from .session import harness_home
 
 
+#: How side-effectful calls are approved, from strictest to loosest.
+APPROVAL_MODES = ("prompt", "review", "auto")
+
+
 @dataclass
 class ResolvedConfig:
     provider: dict[str, Any]
@@ -29,6 +33,12 @@ class ResolvedConfig:
     plugins: list[dict[str, Any]] = field(default_factory=list)
     sandbox: dict[str, Any] = field(default_factory=dict)
     mcp_servers: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: [[folders]] name, path, write, users: directories people may add to a conversation (see folders.py).
+    folders: list[dict[str, Any]] = field(default_factory=list)
+    #: [[machines]] name, host, port, dir, run, users: machines reached over SSH (see machines.py).
+    machines: list[dict[str, Any]] = field(default_factory=list)
+    #: [plugin_store] web_code, settings.<id> (see plugins.py)
+    plugin_store: dict[str, Any] = field(default_factory=dict)
     webfetch: bool = False
     channels: dict[str, dict[str, Any]] = field(default_factory=dict)
     auth: dict[str, Any] = field(default_factory=dict)
@@ -51,7 +61,7 @@ class ResolvedConfig:
     skills: dict[str, Any] = field(default_factory=dict)
     #: [compaction] auto (bool), threshold (share of the context window)
     compaction: dict[str, Any] = field(default_factory=dict)
-    #: [sessions] auto_title (bool)
+    #: [sessions] auto_title, auto_resume (bools)
     sessions: dict[str, Any] = field(default_factory=dict)
     #: [web] model_switch (bool): may people change the model of a conversation
     web: dict[str, Any] = field(default_factory=dict)
@@ -60,6 +70,8 @@ class ResolvedConfig:
     #: [jobs] max_running, max_seconds; [tools] terminal
     jobs: dict[str, Any] = field(default_factory=dict)
     terminal: bool = True
+    #: [terminal] enabled, shell: a shell in the browser for administrators (see webterm.py)
+    web_terminal: dict[str, Any] = field(default_factory=dict)
     #: [hooks]: Claude Code hook protocol and Codex notify (see hooks.py)
     hooks: dict[str, Any] = field(default_factory=dict)
     #: [lsp.servers.<name>] command, extensions
@@ -76,6 +88,10 @@ class ResolvedConfig:
     superagent: dict[str, Any] = field(default_factory=dict)
     #: [models] cloud_enabled, deny_origins: pins the web model page's policies (see modelstore.py)
     models: dict[str, Any] = field(default_factory=dict)
+    #: [auxiliary] title, compaction, review: a model of its own for a side job (see auxiliary.py)
+    auxiliary: dict[str, Any] = field(default_factory=dict)
+    #: [tools] run_code: offer the model programs that call its tools (see tools/run_code.py)
+    run_code: bool = False
     #: Names in providers that came from the web model page, not from xharness.toml
     managed: set[str] = field(default_factory=set)
 
@@ -138,8 +154,8 @@ def load_config(
     if not provider.get("model"):
         raise ValueError(f"provider {provider_name!r} has no model; set model = \"...\" (presets never choose a model for you)")
     approval = raw.get("approval", "prompt")
-    if approval not in ("prompt", "auto"):
-        raise ValueError("approval must be prompt or auto")
+    if approval not in APPROVAL_MODES:
+        raise ValueError(f"approval must be one of {', '.join(APPROVAL_MODES)}")
     return ResolvedConfig(
         provider=provider,
         provider_name=provider_name,
@@ -157,6 +173,9 @@ def load_config(
         plugins=raw.get("plugins", []),
         sandbox=raw.get("sandbox", {}),
         mcp_servers=raw.get("mcp", {}).get("servers", {}),
+        folders=raw.get("folders", []) or [],
+        machines=raw.get("machines", []) or [],
+        plugin_store=raw.get("plugin_store", {}) or {},
         webfetch=bool(raw.get("tools", {}).get("webfetch", False)),
         channels=raw.get("channels", {}) or {},
         auth=raw.get("auth", {}) or {},
@@ -173,10 +192,11 @@ def load_config(
         skills=raw.get("skills", {}) or {},
         compaction=_compaction(raw.get("compaction", {}) or {}),
         sessions=raw.get("sessions", {}) or {},
-        web=raw.get("web", {}) or {},
+        web=_web(raw.get("web", {}) or {}),
         vision=raw.get("vision", {}) or {},
         jobs=raw.get("jobs", {}) or {},
         terminal=bool(raw.get("tools", {}).get("terminal", True)),
+        web_terminal=raw.get("terminal", {}) or {},
         hooks=raw.get("hooks", {}) or {},
         lsp=raw.get("lsp", {}) or {},
         agents=raw.get("agents", {}) or {},
@@ -184,7 +204,27 @@ def load_config(
         routing=raw.get("routing", {}) or {},
         board=raw.get("board", {}) or {},
         superagent=raw.get("superagent", {}) or {},
+        auxiliary=_auxiliary(raw.get("auxiliary", {}) or {}, providers),
+        run_code=bool(raw.get("tools", {}).get("run_code", False)),
     )
+
+
+def _web(settings: dict[str, Any]) -> dict[str, Any]:
+    modes = settings.get("approval_modes", [])
+    if not isinstance(modes, list) or not set(modes) <= set(APPROVAL_MODES):
+        raise ValueError(f"[web] approval_modes must be a list of {', '.join(APPROVAL_MODES)}")
+    return settings
+
+
+def _auxiliary(settings: dict[str, Any], providers: dict[str, Any]) -> dict[str, str]:
+    from .auxiliary import SLOTS
+
+    for slot, name in settings.items():
+        if slot not in SLOTS:
+            raise ValueError(f"[auxiliary] has no job {slot!r}; there are: {', '.join(SLOTS)}")
+        if name not in providers:
+            raise ValueError(f"[auxiliary] {slot} = {name!r}: no such provider")
+    return dict(settings)
 
 
 def _compaction(settings: dict[str, Any]) -> dict[str, Any]:

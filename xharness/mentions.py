@@ -11,12 +11,18 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from typing import Any
 
 MENTION = re.compile(r"(?<![\w@./])@([^\s@,，。;；:：)）\]]+)")
 MAX_FILE_CHARS = 20_000
 MAX_TOTAL_CHARS = 60_000
 MAX_FILES = 8
+#: What a person opens, as opposed to the code that made it.
+DELIVERABLE = {".docx", ".xlsx", ".pptx", ".pdf", ".odt", ".ods", ".odp", ".csv", ".md", ".txt", ".html", ".svg", ".png",
+               ".jpg", ".jpeg", ".webp", ".gif", ".zip", ".mp3", ".wav", ".mp4"}
+MAX_DELIVERED = 12
+MAX_LOOKED = 20_000
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".xharness", ".mypy_cache", ".pytest_cache", "dist", "build"}
 MAX_LISTED = 4000
 
@@ -30,7 +36,17 @@ def inside(root: str, path: str) -> bool:
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 
 
-def expand(text: str, cwd: str) -> tuple[str | None, list[str], list[str]]:
+def _locate(cwd: str, rel: str, folders: dict[str, str]) -> str | None:
+    """The file an @path means: in the working directory, or `folder name/...` in an added folder."""
+    name, _, rest = rel.partition("/")
+    for root, path in [(cwd, rel)] + ([(folders[name], rest)] if rest and name in folders else []):
+        full = os.path.join(root, path)
+        if inside(root, full) and os.path.isfile(full):
+            return full
+    return None
+
+
+def expand(text: str, cwd: str, folders: dict[str, str] | None = None) -> tuple[str | None, list[str], list[str]]:
     """(context to send with the request, attached relative paths, image paths).
     An @-mentioned picture is passed on as an image, not as text."""
     attached: list[str] = []
@@ -42,8 +58,8 @@ def expand(text: str, cwd: str) -> tuple[str | None, list[str], list[str]]:
         rel = match.group(1).rstrip(".")
         if rel in attached or len(attached) >= MAX_FILES:
             continue
-        path = os.path.join(cwd, rel)
-        if not inside(cwd, path) or not os.path.isfile(path):
+        path = _locate(cwd, rel, folders or {})
+        if path is None:
             continue
         if rel.lower().endswith(IMAGE_EXTENSIONS):
             if len(images) < 4:
@@ -75,12 +91,20 @@ def expand(text: str, cwd: str) -> tuple[str | None, list[str], list[str]]:
     return context, attached, images
 
 
-def list_files(cwd: str, query: str = "", limit: int = 30) -> list[dict[str, Any]]:
-    """Files under the working directory for the @ picker, best matches first."""
+def list_files(cwd: str, query: str = "", limit: int = 30, folders: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """Files under the working directory and the added folders for the @ picker, best matches first."""
     needle = (query or "").lower()
     found: list[tuple[int, str, int]] = []
+    for prefix, root in [("", cwd), *(folders or {}).items()]:
+        found += _matches(root, prefix, needle)
+    found.sort(key=lambda item: (item[0], len(item[1]), item[1]))
+    return [{"path": rel, "bytes": size} for _rank, rel, size in found[:limit]]
+
+
+def _matches(root: str, prefix: str, needle: str) -> list[tuple[int, str, int]]:
+    found: list[tuple[int, str, int]] = []
     seen = 0
-    for current, dirs, names in os.walk(cwd):
+    for current, dirs, names in os.walk(root):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
         for name in sorted(names):
             if name.startswith("."):
@@ -88,7 +112,7 @@ def list_files(cwd: str, query: str = "", limit: int = 30) -> list[dict[str, Any
             seen += 1
             if seen > MAX_LISTED:
                 break
-            rel = os.path.relpath(os.path.join(current, name), cwd)
+            rel = os.path.join(prefix, os.path.relpath(os.path.join(current, name), root))
             lowered = rel.lower()
             if needle and needle not in lowered:
                 continue
@@ -100,5 +124,26 @@ def list_files(cwd: str, query: str = "", limit: int = 30) -> list[dict[str, Any
             found.append((rank, rel, size))
         if seen > MAX_LISTED:
             break
-    found.sort(key=lambda item: (item[0], len(item[1]), item[1]))
-    return [{"path": rel, "bytes": size} for _rank, rel, size in found[:limit]]
+    return found
+
+
+def delivered(cwd: str, since: float, answer: str = "") -> list[dict[str, Any]]:
+    """Documents made or changed in the workspace since `since`: those the answer names first, then the newest."""
+    found, looked = [], 0
+    since -= 1      # file times come from a coarser clock than time.time()
+    for folder, dirs, names in os.walk(cwd):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".") and not (folder == cwd and d == "uploads")]
+        looked += len(names)
+        if looked > MAX_LOOKED:     # the reply must not wait for a whole disk to be read
+            break
+        for name in names:
+            if name.startswith((".", "~$")) or os.path.splitext(name)[1].lower() not in DELIVERABLE:
+                continue
+            path = os.path.join(folder, name)
+            try:
+                info = os.lstat(path)
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode) and info.st_mtime >= since:
+                found.append((name not in answer, -info.st_mtime, os.path.relpath(path, cwd).replace(os.sep, "/"), info.st_size))
+    return [{"path": path, "bytes": size} for _, _, path, size in sorted(found)[:MAX_DELIVERED]]

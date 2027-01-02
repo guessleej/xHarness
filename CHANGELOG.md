@@ -1,5 +1,71 @@
 # Changelog
 
+## 未發布
+
+功能與操作介面開始對齊DeepSeek Harness，分四批做完：執行核心、對話操作、外掛與串接、介面。
+
+- **核准只分「自動」和「手動」**：在輸入框旁邊選，會記住上次的選擇。自動直接做到有答案，不再一步一步要你允許，也不中途丟選擇題，改由助理自己判斷並在回答裡說明假設；只有刪資料、對外傳送這類收不回來的事才停下來，與交代無關的動作會擋下。手動是每個動作都先問，組員有拿不定的事也會交給你判斷。範例設定改成自動；既有設定檔照舊，寫`approval = "auto"`就完全不問。
+- **上傳檔案可以直接送出**：不必打字，助理會讀完檔案直接整理重點。
+- **看得到每位成員在做什麼**：組員與子代理接手後，交談裡各有一張卡，即時顯示他說的話、用了哪些工具、每一步的結果與花的時間，做完收合成一行，點開可以回頭看。輸入框上方一直列出現在誰在做什麼、做了多久。群組打開先看交談，原本的「工作」畫面改叫「分工總覽」。重新打開的交談也看得到當時的過程。
+- **做好的檔案直接打開**：回答下面列出這次做好的檔案，按一下在右邊開啟，旁邊可以下載；「分工總覽」也看得到。
+- **接外部工具**：「團隊」多一頁，接上GitHub、Notion這類遠端MCP伺服器；支援每個人各自登入、匯入其他程式的設定、試連。命令列是`xharness mcp`。MCP的resources也讀得到。
+- **一次改多個檔**：新工具`apply_patch`，全部對得上才寫入；核准前看得到每個檔的差異。
+- **寫程式呼叫工具**：新工具`run_code`，一支程式呼叫多個工具，少等幾個來回；程式裡每個呼叫仍各自核准。預設關閉，用`[tools] run_code = true`打開。
+- **雜務各自指定模型**：替交談取名、整理太長的交談、自動審查，可以在「加入模型」頁指定別的模型。
+- **搜尋找得到內容**：以前的交談改用索引，指令與工具輸出也找得到。修正：內容命中的交談原本已在清單裡時，搜尋結果會是空的。
+- **從中途分支**：每則回覆下面可以「從這裡分支」，到那則為止的內容帶到新的交談，原本的不受影響。也可以輸入`/branch`。
+- **側欄對話**：「檢視」多一頁，在旁邊問一句，不打斷也不進到主對話；選取一段文字就能直接問，答案可以引用回去，也能轉成一段交談。也可以輸入`/side`。
+- **重開後接著做**：服務重新啟動時，做到一半的工作會自動接續，開著的頁面也會自己接回來。同一件工作最多自動接兩次，之後由人按「接著做」；不要的話設`[sessions] auto_resume = false`。
+- **時間線**：「檢視」多一頁，列出每次交代的每一步花多久、用多少token，以及待辦清單做到哪裡；回覆下面直接看得到合計。
+- **一段交談可以用多個資料夾**：管理者在「管理」開放共用磁碟的資料夾，設定只能看或可以改、誰可以用；同仁在輸入框下面勾選。沒勾的資料夾，工具碰不到。
+- **外掛**：「管理」多一頁「加裝外掛」。上傳zip或從市集安裝，啟用後開著的交談從下一個請求就能用，不必重開；Claude Code的外掛也收，取用裡面的技能與同事。含程式的外掛要在伺服器上執行`xharness plugin enable`才會啟用。`xharness plugin pack`可以把自己的外掛做成內部市集。
+- **常用服務一鍵加入**：「接外部工具」頁列出GitHub、Linear、Notion、Jira與Confluence、Sentry、Canva、Microsoft Learn、Context7、Hugging Face，網址已填好。
+- **連上其他機器**：管理者登記用SSH連得到的機器與資料夾，同仁在輸入框下面勾選，助理就能在那台機器看檔案、改檔案、執行指令。第一次要比對主機金鑰，金鑰變了就不連。
+- **交給Codex或Claude Code做**：伺服器上裝了這兩套指令的話，可以開放助理把一件事交過去，做完帶回答案。預設關閉，每次都要核准，並寫明內容會送到哪家公司。
+- **Python SDK**：`from xharness.sdk import XHarness`，在自己的程式裡交代工作；編輯器（ACP）也能接續以前的交談。
+- **頁首變矮**：只有調度台、同事與機器保留深色頁首，標題與說明同一列；其他頁改成一列淺色標題。寬螢幕的內容最寬1440置中。
+- 回覆裡的巢狀清單照層次顯示，編號不再接錯。
+- **工作區換版面**：左邊固定列出交談，可以搜尋與分組；「檔案、變更、終端機、時間線」這些要看時才在右邊開成分頁，能並排也能放大。輸入框收成一列，資料夾、機器與附件都收進加號。團隊、機器、管理維持編號步驟。
+- **預覽檔案**：在右邊直接看Word、Excel、PowerPoint、PDF、圖片、表格與程式碼，不必下載。回覆裡改過的檔案點一下就看到差異，服務重開後也還在。
+- **程式審閱**：新的一頁，列出GitHub與GitLab上等你審的變更；逐行留言、核准、要求修改（GitHub）、合併，也可以請助理先看過並擬好留言，由你決定送不送。每個人用自己的權杖登入。
+- **網頁終端機**：管理者在右邊開這台伺服器的終端機，重新整理頁面會接回原本那一個。預設關閉，用`[terminal] enabled = true`打開。
+- **語音**：按麥克風說話轉成文字、把回覆唸出來。管理者在「設定語音」填OpenAI格式的語音服務，可以是地端的；沒設定就不顯示按鈕。
+- **用手機開**：在頭像選單按「用手機開」，掃碼後在電腦上按允許，手機就登入。「已登入的裝置」可以逐台登出。
+- **英文介面**：登入頁與頭像選單可以切換中文與英文。
+
+**English**
+
+Matching DeepSeek Harness in features and interface, in four steps: the execution core, working in a conversation, plugins and connections, and the interface.
+
+- **Approval is either Automatic or Manual**, next to the message box, and the last choice is remembered. Automatic works straight through to an answer: no step-by-step permission and no multiple-choice questions, the assistant decides and states what it assumed. It stops only for what cannot be undone, such as deleting data or sending it out, and refuses calls unrelated to the request. Manual asks before every action, and group members put open cases to you. The example configuration now uses Automatic; existing files keep their setting, and `approval = "auto"` never asks.
+- **Uploaded files can be sent without typing**: the assistant reads them and gives you the key points.
+- **External tools**: a new Team page connects remote MCP servers, with sign-in per person, importing settings of other programs, and a connection test; `xharness mcp` on the command line. MCP resources can be read.
+- **See what every member is doing**: when a member or sub-agent takes over, it gets its own card in the chat showing live what it says, which tools it uses, each result and the time spent; the card folds to one line when it is done. A line above the message box always names who is doing what, and for how long. Groups open on the chat; the former "Work" view is now "Overview". Reopened chats show the same steps.
+- **Files open with one press**: the files a request produced are listed under the reply; press one to open it on the right, or download it.
+- **`apply_patch`** changes several files at once, all or nothing, with each file's diff shown before approval.
+- **`run_code`** lets the model write a program that calls several tools; each call inside keeps its own approval. Off by default: `[tools] run_code = true`.
+- **Side jobs** (titles, compaction, review) can each have their own model.
+- **Search** uses an index that covers commands and tool output. Fixed: a hit whose conversation was already in the list was not shown.
+- **Branch from any reply** into a new conversation that carries everything up to that point; the original is untouched. Also `/branch`.
+- **Side conversations** in the review panel: ask beside the main one without interrupting or adding to it, from a selection if you like; quote the answer back, or turn it into a conversation. Also `/side`.
+- **Resuming after a restart**: work cut off by a restart carries on by itself and open pages reconnect. At most two automatic attempts, then a person presses the button; `[sessions] auto_resume = false` turns it off.
+- **Timeline** in the review panel: time and tokens of every step, and the to-do list; totals appear under each reply.
+- **Several folders in one conversation**: administrators open folders on shared disks, read-only or writable, to everybody or to named people; people tick them below the message box. Tools cannot reach a folder that is not ticked.
+- **Plugins**: a new Administration page installs them from a zip or a market; open conversations can use one from their next request, without a restart. Claude Code plugins are accepted for their skills and agents. A plugin with code is only switched on by `xharness plugin enable` on the server. `xharness plugin pack` makes a market of your own.
+- **Common services**: GitHub, Linear, Notion, Jira and Confluence, Sentry, Canva, Microsoft Learn, Context7 and Hugging Face are listed on the external tools page with their addresses filled in.
+- **Other machines**: administrators register machines and directories reached over SSH, people tick them below the message box, and the agent can read, change and run things there. Host keys are compared once, and a changed key stops the connection.
+- **Handing work to Codex or Claude Code**, when their commands are installed on the server. Off by default; every hand-over asks first and names the company the content goes to.
+- **Python SDK**: `from xharness.sdk import XHarness`. Editors (ACP) can also take up earlier conversations.
+- **Lower page heads**: only the desk, colleagues and machines pages keep the dark band; content is at most 1440 px wide and centred.
+- Nested lists in replies keep their levels and numbers.
+- **New layout of the work area**: conversations stay on the left, with search and groups; files, changes, the terminal and the timeline open as tabs on the right when wanted. The message box is one row, with folders, machines and attachments behind the plus sign. Team, Machines and Administration keep their numbered steps.
+- **File previews**: Word, Excel, PowerPoint, PDF, images, tables and code open on the right without downloading. A changed file under a reply opens its diff, also after a restart.
+- **Code review**: a new page with the changes waiting for you on GitHub and GitLab. Comment on lines, approve, ask for changes (GitHub), merge, or have the assistant look first and draft the comments; you decide what is sent. Everybody signs in with a token of their own.
+- **Terminal in the browser** for administrators, which survives a page reload. Off by default: `[terminal] enabled = true`.
+- **Voice**: dictate a message and have replies read aloud, through OpenAI-format speech services an administrator sets up, on-premises ones included. Without one the buttons do not appear.
+- **On your phone**: scan a code from the account menu, press Allow on the computer, and the phone is signed in. Signed-in devices can be signed out one by one.
+- **English interface**, switched on the sign-in page or in the account menu.
+
 中文 | English below
 
 ## 2.5.4 — 2027-01-02

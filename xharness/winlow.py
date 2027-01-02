@@ -1,6 +1,6 @@
 """Windows command protection: run a command at Low integrity, inside a job object.
 
-    python -m xharness.winlow --cwd <dir> -- <program> [args...]
+    python -m xharness.winlow --cwd <dir> [--also <dir>]... -- <program> [args...]
 
 What it does, with the APIs Windows already has (no driver, no admin rights):
 
@@ -9,8 +9,8 @@ What it does, with the APIs Windows already has (no driver, no admin rights):
   integrity level lowered to Low. A Low process cannot write to anything at
   Medium or above -- the person's documents, desktop, settings, most of the
   registry -- however its ACLs read.
-- Labels the working directory Low (inherited by what is created in it), so the
-  command can write there and nowhere else; TEMP and TMP point at a Low folder
+- Labels the working directory and every --also directory Low (inherited by what
+  is created in them), so the command can write there and nowhere else; TEMP and TMP point at a Low folder
   under %LOCALAPPDATA%\\Temp\\Low.
 - Puts the process in a job object that kills the whole tree when the launcher
   goes (a timeout in the bash tool kills the launcher).
@@ -33,11 +33,12 @@ LOW_SID = "S-1-16-4096"
 ADMINISTRATORS_SID = "S-1-5-32-544"
 
 
-def launcher_argv(cwd: str) -> list[str]:
+def launcher_argv(cwd: str, also: list[str] | tuple[str, ...] = ()) -> list[str]:
     """How to start this launcher: the packaged app runs itself (it has no separate Python)."""
+    where = ["--cwd", cwd, *(part for path in also for part in ("--also", path)), "--"]
     if getattr(sys, "frozen", False):
-        return [sys.executable, "--sandbox-launch", "--cwd", cwd, "--"]
-    return [sys.executable, "-m", "xharness.winlow", "--cwd", cwd, "--"]
+        return [sys.executable, "--sandbox-launch", *where]
+    return [sys.executable, "-m", "xharness.winlow", *where]
 
 
 def label_low(path: str) -> None:
@@ -57,7 +58,7 @@ def low_temp() -> str:
     return path
 
 
-def run(argv: list[str], cwd: str) -> int:  # pragma: no cover - Windows only, exercised by tests on Windows
+def run(argv: list[str], cwd: str, also: list[str]) -> int:  # pragma: no cover - Windows only, exercised by tests on Windows
     import ctypes
     from ctypes import wintypes as w
 
@@ -163,7 +164,8 @@ def run(argv: list[str], cwd: str) -> int:  # pragma: no cover - Windows only, e
     check(advapi32.SetTokenInformation(restricted, TOKEN_INTEGRITY_LEVEL, ctypes.byref(label),
                                        ctypes.sizeof(label) + advapi32.GetLengthSid(low)), "SetTokenInformation")
 
-    label_low(cwd)
+    for path in (cwd, *also):
+        label_low(path)
     temp = low_temp()
     env = {**os.environ, "TEMP": temp, "TMP": temp}
     block = "".join(f"{k}={v}\0" for k, v in env.items()) + "\0"
@@ -204,14 +206,18 @@ def run(argv: list[str], cwd: str) -> int:  # pragma: no cover - Windows only, e
 
 def main(args: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if args is None else args)
+    also: list[str] = []
+    while len(args) > 4 and args[0] == "--cwd" and args[2] == "--also":
+        also.append(os.path.realpath(args[3]))
+        args[2:4] = []
     if len(args) < 4 or args[0] != "--cwd" or args[2] != "--":
-        print("usage: python -m xharness.winlow --cwd <dir> -- <program> [args...]", file=sys.stderr)
+        print("usage: python -m xharness.winlow --cwd <dir> [--also <dir>]... -- <program> [args...]", file=sys.stderr)
         return 2
     if sys.platform != "win32":
         print("xharness.winlow runs on Windows only", file=sys.stderr)
         return 2
     try:
-        return run(args[3:], os.path.realpath(args[1]))
+        return run(args[3:], os.path.realpath(args[1]), also)
     except OSError as error:
         print(f"xharness sandbox: {error}", file=sys.stderr)
         return 126

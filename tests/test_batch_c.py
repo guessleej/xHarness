@@ -425,7 +425,7 @@ def test_acp_session_streams_tools_diffs_and_asks_permission(tmp_path):
     thread.start()
     stdin.write_line({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}})
     init = wait_for(stdout, lambda m: m.get("id") == 1)[0]["result"]
-    assert init["protocolVersion"] == 1 and init["agentCapabilities"]["loadSession"] is False
+    assert init["protocolVersion"] == 1 and init["agentCapabilities"]["loadSession"] is True
     stdin.write_line({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": str(tmp_path), "mcpServers": []}})
     session_id = wait_for(stdout, lambda m: m.get("id") == 2)[0]["result"]["sessionId"]
     stdin.write_line({"jsonrpc": "2.0", "id": 3, "method": "session/prompt",
@@ -434,7 +434,7 @@ def test_acp_session_streams_tools_diffs_and_asks_permission(tmp_path):
     assert {o["kind"] for o in ask["params"]["options"]} == {"allow_once", "allow_always", "reject_once"}
     stdin.write_line({"jsonrpc": "2.0", "id": ask["id"], "result": {"outcome": {"outcome": "selected", "optionId": "allow-once"}}})
     done = wait_for(stdout, lambda m: m.get("id") == 3)[0]
-    assert done["result"] == {"stopReason": "end_turn"}
+    assert done["result"]["stopReason"] == "end_turn"
     updates = [m["params"]["update"] for m in stdout.messages() if m.get("method") == "session/update"]
     call_update = next(u for u in updates if u["sessionUpdate"] == "tool_call")
     assert call_update["kind"] == "edit" and call_update["content"][0]["type"] == "diff"

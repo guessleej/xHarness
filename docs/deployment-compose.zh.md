@@ -20,6 +20,7 @@
 - **沙箱**：容器內沒有bwrap，`[sandbox] mode = "auto"`會退回不逐指令隔離。指令碰不到主機的其他檔案與程式，但碰得到掛進來的資料目錄、工作目錄與容器連得到的網路，同一個容器裡的對話彼此看得到。機密防護檢查頁會照實列成「待改善」。設`mode = "require"`會讓對話建不起來；需要逐指令隔離的環境請改用主機安裝並裝bwrap。
 - **桌面操作工具停用**：`[tools] desktop_control`只在macOS與Windows有效，容器（Linux）裡會略過並在記錄印出一行說明。
 - **代理只看得到容器**：bash工具在容器裡執行，主機上的指令（`nvidia-smi`、`rocm-smi`、`systemctl`）與沒有掛進來的目錄都不在。要代理直接管這台主機，請用主機安裝。
+- **網頁終端機開的是容器**：`[terminal] enabled = true`打開後，管理者在網頁上用的是容器裡的shell，碰得到掛進來的資料與工作目錄，碰不到主機。
 - **重啟會讓網頁登入失效**：登入權杖放在記憶體，`docker compose up -d`換新容器後，使用者要重新登入。
 
 ## HTTPS與憑證
@@ -43,7 +44,7 @@
 ## 全新安裝
 
 ```bash
-git clone https://github.com/guessleej/xHarness.git ~/xharness && cd ~/xharness
+git clone https://github.com/xCloudinfo-EnterpriseTeam/xHarness.git ~/xharness && cd ~/xharness
 cp compose.env.example .env          # 依需要改埠、UID，要展示站就取消COMPOSE_PROFILES那行的註解
 mkdir -p data/node work/node data/demo work/demo
 (umask 077; mkdir -p secrets
@@ -72,6 +73,10 @@ docker compose ps                    # STATUS要是healthy
 ### 連同一台主機上的模型
 
 容器裡的`127.0.0.1`是容器自己。主機上的模型、瀏覽器服務（camofox）等，設定檔改寫`http://host.docker.internal:<埠>`，而且那個服務要聽在`0.0.0.0`或主機網卡上，只聽`127.0.0.1`的連不到。主機開了防火牆時，要放行Docker網段連到那些埠。
+
+### 用SSH連其他機器
+
+映像裡有`ssh`。把這個站點專用的金鑰放在`./secrets/ssh/`（擁有者跟`XHARNESS_UID`相同、私鑰0600），在`compose.override.yaml`的`volumes`加一行`./secrets/ssh:/home/xharness/.ssh:ro`，公鑰加進對方機器，再到「管理 > 連上其他機器」登記。主機金鑰存在資料目錄的`known_hosts`。Codex與Claude Code沒有包在映像裡，用compose部署時「外部代理」會顯示沒有安裝。
 
 ### 站點自己的掛載與機密
 

@@ -293,6 +293,21 @@ def run(config: Any, *, bound_host: str | None = None, has_token: bool = False, 
             f"{models_file}其他使用者讀得到。金鑰雖已加密，檔案仍應只有擁有者能讀。", f"chmod 600 {models_file}",
         ))
 
+    from .mcpstore import store_path as mcp_store_path
+    servers_file = mcp_store_path()
+    if os.path.exists(servers_file) and _group_or_world_readable(servers_file):
+        items.append(_item(
+            "mcp-file", "外部工具設定檔權限", WARN,
+            f"{servers_file}其他使用者讀得到。金鑰與登入權杖雖已加密，檔案仍應只有擁有者能讀。", f"chmod 600 {servers_file}",
+        ))
+    for name, row in (getattr(config, "mcp_servers", None) or {}).items():
+        if isinstance(row, dict) and any(header.lower() in ("authorization", "x-api-key") for header in row.get("headers") or {}):
+            items.append(_item(
+                f"mcp-key-{name}", f"外部工具{name}的金鑰寫在設定檔", FAIL,
+                "金鑰以明文寫在xharness.toml的headers裡。",
+                "改到「外部工具」頁加入這台伺服器（金鑰加密保存），或用token_env搭配_FILE指向0600的金鑰檔。",
+            ))
+
     # --- 3. account and token files ---------------------------------------
     path = users_file()
     if os.path.exists(path):

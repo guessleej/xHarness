@@ -1,3 +1,5 @@
 # Made-up value in a masking test (1.9.0), not a credential. The test now
 # builds it at runtime; this line covers the copy already in history.
 a47fed6758b524e8803584ac0fdbd8ac480b1d4b:tests/test_redact.py:generic-api-key:73
+# xterm.js壓縮檔裡的變數名稱FourKeyMap，不是金鑰
+xharness/ui/xterm.js:generic-api-key:1

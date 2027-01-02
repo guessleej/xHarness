@@ -23,14 +23,20 @@ from typing import Any, Callable
 
 from .context import Context, Plugin
 
-Wrap = Callable[[list[str], str], list[str]]
+#: (command, working directory, other directories it may write to) -> the confined command.
+Wrap = Callable[[list[str], str, list[str]], list[str]]
 
 
 class Sandbox:
     def __init__(self, name: str, wrap: Wrap) -> None:
         self.name = name
-        #: Build the argv that runs `argv` confined to `cwd`.
-        self.wrap = wrap
+        self._wrap = wrap
+        #: Directories beside the working one that the conversation may write to now (see folders.py).
+        self.also_writable: Callable[[], list[str]] = list
+
+    def wrap(self, argv: list[str], cwd: str) -> list[str]:
+        """Build the argv that runs `argv` confined to `cwd`."""
+        return self._wrap(argv, cwd, self.also_writable())
 
 
 def _seatbelt_path(path: str) -> str:
@@ -39,9 +45,10 @@ def _seatbelt_path(path: str) -> str:
 
 
 def _seatbelt_wrap(allow_network: bool) -> Wrap:
-    def wrap(argv: list[str], cwd: str) -> list[str]:
+    def wrap(argv: list[str], cwd: str, also: list[str]) -> list[str]:
         writable = [
             os.path.realpath(cwd),
+            *also,
             "/private/tmp",
             "/private/var/tmp",
             os.path.realpath(tempfile.gettempdir()),
@@ -61,7 +68,7 @@ def _seatbelt_wrap(allow_network: bool) -> Wrap:
 
 
 def _bwrap_wrap(allow_network: bool) -> Wrap:
-    def wrap(argv: list[str], cwd: str) -> list[str]:
+    def wrap(argv: list[str], cwd: str, also: list[str]) -> list[str]:
         real_cwd = os.path.realpath(cwd)
         wrapped = [
             "bwrap",
@@ -74,6 +81,8 @@ def _bwrap_wrap(allow_network: bool) -> Wrap:
             "--bind", "/tmp", "/tmp",  # nosec B108
             "--die-with-parent",
         ]
+        for path in also:
+            wrapped += ["--bind", path, path]
         if not allow_network:
             wrapped.append("--unshare-net")
         return wrapped + argv
@@ -113,8 +122,8 @@ def _probe_bwrap() -> bool:
 def _winlow_wrap() -> Wrap:
     from .winlow import launcher_argv
 
-    def wrap(argv: list[str], cwd: str) -> list[str]:
-        return launcher_argv(os.path.realpath(cwd)) + argv
+    def wrap(argv: list[str], cwd: str, also: list[str]) -> list[str]:
+        return launcher_argv(os.path.realpath(cwd), also) + argv
 
     return wrap
 

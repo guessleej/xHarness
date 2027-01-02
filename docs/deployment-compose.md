@@ -20,6 +20,7 @@ Requires Docker Engine 24 or later and Compose v2 (`docker compose version`).
 - **Sandbox**: there is no bwrap in the image, so `[sandbox] mode = "auto"` runs commands without per-command isolation. Commands cannot reach the host's other files and programs, but they can reach the mounted data and working directories and any network the container can, and conversations in one container can see each other. The security check page lists this as a warning. `mode = "require"` stops conversations from starting; where per-command isolation is required, install on the host with bwrap instead.
 - **Desktop tools are off**: `[tools] desktop_control` works on macOS and Windows only; in the (Linux) container it is skipped with one line in the log.
 - **The agent sees the container only**: the bash tool runs inside it, so host commands (`nvidia-smi`, `rocm-smi`, `systemctl`) and unmounted directories are not there. For an agent that manages the host itself, use a host install.
+- **The browser terminal is a shell in the container**: with `[terminal] enabled = true` administrators reach the mounted data and working directories, not the host.
 - **A restart signs everyone out of the web UI**: sign-in tokens live in memory, so after `docker compose up -d` replaces a container users sign in again.
 
 ## HTTPS and certificates
@@ -43,7 +44,7 @@ A model server on a private CA is connected to with verification on: paste that 
 ## Fresh install
 
 ```bash
-git clone https://github.com/guessleej/xHarness.git ~/xharness && cd ~/xharness
+git clone https://github.com/xCloudinfo-EnterpriseTeam/xHarness.git ~/xharness && cd ~/xharness
 cp compose.env.example .env          # ports, UID; uncomment COMPOSE_PROFILES for the demo site
 mkdir -p data/node work/node data/demo work/demo
 (umask 077; mkdir -p secrets
@@ -72,6 +73,10 @@ Model API keys: write `api_key_env = "OPENAI_API_KEY"` in the config and mount t
 ### Models on the same host
 
 `127.0.0.1` inside the container is the container. For models, the browser service (camofox) and anything else on the host, write `http://host.docker.internal:<port>` in the config, and make that service listen on `0.0.0.0` or a host interface; one bound to `127.0.0.1` only is unreachable. With a host firewall on, allow the Docker network to those ports.
+
+### Reaching other machines over SSH
+
+The image contains `ssh`. Put a key made for this site in `./secrets/ssh/` (owned by `XHARNESS_UID`, private key 0600), add `./secrets/ssh:/home/xharness/.ssh:ro` to `volumes` in `compose.override.yaml`, add the public key on the far machine, then register the machine under Administration. Host keys are kept in `known_hosts` in the data directory. Codex and Claude Code are not part of the image, so they show as not installed in a compose deployment.
 
 ### Site-specific mounts and secrets
 

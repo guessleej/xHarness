@@ -4,8 +4,9 @@
 
 default_provider = "local"
 
-# "prompt" | "auto" — whether mutating tools (bash, write, edit) ask before running.
-approval = "prompt"
+# "prompt" | "review" | "auto": how calls with side effects (bash, write, edit) are approved.
+# prompt asks every time; review lets a model judge first and asks when in doubt or at high risk; auto allows all.
+approval = "review"
 
 max_turns = 40
 
@@ -77,6 +78,7 @@ model = "your-model-id"
 # Optional built-in tools.
 # [tools]
 # webfetch = false       # true enables the webfetch tool (network egress, approval-gated)
+# run_code = false       # true lets the model write a program that calls several tools at once; each call keeps its own approval
 # browser = "http://127.0.0.1:9377"   # local camofox service; adds web_search, browser_open and the interactive browser_* tools
 # browser_approval = true              # false waives approval for reading and ordinary clicks (sending, paying, signing in still ask)
 # python = "python3"                   # interpreter for python_run; default: the one running xHarness
@@ -101,6 +103,16 @@ model = "your-model-id"
 # args = ["-y", "@modelcontextprotocol/server-filesystem", "/data"]
 # env = { KEY = "value" }
 # timeout_seconds = 60
+#
+# Remote MCP servers (Streamable HTTP); outside the company they must be https. They can also be
+# added on the web, under Team.
+# [mcp.servers.notion]
+# url = "https://mcp.notion.com/mcp"
+# auth = "oauth"                 # everybody signs in on the web; on the command line: xharness mcp login notion
+# [mcp.servers.erp]
+# url = "https://erp.example.com/mcp"
+# token_env = "ERP_MCP_TOKEN"    # the name of the variable holding the token, never the token itself
+# ca_file = "/etc/ssl/erp-ca.pem"   # when the other side has its own CA
 
 # User plugins: a Python file exposing a module-level `plugin = Plugin(...)`.
 # [[plugins]]
@@ -203,8 +215,30 @@ model = "your-model-id"
 # threshold = 0.8
 # [sessions]
 # auto_title = true            # the conversation's own model writes a short title after the first task
+# auto_resume = true           # carry on with work a restart cut off (at most twice); false leaves it to a button
+# [[folders]]                  # folders a conversation may use besides its own; also on the web page
+# name = "cases"
+# path = "/srv/share/cases"
+# write = false                # true allows creating, changing and deleting files inside
+# users = ["amy"]              # leave out for everybody
+# [[machines]]                 # machines a conversation may work on over SSH; also on the web page
+# name = "build"
+# host = "deploy@192.168.1.20" # or a name from ~/.ssh/config; signs in with the SSH key of this account
+# dir = "/srv/app"             # files outside it stay shut
+# run = false                  # true allows changing files and running commands
+# users = ["amy"]              # leave out for everybody
+# [plugin_store]
+# web_code = false             # true lets administrators enable plugins that contain code from the web page
+# [plugin_store.settings.my-plugin]       # handed to the plugin with that id
 # [web]
 # model_switch = true          # people may change a conversation's model (limited per tier by providers = [...])
+# approval_modes = ["prompt", "review"]   # what people may choose per conversation; add "auto" to offer allow-all
+
+# A model of its own for side jobs; those left out use the conversation's model.
+# [auxiliary]
+# title = "small"
+# compaction = "local"
+# review = "local"
 
 # ── Images, background jobs, terminal ─────────────────────────
 # A provider that accepts images gets `vision = true`. For a text-only model,
@@ -220,6 +254,9 @@ model = "your-model-id"
 # max_seconds = 7200
 # [tools]
 # terminal = true              # the shell that stays open between commands
+# [terminal]                   # a terminal on the web page, administrators only: a login as the service account
+# enabled = false
+# shell = "/bin/bash"          # left out: the account's own shell
 
 # ── Hooks, language servers ───────────────────────────────────
 # Claude Code hook protocol. Only from here: a repository cannot register hooks.

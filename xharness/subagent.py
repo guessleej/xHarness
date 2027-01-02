@@ -23,6 +23,8 @@ import json
 import re
 import subprocess  # nosec B404 - only for its exception types; isolation.py runs git
 import threading
+import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -136,6 +138,41 @@ def find_role(ctx: Context, name: str | None, cwd: str) -> tuple[Any, str]:
     return role, ""
 
 
+class Progress:
+    """Tells whoever is watching what a child says and does while it works."""
+
+    FLUSH_SECONDS = 0.4     # one event per token would flood the page
+
+    def __init__(self, ctx: Context, name: str, activity: Callable[[str], None]) -> None:
+        self.ctx, self.name, self.activity = ctx, name, activity
+        self.text, self.sent, self.count = "", 0.0, 0
+        self.open: list[int] = []      # run_code calls tools from inside a call
+
+    def _emit(self, step: str, **detail: Any) -> None:
+        self.ctx.emit("subagent/step", {"step": step, "name": self.name, **detail})
+
+    def said(self, text: str) -> None:
+        self.text += text
+        if time.monotonic() - self.sent >= self.FLUSH_SECONDS:
+            self.flush()
+
+    def flush(self) -> None:
+        if self.text:
+            self._emit("say", text=self.text)
+            self.text, self.sent = "", time.monotonic()
+
+    def tool_start(self, tool: str, arguments: str) -> None:
+        self.flush()
+        self.count += 1
+        self.open.append(self.count)
+        self.activity(tool)
+        self._emit("tool_start", call=self.count, tool=tool, args=arguments[:2000])
+
+    def tool_end(self, tool: str, output: str, is_error: bool) -> None:
+        self._emit("tool_end", call=self.open.pop(), tool=tool, ok=not is_error, output=output[:2000])
+        self.activity("")
+
+
 def run_child(
     ctx: Context,
     tool_ctx: ToolContext,
@@ -189,6 +226,7 @@ def run_child(
         decided.append(f"- 問：{question}\n  答：{resolve_answer(reply, options) or '（使用者沒有回答）'}")
         return reply
 
+    progress = Progress(ctx, name, lambda text: live.activity(holder.get("id", ""), text) if live else None)
     agent = Agent(
         ctx,
         AgentOptions(
@@ -198,15 +236,19 @@ def run_child(
                                               getattr(llm or ctx.optional("llm"), "model", None), found,
                                               isolated=workspace is not None),
             max_turns=max_turns,
-            approval_mode="prompt",
+            approval_mode="review" if tool_ctx.review is not None else "prompt",
+            review=tool_ctx.review,
             prompt=approve,
             ask=ask if member else None,
+            unasked=lambda: tool_ctx.unasked,
             exclude_tools=exclusions(ctx.get("tools"), found, hidden | (
                 {t.name for t in ctx.get("tools").list() if t.mutating} if read_only else set())),
             project_instructions=False,
             llm=llm,
             max_tokens=found.max_tokens if found is not None else None,
-            on_tool_start=lambda tool, _args: live.activity(holder.get("id", ""), tool) if live else None,
+            on_delta=progress.said,
+            on_tool_start=progress.tool_start,
+            on_tool_end=progress.tool_end,
         ),
     )
     if live is not None:
@@ -214,7 +256,8 @@ def run_child(
     ctx.emit("subagent/start", {"name": name, "task": task, "parent": tool_ctx.agent, "role": found.name if found else ""})
     try:
         answer = agent.run(task)
-        if member and not asked["n"] and not answer.startswith("[stopped"):
+        progress.flush()
+        if member and not tool_ctx.unasked and not asked["n"] and not answer.startswith("[stopped"):
             answer = settle_needs(agent, answer, ask)
     except Exception as error:  # noqa: BLE001 - a failed child is a result, not a crash
         if live is not None:

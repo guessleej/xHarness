@@ -12,7 +12,7 @@ from datetime import datetime
 
 from . import __version__
 from .agent import Agent, AgentOptions
-from .config import load_config
+from .config import APPROVAL_MODES, load_config
 from .evals import format_report, load_cases, run_suite, write_results
 from .fleet import format_table, load_nodes, poll_all, poll_usage_all
 from .usage import format_history, history
@@ -45,14 +45,14 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "task",
         nargs="*",
-        help='the task; "sessions" lists saved sessions; "users" manages accounts; "report" prints the service usage report; "eval <path>" runs a suite; "acp" serves an editor over the Agent Client Protocol; "mcp-serve" offers the browser, python_run and desktop tools to an MCP client over stdio; "a2a-serve" takes tasks from other agent platforms over A2A (loopback, Bearer token); "web" starts the local UI; "desktop" opens it in a native window; "memory [list|topics|show|search|audit|consolidate|stale|verify|expire]" inspects, tidies, and re-verifies memory; "providers [presets|probe]" lists and probes endpoints; "fleet" polls the configured nodes; "route <text>" shows which model routing would pick, and why; "usage" shows token history; empty starts a REPL',
+        help='the task; "sessions" lists saved sessions; "users" manages accounts; "report" prints the service usage report; "eval <path>" runs a suite; "acp" serves an editor over the Agent Client Protocol; "mcp" manages the MCP servers whose tools the agent may use (see `xharness mcp -h`); "mcp-serve" offers the browser, python_run and desktop tools to an MCP client over stdio; "a2a-serve" takes tasks from other agent platforms over A2A (loopback, Bearer token); "web" starts the local UI; "desktop" opens it in a native window; "memory [list|topics|show|search|audit|consolidate|stale|verify|expire]" inspects, tidies, and re-verifies memory; "providers [presets|probe]" lists and probes endpoints; "fleet" polls the configured nodes; "route <text>" shows which model routing would pick, and why; "usage" shows token history; empty starts a REPL',
     )
     parser.add_argument("--config", dest="config_path", help="config file (default: ./xharness.toml, then $XHARNESS_HOME/config.toml)")
     parser.add_argument("--provider", help="provider from the config's [providers] table")
     parser.add_argument("--model", help="override the provider's model")
     parser.add_argument("--resume", help="continue a saved session id")
     parser.add_argument("--max-turns", type=int, dest="max_turns", help="max model turns per task (default 40)")
-    parser.add_argument("--approve", choices=["prompt", "auto"], help="approval for mutating tools")
+    parser.add_argument("--approve", choices=list(APPROVAL_MODES), help="approval for mutating tools")
     parser.add_argument("-y", "--yes", action="store_true", help="shorthand for --approve auto")
     parser.add_argument(
         "--no-instructions",
@@ -458,6 +458,15 @@ def _run_route(args: argparse.Namespace, config: Any) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["mcp"]:
+        from .mcp_cli import main as mcp_main
+
+        return mcp_main(argv[1:])
+    if argv[:1] == ["plugin"]:
+        from .plugin_cli import main as plugin_main
+
+        return plugin_main(argv[1:])
     args = _build_parser().parse_args(argv)
     if args.task and args.task[0] == "sessions":
         _list_sessions()

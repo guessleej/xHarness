@@ -76,8 +76,8 @@ def goal_plugin() -> Plugin:
 
 
 def run_goal(agent: Any, objective: str, max_rounds: int = DEFAULT_ROUNDS,
-             on_event: Callable[[dict[str, Any]], None] | None = None) -> str:
-    """Drive `agent` toward `objective`. Returns the last reply."""
+             on_event: Callable[[dict[str, Any]], None] | None = None, note: str = "") -> str:
+    """Drive `agent` toward `objective`. Returns the last reply. `note` goes with the first round."""
     state: GoalState | None = agent.ctx.optional("goal")
     if state is None:
         raise RuntimeError("goal mode is not available (goal plugin not mounted)")
@@ -94,7 +94,7 @@ def run_goal(agent: Any, objective: str, max_rounds: int = DEFAULT_ROUNDS,
             state.round += 1
             emit({"type": "goal", "state": "round", **state.public()})
             if state.round == 1:
-                answer = agent.run(f"Goal: {objective}", extra_context=GOAL_CONTEXT)
+                answer = agent.run(f"Goal: {objective}", extra_context=f"{GOAL_CONTEXT}\n\n{note}" if note else GOAL_CONTEXT)
             else:
                 answer = agent.run(
                     "Continue toward the goal.",

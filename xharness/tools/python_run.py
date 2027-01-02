@@ -56,7 +56,7 @@ def child_env() -> dict[str, str]:
     return env
 
 
-def _limit(memory_mb: int):
+def memory_limit(memory_mb: int):
     if os.name != "posix" or memory_mb <= 0:
         return None
 
@@ -92,7 +92,7 @@ def _run(args: dict[str, Any], ctx: ToolContext, interpreter: str, sandbox: Sand
             argv = sandbox.wrap(argv, ctx.cwd)
         completed = subprocess.run(  # nosec B603 - approved snippet, fixed argv, no shell
             argv, cwd=ctx.cwd, capture_output=True, timeout=timeout, text=True, errors="replace",
-            env=child_env(), preexec_fn=_limit(memory_mb),
+            env=child_env(), preexec_fn=memory_limit(memory_mb),
         )
     except subprocess.TimeoutExpired:
         return ToolResult(f"[timed out after {timeout:g}s]", is_error=True)

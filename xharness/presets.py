@@ -10,13 +10,17 @@ from .config import ResolvedConfig
 from .context import Harness, Plugin
 from .llm import endpoint_host as _endpoint_host, hosting_of as _hosting, llm_plugin
 from .mcp import mcp_plugin
+from .mcpstore import usable_servers
 from .memory import memory_plugin
 from .quota import quota_plugin
+from .auxiliary import auxiliary_plugin
+from .review import reviewer_plugin
 from .sandbox import sandbox_plugin
 from .session import session_plugin
 from .skills import skills_plugin
 from .goal import goal_plugin
 from .hooks import hooks_plugin
+from .folders import folders_plugin
 from .lsp import lsp_plugin
 from .schedule import schedule_plugin
 from .workflow import workflow_plugin
@@ -34,17 +38,26 @@ from .telemetry import telemetry_plugin
 from .tools import tools_plugin
 from .tools.bash import bash_tool_plugin
 from .tools.python_run import python_run_plugin
+from .tools.patch import patch_tool_plugin
+from .tools.run_code import run_code_plugin
 from .tools.chart import chart_tool_plugin
 from .tools.fs import fs_tools_plugin
 from .tools.search import search_tools_plugin
 from .tools.security import security_tool_plugin
 from .tools.todo import todo_tool_plugin
+from .machines import machines_plugin
+from .outside import outside_agents_plugin
+from .plugins import installed_plugins
 from .tools.webfetch import webfetch_tool_plugin
 from .tools.browser import browser_tools_plugin
 from .tools.desktop_control import desktop_control_plugin
 from .board import board_plugin
 from .vision import describer_from_config
 from .tools.ask import ask_tool_plugin
+
+
+#: A tool that does what these do: an account set up before it existed and denied one of them is denied it too.
+STANDS_IN_FOR = {"apply_patch": {"write", "edit"}, "run_code": {"bash", "python_run"}}
 
 
 def _load_user_plugin(module_path: str) -> Plugin:
@@ -71,11 +84,19 @@ def build_harness(
     harness = Harness()
     harness.use("tools", tools_plugin)
     harness.use("sandbox", sandbox_plugin(config.sandbox))  # before tool-bash
+    harness.use("folders", folders_plugin(getattr(config, "folders", None), user.name if user else None))
+    harness.use("machines", machines_plugin(getattr(config, "machines", None), user.name if user else None))
+    harness.use("outside-agents", outside_agents_plugin())
     harness.use("tool-fs", fs_tools_plugin)
+    harness.use("tool-patch", patch_tool_plugin)
     harness.use("tool-search", search_tools_plugin)
     harness.use("tool-bash", bash_tool_plugin)
     harness.use("tool-python", python_run_plugin(getattr(config, "python", None), getattr(config, "python_memory_mb", 2048)))
+    if getattr(config, "run_code", False):
+        harness.use("tool-run-code", run_code_plugin(getattr(config, "python", None), getattr(config, "python_memory_mb", 2048)))
     harness.use("tool-chart", chart_tool_plugin)
+    harness.use("auxiliary", auxiliary_plugin(config, tuple(getattr(user, "allowed_providers", ()) or ())))
+    harness.use("reviewer", reviewer_plugin())
     harness.use("tool-powershell", powershell_plugin())
     if getattr(config, "terminal", True):
         harness.use("terminal", terminal_plugin())
@@ -112,8 +133,7 @@ def build_harness(
         harness.use("tool-browser", browser_tools_plugin(config.browser, config.browser_approval))
     if getattr(config, "desktop_control", False):
         harness.use("tool-desktop", desktop_control_plugin(config.desktop_approval, describer_from_config(config)))
-    if config.mcp_servers:
-        harness.use("mcp", mcp_plugin(config.mcp_servers))
+    harness.use("mcp", mcp_plugin(usable_servers(config.mcp_servers, user.name if user else None)))
     if not no_session:
         harness.use(
             "session",
@@ -145,10 +165,16 @@ def build_harness(
         plugin = _load_user_plugin(str(entry["module"]))
         harness.use(str(entry["id"]), plugin, config=entry.get("config"))
 
+    denied = tuple(getattr(user, "denied_tools", ()) or ())
+
+    def drop_denied() -> None:
+        if denied:
+            harness.ctx.get("tools").remove([*denied, *(tool for tool, same_as in STANDS_IN_FOR.items() if same_as & set(denied))])
+
     # Last, so it covers every registration: built-ins, MCP servers and user
     # plugins alike. A tool that is removed is never offered to the model, so a
     # restricted tier cannot ask for it and be refused -- it simply is not there.
-    denied = tuple(getattr(user, "denied_tools", ()) or ())
-    if denied:
-        harness.ctx.get("tools").remove(denied)
+    harness.use("installed-plugins", installed_plugins(harness, getattr(config, "plugin_store", None), drop_denied))
+    harness.ctx.get("plugins").sync()
+    drop_denied()
     return harness

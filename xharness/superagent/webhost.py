@@ -37,7 +37,7 @@ class WebHandle:
         deadline = time.time() + TURN_LIMIT_SECONDS
         while True:
             start = len(conv.events)
-            if self.app.send(conv, text):
+            if self.app.send(conv, text, resumable=False):
                 break
             with conv.cond:
                 conv.cond.wait(timeout=5)
