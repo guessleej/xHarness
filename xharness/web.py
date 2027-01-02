@@ -3569,6 +3569,7 @@ body:not(.landing) .landing{display:none}
 .m-ai pre{background:var(--code-bg);color:var(--code-ink);border-radius:12px;padding:12px 14px;overflow:auto;margin:.7em 0;font:14px/1.6 var(--mono)}
 .m-ai pre code{background:transparent;padding:0;font-size:inherit;color:inherit}
 .tablewrap{overflow-x:auto;margin:.7em 0}
+blockquote{margin:.7em 0;padding:10px 14px;border-radius:12px;background:color-mix(in srgb,var(--ink) 6%,transparent)}
 .m-ai table{border-collapse:collapse;font-size:15px;min-width:60%}
 .m-ai th{text-align:left;font-weight:700;color:var(--ink-2);padding:7px 12px;background:var(--surface-2)}
 .m-ai td{padding:7px 12px;border-bottom:1px solid var(--sep)}
@@ -5054,14 +5055,15 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
 
   // ---- markdown, built as DOM nodes (model output never becomes HTML) ----------
   function inline(parent,text){
-    const re=/(`[^`]+`|\*\*[^*]+\*\*)/g;let last=0,m;
+    const re=/(`[^`]+`|\*\*[^*]+\*\*|<br\s*\/?>)/gi;let last=0,m;
     while((m=re.exec(text))){
       if(m.index>last)parent.appendChild(document.createTextNode(text.slice(last,m.index)));
-      const t=m[0],code=t[0]==='`';parent.appendChild(h(code?'code':'strong',null,code?t.slice(1,-1):t.slice(2,-2)));last=re.lastIndex;
+      const t=m[0],code=t[0]==='`';last=re.lastIndex;
+      parent.appendChild(t[0]==='<'?h('br'):h(code?'code':'strong',null,code?t.slice(1,-1):t.slice(2,-2)));
     }
     if(last<text.length)parent.appendChild(document.createTextNode(text.slice(last)));
   }
-  const LIST=/^\s*([-*+]|\d+[.)])\s+/,TROW=/^\s*\|.*\|\s*$/,TSEP=/^\s*\|[\s:|-]+\|\s*$/;
+  const LIST=/^\s*([-*+]|\d+[.)])\s+/,TROW=/^\s*\|.*\|\s*$/,TSEP=/^\s*\|[\s:|-]+\|\s*$/,QUOTE=/^\s*>\s?/;
   function cells(line){return line.trim().replace(/^\||\|$/g,'').split('|').map(c=>c.trim());}
   function md(src){
     const frag=document.createDocumentFragment(),lines=(src||'').replace(/\r/g,'').split('\n');let i=0;
@@ -5091,11 +5093,13 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
         while(i<lines.length&&TROW.test(lines[i])){const tr=h('tr');cells(lines[i]).forEach(c=>{const td=h('td');inline(td,c);tr.appendChild(td);});table.appendChild(tr);i++;}
         wrap.appendChild(table);frag.appendChild(wrap);continue;}
       if(LIST.test(ln)){frag.appendChild(list());continue;}
+      if(QUOTE.test(ln)){const buf=[],q=h('blockquote');while(i<lines.length&&QUOTE.test(lines[i]))buf.push(lines[i++].replace(QUOTE,''));
+        q.appendChild(md(buf.join('\n')));frag.appendChild(q);continue;}
       if(!ln.trim()){i++;continue;}
       const p=h('p');let first=true;
       // Always takes the line it starts on: half a table, still arriving, belongs to no branch above.
       do{if(!first)p.appendChild(h('br'));inline(p,lines[i]);first=false;i++;}
-      while(i<lines.length&&lines[i].trim()&&!/^\s*(```|#{1,4}\s)/.test(lines[i])&&!LIST.test(lines[i])&&!TROW.test(lines[i]));
+      while(i<lines.length&&lines[i].trim()&&!/^\s*(```|#{1,4}\s)/.test(lines[i])&&!LIST.test(lines[i])&&!TROW.test(lines[i])&&!QUOTE.test(lines[i]));
       frag.appendChild(p);
     }
     return frag;
@@ -6911,7 +6915,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     const text='上一次整合沒有完成。組員的成果都已存檔，請直接讀下面這些檔案，整合成一份答覆，說明每位組員做了哪一塊；不要再派工作給組員。\n'+files;
     try{await api('/api/conversations/'+conv+'/messages',{method:'POST',body:{text,keep_work:true}});}catch(e){toast(e.message,true);}
   }
-  function plainText(t){return String(t||'').replace(/[`*_#>\[\]]/g,'').replace(/\s+/g,' ').trim();}
+  function plainText(t){return String(t||'').replace(/[`*#>\[\]]|\b_+|_+\b/g,'').replace(/\s+/g,' ').trim();}
 
   // ---- rules page
   let ruleFilter='all',ruleGroup='';
