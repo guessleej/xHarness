@@ -1,20 +1,30 @@
 /* ---- glass: a drifting sky behind, floating panes above ----------------------------
-   Only what floats over moving content (rail, capsules, sheets) blurs its backdrop. Cards sit on
-   the sky, which is already soft, so for them a translucent fill looks the same at no cost. */
+   Glass only reads as glass when something with an edge lies behind it, so the sky carries a few
+   solid orbs: sharp in the gaps, blurred and bent under a pane. */
 .sky{position:fixed;inset:0;z-index:-1;overflow:hidden;background:var(--bg);pointer-events:none}
 .sky i{position:absolute;border-radius:50%;background:radial-gradient(closest-side,var(--c),transparent);animation:sky 34s ease-in-out infinite alternate}
 .sky i:nth-child(1){--c:var(--sky-1);width:84vw;height:84vw;left:-26vw;top:-38vw}
 .sky i:nth-child(2){--c:var(--sky-2);width:66vw;height:66vw;right:-22vw;top:-10vw;animation-duration:42s;animation-direction:alternate-reverse}
 .sky i:nth-child(3){--c:var(--sky-3);width:76vw;height:76vw;left:18vw;bottom:-46vw;animation-duration:50s}
 @keyframes sky{to{transform:translate3d(8vw,5vw,0) scale(1.15)}}
+.sky u{position:absolute;width:var(--d);height:var(--d);border-radius:50%;background:radial-gradient(circle at 32% 26%,rgba(255,255,255,.6),transparent 42%),var(--o);opacity:var(--orbs);animation:sky 40s ease-in-out infinite alternate}
+.sky u:nth-of-type(1){--d:19vw;--o:var(--orb-1);left:36vw;top:16vh}
+.sky u:nth-of-type(2){--d:15vw;--o:var(--orb-2);right:7vw;top:34vh;animation-duration:48s;animation-direction:alternate-reverse}
+.sky u:nth-of-type(3){--d:22vw;--o:var(--orb-3);left:43vw;bottom:-4vh;animation-duration:54s;animation-direction:alternate-reverse}
+.sky u:nth-of-type(4){--d:13vw;--o:var(--orb-4);left:8vw;bottom:10vh;animation-duration:44s}
+/* Every pane over a moving sky is redrawn each frame; the pages with long lists keep it still. */
+body:not(.view-desk):not(.view-board) .sky :is(i,u){animation-play-state:paused}
+.sky u{transition:opacity .6s}
+body:not(.view-desk):not(.view-board) .sky u{opacity:var(--orbs-far)}
 *{scrollbar-width:thin;scrollbar-color:var(--surface-3) transparent}
-.glass,.rail{background:var(--pane);-webkit-backdrop-filter:blur(20px) saturate(1.6);backdrop-filter:blur(20px) saturate(1.6);box-shadow:inset 0 1px 1px var(--rim),var(--shadow-sm)}
+.glass,.rail,.gcard,.col,.page-head.plain .htile,.mate,.pcard,.wv-box,.rlist,.rform,.fc,.kpi,.chk,.chcard,.chform,.tlscard,.mdpol,.track,.agcard,.agbox,.shelf .sv,.composer,body.view-chat:not(.landing) .conv{background:var(--sheen);-webkit-backdrop-filter:blur(12px) saturate(1.7) brightness(var(--lift));backdrop-filter:blur(12px) saturate(1.7) brightness(var(--lift));
+  box-shadow:inset 1.5px 1.5px 1px -.5px var(--rim),inset -1px -1px 1px -.5px var(--rim),inset 0 0 22px var(--glow),var(--deep)}
 option{background:var(--solid);color:var(--ink)}
 .menu,.cmdpop,.dlg,.gate .card,.viz-tip{background:var(--solid)}
 .grid-t th{background:var(--solid)}
 .ghostbtn .cnt{color:var(--solid)}
 .ghostbtn .cnt.hot,.ghostbtn.on .cnt{color:#fff}
-.mate,.pcard,.pitem,.dq,.wv-box,.rlist,.rform,.fc,.kpi,.chk,.chcard,.chform,.tlscard,.mdpol,.track,.agcard,.agbox,.rep .b,.dempty,.shelf .sv,.composer,.steps,.mcard,.disc{
+.pitem,.dq,.rep .b,.dempty,.steps,.mcard,.disc{
   box-shadow:inset 0 1px 1px var(--rim),var(--shadow-sm)}
 .mate,.pcard,.dq,.wv-box,.rlist,.rform,.fc,.chcard,.chform,.tlscard,.mdpol,.track,.agcard,.agbox,.rep .b,.dempty,.wv-head{border-radius:24px}
 .pitem,.kpi,.chk,.shelf .sv{border-radius:20px}
@@ -66,12 +76,11 @@ body:not(.view-chat) .crow.on .cn{color:inherit;font-weight:inherit}
 .page{margin-top:calc(-1*var(--top));padding-top:calc(var(--top) + 4px);scroll-padding-top:var(--top)}
 .plan-side{top:var(--top)}
 .conv{margin:0 14px 14px;border-radius:26px;overflow:hidden}
-body.view-chat:not(.landing) .conv{background:var(--surface);box-shadow:inset 0 1px 1px var(--rim),var(--shadow-sm)}
 .review{margin:0 14px 14px 0;border:0;border-radius:26px;overflow:hidden;box-shadow:inset 0 1px 1px var(--rim),var(--shadow-sm)}
 .page-head:not(.plain){--side:24px;margin:0 0 18px;border-radius:26px}
 .page-in>.page-head{max-width:1440px;margin-left:auto;margin-right:auto}
 .page-head.plain{--side:4px;padding-top:6px}
-.page-head.plain .htile{box-shadow:inset 0 1px 1px var(--rim),var(--shadow-xs);border-radius:20px}
+.page-head.plain .htile{border-radius:20px}
 .page.enter .page-in>*{animation:pop .7s var(--spring) both}
 .page.enter .gcard,.page.enter .col,.page.enter .htile{animation:pop .7s var(--spring) both;animation-delay:calc(var(--n,0)*45ms)}
 @keyframes pop{from{opacity:0;transform:translateY(24px) scale(.95)}}
@@ -99,7 +108,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface);box-shadow:inset 0 
 /* ---- desk ---------------------------------------------------------------------------- */
 #desk .page-in,#board .page-in{container-type:inline-size}
 .dgrid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:16px}
-.gcard{position:relative;display:flex;flex-direction:column;min-width:0;padding:18px 20px;border-radius:28px;background:var(--surface);box-shadow:inset 0 1px 1px var(--rim),var(--shadow-sm)}
+.gcard{position:relative;display:flex;flex-direction:column;min-width:0;padding:18px 20px;border-radius:28px}
 .gcard::before{content:"";position:absolute;inset:0;border-radius:inherit;background:radial-gradient(340px circle at var(--mx,50%) var(--my,0%),var(--glow),transparent 70%);opacity:0;transition:opacity .35s;pointer-events:none}
 .gcard:hover::before{opacity:1}
 .gcard>*{position:relative}
@@ -184,7 +193,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface);box-shadow:inset 0 
 .gbars span{position:relative;border-radius:14px;background:var(--surface-2);overflow:hidden}
 .gbars i{position:absolute;inset:auto 0 0;height:var(--h,0%);border-radius:14px;background:linear-gradient(180deg,var(--c-blue),color-mix(in srgb,var(--c-blue) 60%,transparent));transition:height .9s var(--spring)}
 .gbars .today i{background:linear-gradient(180deg,var(--c-cyan),color-mix(in srgb,var(--c-cyan) 55%,transparent))}
-.gbars em{position:absolute;left:0;right:0;bottom:min(calc(var(--h,0%) + 4px),calc(100% - 26px));font-style:normal;font-size:15px;font-weight:700;color:var(--ink)}
+.gbars em{position:absolute;left:0;right:0;bottom:min(calc(var(--h,0%) + 4px),calc(100% - 26px));font-style:normal;font-size:15px;font-weight:700;color:var(--ink);transition:bottom .9s var(--spring)}
 .gteam{display:grid;gap:2px}
 .gteam button{display:grid;grid-template-columns:36px minmax(0,1.3fr) minmax(0,1fr) 52px;align-items:center;gap:14px;width:100%;min-height:58px;padding:6px 8px;border:0;border-radius:18px;background:none;text-align:left;cursor:pointer;transition:background .2s}
 .gteam button:hover{background:var(--surface-2)}
@@ -205,7 +214,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface);box-shadow:inset 0 
 
 /* ---- board ----------------------------------------------------------------------------- */
 .board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;align-items:start}
-.col{padding:12px;border-radius:26px;background:var(--surface);box-shadow:inset 0 1px 1px var(--rim),var(--shadow-sm);transition:background .25s}
+.col{padding:12px;border-radius:26px;transition:background .25s}
 .col.over{background:color-mix(in srgb,var(--c-blue) 22%,var(--surface))}
 .col.no{opacity:.55}
 .col h2{display:flex;align-items:center;gap:8px;margin:0;padding:4px 8px 12px;font-size:16px}

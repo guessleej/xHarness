@@ -65,11 +65,12 @@
     f.id=id;f.setAttribute('color-interpolation-filters','sRGB');f.setAttribute('filterUnits','userSpaceOnUse');
     Object.entries({x:0,y:0,width:w,height:t}).forEach(([k,v])=>f.setAttribute(k,v));
     f.innerHTML='<feImage href="'+canvas.toDataURL()+'" '+size+' result="m"/><feDisplacementMap in="SourceGraphic" in2="m" scale="44" xChannelSelector="R" yChannelSelector="G"/>';
-    $('#lq-defs').appendChild(f);el.style.backdropFilter='blur(7px) url(#'+id+') saturate(1.6)';
+    $('#lq-defs').appendChild(f);el.style.backdropFilter='blur(12px) url(#'+id+') saturate(1.7) brightness(var(--lift))';
   }
   if(navigator.userAgentData&&navigator.userAgentData.brands.some(b=>b.brand==='Chromium'))
     document.querySelectorAll('[data-lq]').forEach((el,i)=>{let wait=0;
-      new ResizeObserver(()=>{clearTimeout(wait);wait=setTimeout(()=>bendEdge(el,i),160);}).observe(el);});
+      // The map is cut to one size: until it is redrawn, the plain blur covers the whole pane.
+      new ResizeObserver(()=>{el.style.backdropFilter='';clearTimeout(wait);wait=setTimeout(()=>bendEdge(el,i),160);}).observe(el);});
 
   // ---- what the desk and the board both read --------------------------------------------------------
   const JOB_HUES=['blue','violet','cyan','amber','pink','green'];
