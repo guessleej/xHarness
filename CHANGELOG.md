@@ -2,6 +2,14 @@
 
 中文 | English below
 
+## 2.5.4 — 2027-01-02
+
+- 修正整頁卡死：回答裡的表格只傳來第一列時，或標題前面有空格時，瀏覽器會停在「頁面沒有回應」。1.9.0到2.5.3都有這個問題。
+
+**English**
+
+- Fixed a frozen page: when only the first row of a table had arrived, or a heading was indented, the browser stopped responding. Versions 1.9.0 to 2.5.3 are affected.
+
 ## 2.5.3 — 2026-12-23
 
 - 行動計畫每一步的「僅某某提出」只列真的發言人，不再露出「round1」「成員1」這類內部代號。
