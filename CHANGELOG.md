@@ -24,6 +24,7 @@
 - **Python SDK**：`from xharness.sdk import XHarness`，在自己的程式裡交代工作；編輯器（ACP）也能接續以前的交談。
 - **頁首變矮**：只有調度台、同事與機器保留深色頁首，標題與說明同一列；其他頁改成一列淺色標題。寬螢幕的內容最寬1440置中。
 - 回覆裡的巢狀清單照層次顯示，編號不再接錯。
+- **修正整頁卡死**：回答裡的表格只傳來第一列時，或標題前面有空格時，瀏覽器會停在「頁面沒有回應」。1.9.0到2.5.3都有這個問題。
 - **工作區換版面**：左邊固定列出交談，可以搜尋與分組；「檔案、變更、終端機、時間線」這些要看時才在右邊開成分頁，能並排也能放大。輸入框收成一列，資料夾、機器與附件都收進加號。團隊、機器、管理維持編號步驟。
 - **預覽檔案**：在右邊直接看Word、Excel、PowerPoint、PDF、圖片、表格與程式碼，不必下載。回覆裡改過的檔案點一下就看到差異，服務重開後也還在。
 - **程式審閱**：新的一頁，列出GitHub與GitLab上等你審的變更；逐行留言、核准、要求修改（GitHub）、合併，也可以請助理先看過並擬好留言，由你決定送不送。每個人用自己的權杖登入。
@@ -43,6 +44,7 @@ Matching DeepSeek Harness in features and interface, in four steps: the executio
 - **Side jobs** (titles, compaction, review) can each have their own model.
 - **Search** uses an index that covers commands and tool output. Fixed: a hit whose conversation was already in the list was not shown.
 - **Branch from any reply** into a new conversation that carries everything up to that point; the original is untouched. Also `/branch`.
+- **Fixed a frozen page**: when only the first row of a table had arrived, or a heading was indented, the browser stopped responding. Versions 1.9.0 to 2.5.3 are affected.
 - **Side conversations** in the review panel: ask beside the main one without interrupting or adding to it, from a selection if you like; quote the answer back, or turn it into a conversation. Also `/side`.
 - **Resuming after a restart**: work cut off by a restart carries on by itself and open pages reconnect. At most two automatic attempts, then a person presses the button; `[sessions] auto_resume = false` turns it off.
 - **Timeline** in the review panel: time and tokens of every step, and the to-do list; totals appear under each reply.

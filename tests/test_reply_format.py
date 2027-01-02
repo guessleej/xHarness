@@ -16,11 +16,15 @@ const document={createTextNode:text,createDocumentFragment(){const kids=[];retur
 """
 
 
-def render(source: str) -> str:
+def run(what: str) -> str:
     start = INDEX_HTML.index("  function inline(parent,text){")
     code = INDEX_HTML[start:INDEX_HTML.index("  // ---- what a tool call is, in words", start)]
-    script = f"{DOM}{code}process.stdout.write(md({json.dumps(source)}).html);"
+    script = f"{DOM}{code}process.stdout.write(String({what}));"
     return subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True, timeout=20).stdout
+
+
+def render(source: str) -> str:
+    return run(f"md({json.dumps(source)}).html")
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="needs Node")
@@ -34,6 +38,16 @@ def render(source: str) -> str:
 ])
 def test_lists_keep_their_nesting_and_numbers(source, expected):
     assert render(source) == expected
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs Node")
+def test_a_reply_that_is_still_arriving_never_stops_the_page():
+    reply = ("完成\n\n| 章節 | 主題 |\n|---|---|\n| 壹 | `C#` |\n\n  ## 縮排標題\n\n1. a\n   - b\n\n```py\nx = 1\n```\n"
+             "| 只有一列 |\n文字 | 有直線 |\n#### \n   ```\n- \n")
+    # Every length the text can have while it streams in; a line no branch takes would loop until the timeout.
+    assert run(f"[...{json.dumps(reply)}].map((_,n,all)=>md(all.slice(0,n+1).join('')).html).length") == str(len(reply))
+    assert render("| a | b |") == "<p>| a | b |</p>"
+    assert render("  ## a") == "<p>  ## a</p>"
 
 
 def test_a_search_hit_is_shown_even_when_its_conversation_is_already_in_the_list():

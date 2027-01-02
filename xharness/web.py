@@ -5031,8 +5031,9 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       if(LIST.test(ln)){frag.appendChild(list());continue;}
       if(!ln.trim()){i++;continue;}
       const p=h('p');let first=true;
-      while(i<lines.length&&lines[i].trim()&&!/^\s*(```|#{1,4}\s)/.test(lines[i])&&!LIST.test(lines[i])&&!TROW.test(lines[i])){
-        if(!first)p.appendChild(h('br'));inline(p,lines[i]);first=false;i++;}
+      // Always takes the line it starts on: half a table, still arriving, belongs to no branch above.
+      do{if(!first)p.appendChild(h('br'));inline(p,lines[i]);first=false;i++;}
+      while(i<lines.length&&lines[i].trim()&&!/^\s*(```|#{1,4}\s)/.test(lines[i])&&!LIST.test(lines[i])&&!TROW.test(lines[i]));
       frag.appendChild(p);
     }
     return frag;
