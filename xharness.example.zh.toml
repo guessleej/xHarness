@@ -6,8 +6,8 @@
 default_provider = "local"
 
 # "prompt" | "review" | "auto"：有副作用的工具（bash、write、edit）動手前怎麼核准。
-# prompt每次問人；review先由模型審查，有疑慮或高風險才問人；auto全部放行。
-approval = "prompt"
+# prompt＝手動，每次問人；review＝自動，直接做到有答案，收不回來的事才問人；auto＝完全不問人。
+approval = "review"
 
 max_turns = 40
 
@@ -215,7 +215,7 @@ model = "your-model-id"
 # [plugin_store.settings.my-plugin]       # 交給這個代號的外掛的設定
 # [web]
 # model_switch = true          # 使用者可以切換對話的模型（各層級可用 providers = [...] 限制）
-# approval_modes = ["prompt", "review"]   # 每段交談可以選的核准方式；加上"auto"才會出現「全部放行」
+# approval_modes = ["prompt", "review"]   # 每段交談可以選的核准方式；["prompt", "auto"]＝「自動」完全不問人；三個都寫會多出「全部放行」
 
 # 雜務各自指定模型；沒寫的跟著交談的模型。
 # [auxiliary]

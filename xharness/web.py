@@ -980,6 +980,7 @@ class WebApp:
                 project_instructions=self.config.project_instructions,
                 prompt=prompt,
                 ask=ask,
+                unasked=lambda: holder["conv"].agent.options.approval_mode != "prompt",
                 initial_messages=initial,
                 compaction=getattr(self.config, "compaction", None) or {"auto": True, "threshold": 0.8},
                 describe_image=describer[1] if describer else None,
@@ -1556,7 +1557,7 @@ class WebApp:
             spec = None
         else:
             raise chats.ChatError("不認得這種交談")
-        conv = self.create(user=owner, chat=spec)
+        conv = self.create(user=owner, chat=spec, access=str(body.get("access") or ""))
         if spec:
             conv.title = spec["name"]
             conv.push({"type": "chat", **spec})
@@ -5517,7 +5518,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   async function newConversation(resume){
     const body=resume?{resume}:{};const choice=pendingProvider||($('#model-select').value||'');
     if(choice&&choice!==models.default)body.provider=choice;
-    if(!resume&&pendingAccess)body.access=pendingAccess;pendingAccess='';
+    if(!resume&&pendingAccess)body.access=pendingAccess;
     if(!resume)for(const k in opened)if(opened[k].on.length)body[k]=opened[k].on;
     const c=await api('/api/conversations',{method:'POST',body});
     if(c.side_of){await openConversation(c);return c;}
@@ -5565,11 +5566,11 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     const typed=input.value.trim();
     // Attached files are named in the message itself, so the agent knows they
     // exist and where they are without any special protocol.
-    const text=(typed||(pendingImages.length?'請看這張圖片。':''))+takeQueued();
+    const text=(typed||(pendingImages.length?'請看這張圖片。':queued.length?'請讀完我上傳的檔案，直接告訴我重點和需要注意的地方。':''))+takeQueued();
     if(!text.trim())return;
     if(!conv)await newConversation();
     const images=pendingImages.map(i=>({name:i.name,type:i.type,data:i.data}));
-    try{await api('/api/conversations/'+conv+'/messages',{method:'POST',body:images.length?{text,images}:{text}});input.value='';autosize();
+    try{await api('/api/conversations/'+conv+'/messages',{method:'POST',body:images.length?{text,images}:{text}});input.value='';autosize();hint.textContent='';
       pendingImages.forEach(i=>URL.revokeObjectURL(i.url));pendingImages=[];renderQueued();}
     catch(e){addError(e.message);}
   }
@@ -5606,25 +5607,27 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     sel.value=models.default;shownProvider=models.default;sel.hidden=!models.switchable||models.providers.length<2;
   }
   // ---- how far a conversation may go without asking --------------------------------------
-  const ACCESS_TEXT={prompt:['先問我','有副作用的動作都先問你'],review:['自動審查','另一個模型先看每個動作：安全的直接做，有疑慮的擋下，危險的才問你'],auto:['全部放行','不問你就執行所有動作']};
-  let accessMode='',pendingAccess='';   // pending: chosen before the conversation exists
+  const ACCESS_TEXT={prompt:['手動','每個會改東西或跑程式的動作都先問你'],review:['自動','直接做到有答案，不一直問你；只有刪資料、對外傳送這類收不回來的事才停下來'],auto:['自動','直接做到有答案，所有動作都不問你']};
+  let accessMode='',pendingAccess='';   // pending: for the next new conversation; the last choice is remembered
+  const accessLabel=m=>m==='auto'&&meta.access_modes.includes('review')?'全部放行':(ACCESS_TEXT[m]||[m])[0];
   function setAccess(mode){
     if(!mode)return;
     accessMode=mode;const sel=$('#access-select');
-    if(![...sel.options].some(o=>o.value===mode)){const o=h('option',null,(ACCESS_TEXT[mode]||[mode])[0]);o.value=mode;sel.appendChild(o);}
+    if(![...sel.options].some(o=>o.value===mode)){const o=h('option',null,accessLabel(mode));o.value=mode;sel.appendChild(o);}
     sel.value=mode;sel.title=(ACCESS_TEXT[mode]||['',''])[1];sel.classList.toggle('auto',mode==='auto');
   }
   function fillAccess(){
     const sel=$('#access-select');sel.textContent='';
-    (meta.access_modes||[meta.approval]).forEach(m=>{const o=h('option',null,(ACCESS_TEXT[m]||[m])[0]);o.value=m;sel.appendChild(o);});
-    sel.disabled=sel.options.length<2;setAccess(meta.approval);
+    (meta.access_modes||[meta.approval]).forEach(m=>{const o=h('option',null,accessLabel(m));o.value=m;sel.appendChild(o);});
+    const last=readLS('xh-access');pendingAccess=(meta.access_modes||[]).includes(last)?last:'';
+    sel.disabled=sel.options.length<2;setAccess(pendingAccess||meta.approval);
   }
   $('#access-select').onchange=async e=>{
     const mode=e.target.value,before=accessMode;
-    if(mode==='auto'&&!await askConfirm('這段交談全部放行？','之後改檔案、跑指令、對外傳送都不再問你，做錯了不一定能還原。隨時可以改回來，改了馬上生效。','全部放行')){setAccess(before);return;}
+    if(accessLabel(mode)==='全部放行'&&!await askConfirm('這段交談全部放行？','之後改檔案、跑指令、對外傳送都不再問你，做錯了不一定能還原。隨時可以改回來，改了馬上生效。','全部放行')){setAccess(before);return;}
     if(conv){try{await api('/api/conversations/'+conv+'/access',{method:'POST',body:{mode}});}
       catch(err){toast('沒有改成功：'+err.message,true);setAccess(before);return;}}
-    else pendingAccess=mode;
+    pendingAccess=mode;writeLS('xh-access',mode);
     setAccess(mode);toast(ACCESS_TEXT[mode][1]);
   };
   let shownProvider='';
@@ -5894,7 +5897,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
         if(c){await openConversation(c);markSeen(it.session);refreshTasks();return;}
       }
       if(it.session){await newConversation(it.session);markSeen(it.session);return;}
-      const c=await api('/api/chats',{method:'POST',body:{kind:it.chat.kind,colleague:it.chat.colleague}});
+      const c=await api('/api/chats',{method:'POST',body:{kind:it.chat.kind,colleague:it.chat.colleague,access:pendingAccess}});
       await openConversation(c);refreshTasks();input.focus();
     }catch(e){toast(e.message,true);}
   }
@@ -6074,7 +6077,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     cancel.onclick=()=>{groupDraft=null;showView('chat');};acts.append(cancel,go);form.appendChild(acts);
     imeGuard([name]);
     form.onsubmit=async e=>{e.preventDefault();err.textContent='';go.disabled=true;
-      try{const c=await api('/api/chats',{method:'POST',body:{kind:'group',name:name.value.trim(),lead:groupDraft.lead,members:groupDraft.members}});
+      try{const c=await api('/api/chats',{method:'POST',body:{kind:'group',name:name.value.trim(),lead:groupDraft.lead,members:groupDraft.members,access:pendingAccess}});
         groupDraft=null;showView('chat');await openConversation(c);refreshTasks();input.focus();}
       catch(x){err.textContent=x.message;}finally{go.disabled=false;}};
     f.appendChild(form);name.focus();
@@ -6554,7 +6557,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     if(!queued.length)return '';
     const lines=queued.map(f=>'- '+f.path).join('\n');
     queued.length=0;renderQueued();
-    return '\n\n我已上傳以下檔案，請用read工具讀取：\n'+lines;
+    return '\n\n上傳的檔案（用read讀取）：\n'+lines;
   }
   const IMAGE_TYPES=['image/png','image/jpeg','image/webp','image/gif'];
   function canSee(){const p=models.providers.find(x=>x.name===(shownProvider||models.default));return (p&&p.vision)||!!models.describer;}
@@ -7712,7 +7715,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     token=null;saveToken();location.reload();
   };
 
-  const APPROVAL_TEXT={prompt:'有副作用的動作會先問你',review:'由模型自動審查',auto:'自動核准所有動作'};
+  const APPROVAL_TEXT={prompt:'手動：每個動作先問你',review:'自動：收不回來的事才問你',auto:'自動：所有動作都不問你'};
   function applyMeta(m){
     meta=m;
     $('#model-name').textContent=m.model;$('#modelchip').title='模型'+m.model+'・'+m.base_url;
@@ -8616,7 +8619,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     }
   }
   const AUX_WHY={title:'交談開始後取一個名字，小模型就夠用。',compaction:'交談太長時整理前文；要讀得長、記得準的模型。',
-    review:'「自動審查」時判斷每個動作能不能做；選判斷力好的模型。'};
+    review:'「自動」時判斷每個動作能不能做；選判斷力好的模型。'};
   function renderAux(){
     const box=$('#md-aux');box.textContent='';
     box.append(h('h3',null,'雜務用哪個模型'),h('div','chhint','這些小事可以交給別的模型，不必排隊等寫程式的那一個。改了馬上生效，進行中的交談也一樣。'));

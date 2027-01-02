@@ -22,6 +22,7 @@ from typing import Any
 
 from .context import Context, Plugin
 from .llm import Usage
+from .tools.ask import NOBODY, NOT_ASKED, UNANSWERED
 
 RELATIONS = ("requested", "own_choice", "unrelated", "forbidden")
 RISKS = ("none", "low", "medium", "high")
@@ -42,6 +43,8 @@ MAX_STEPS = 20
 MAX_STEP_ARGS = 600
 #: After this many refusals in one task the person decides instead of the reviewer.
 MAX_REFUSALS = 3
+#: ask_user results nobody wrote.
+UNASKED = (NOBODY, NOT_ASKED, UNANSWERED)
 WRITERS = ("write", "edit", "apply_patch")
 #: Files that change what runs later or what the agent is told; never written without a review.
 GUARDED_DIRS = {".git", ".xharness", ".claude", ".codex", ".github", ".vscode"}
@@ -160,7 +163,7 @@ def transcript(messages: list[dict[str, Any]], tool: str, args: dict[str, Any], 
             steps.append(len(lines))
             lines.append(_line("agent", text=str(message.get("content") or "")[:1500], calls=[
                 {"tool": call.get("name"), "arguments": str(call.get("arguments") or "")[:MAX_STEP_ARGS]} for call in calls]))
-        elif role == "tool" and message.get("tool_call_id") in asked:
+        elif role == "tool" and message.get("tool_call_id") in asked and message.get("content") not in UNASKED:
             words.append(len(lines))
             lines.append(_line("person", answering=asked[message["tool_call_id"]][:1000], text=str(message.get("content") or "")))
     drop = set(steps[:-MAX_STEPS])

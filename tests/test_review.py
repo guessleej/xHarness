@@ -189,3 +189,11 @@ def test_side_jobs_use_their_own_model_and_unknown_names_are_refused(tmp_path, m
     path.write_text(base + '[auxiliary]\ntitle = "nope"\n')
     with pytest.raises(ValueError):
         load_config(str(path))
+
+
+def test_a_question_that_was_never_shown_permits_nothing():
+    from xharness.tools.ask import NOT_ASKED
+
+    messages = [{"role": "assistant", "content": "", "tool_calls": [{"id": "a", "name": "ask_user", "arguments": "{}"}]},
+                {"role": "tool", "tool_call_id": "a", "content": NOT_ASKED}]
+    assert '"by": "person"' not in transcript(messages, "bash", {"command": "x"}, "bash: x", "/w", [], None)

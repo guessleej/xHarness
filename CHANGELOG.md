@@ -6,7 +6,8 @@
 
 功能與操作介面開始對齊DeepSeek Harness，分四批做完：執行核心、對話操作、外掛與串接、介面。
 
-- **核准方式可以逐段交談選**：輸入框旁邊選「先問我」或「自動審查」。自動審查先由模型判斷，與交代的事無關的擋下，高風險的一定問人，其餘直接做；每一步都標出審查結果。「全部放行」要管理者在設定檔開放才會出現。
+- **核准只分「自動」和「手動」**：在輸入框旁邊選，會記住上次的選擇。自動直接做到有答案，不再一步一步要你允許，也不中途丟選擇題，改由助理自己判斷並在回答裡說明假設；只有刪資料、對外傳送這類收不回來的事才停下來，與交代無關的動作會擋下。手動是每個動作都先問，組員有拿不定的事也會交給你判斷。範例設定改成自動；既有設定檔照舊，寫`approval = "auto"`就完全不問。
+- **上傳檔案可以直接送出**：不必打字，助理會讀完檔案直接整理重點。
 - **接外部工具**：「團隊」多一頁，接上GitHub、Notion這類遠端MCP伺服器；支援每個人各自登入、匯入其他程式的設定、試連。命令列是`xharness mcp`。MCP的resources也讀得到。
 - **一次改多個檔**：新工具`apply_patch`，全部對得上才寫入；核准前看得到每個檔的差異。
 - **寫程式呼叫工具**：新工具`run_code`，一支程式呼叫多個工具，少等幾個來回；程式裡每個呼叫仍各自核准。預設關閉，用`[tools] run_code = true`打開。
@@ -37,7 +38,8 @@
 
 Matching DeepSeek Harness in features and interface, in four steps: the execution core, working in a conversation, plugins and connections, and the interface.
 
-- **Approval per conversation**: ask me, or automatic review, next to the message box. In a review a model judges first: calls unrelated to the request are refused, high risk always goes to the person, the rest run; every step shows the outcome. Allow-all appears only when the config file offers it.
+- **Approval is either Automatic or Manual**, next to the message box, and the last choice is remembered. Automatic works straight through to an answer: no step-by-step permission and no multiple-choice questions, the assistant decides and states what it assumed. It stops only for what cannot be undone, such as deleting data or sending it out, and refuses calls unrelated to the request. Manual asks before every action, and group members put open cases to you. The example configuration now uses Automatic; existing files keep their setting, and `approval = "auto"` never asks.
+- **Uploaded files can be sent without typing**: the assistant reads them and gives you the key points.
 - **External tools**: a new Team page connects remote MCP servers, with sign-in per person, importing settings of other programs, and a connection test; `xharness mcp` on the command line. MCP resources can be read.
 - **`apply_patch`** changes several files at once, all or nothing, with each file's diff shown before approval.
 - **`run_code`** lets the model write a program that calls several tools; each call inside keeps its own approval. Off by default: `[tools] run_code = true`.

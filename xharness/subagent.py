@@ -202,6 +202,7 @@ def run_child(
             review=tool_ctx.review,
             prompt=approve,
             ask=ask if member else None,
+            unasked=lambda: tool_ctx.unasked,
             exclude_tools=exclusions(ctx.get("tools"), found, hidden | (
                 {t.name for t in ctx.get("tools").list() if t.mutating} if read_only else set())),
             project_instructions=False,
@@ -215,7 +216,7 @@ def run_child(
     ctx.emit("subagent/start", {"name": name, "task": task, "parent": tool_ctx.agent, "role": found.name if found else ""})
     try:
         answer = agent.run(task)
-        if member and not asked["n"] and not answer.startswith("[stopped"):
+        if member and not tool_ctx.unasked and not asked["n"] and not answer.startswith("[stopped"):
             answer = settle_needs(agent, answer, ask)
     except Exception as error:  # noqa: BLE001 - a failed child is a result, not a crash
         if live is not None:

@@ -6,7 +6,7 @@ default_provider = "local"
 
 # "prompt" | "review" | "auto": how calls with side effects (bash, write, edit) are approved.
 # prompt asks every time; review lets a model judge first and asks when in doubt or at high risk; auto allows all.
-approval = "prompt"
+approval = "review"
 
 max_turns = 40
 

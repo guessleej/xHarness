@@ -36,6 +36,11 @@ NOBODY = (
     "on the most reasonable assumption and state that assumption plainly in your "
     "final answer, or stop and say exactly what you need to know."
 )
+NOT_ASKED = (
+    "The person chose to let you work without being asked, so the question was not shown. "
+    "Take the option you put first, or the most reasonable reading, and carry on until there is a result. "
+    "State the assumption in one sentence of your final answer."
+)
 UNANSWERED = (
     "The person did not answer (the question timed out or the task was stopped). "
     "Do not repeat the question. Proceed on the most reasonable assumption and state "
@@ -136,6 +141,8 @@ def _ask(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     options = clean_options(args.get("options"))
     if isinstance(options, str):
         return ToolResult(options, is_error=True)
+    if ctx.unasked:
+        return ToolResult(NOT_ASKED)
     if ctx.ask is None:
         return ToolResult(NOBODY)
     about = " ".join(str(args.get("about") or "").split())[:MAX_LABEL_CHARS]

@@ -251,6 +251,8 @@ class AgentOptions:
     #: or None. Absent means nobody is there to answer, and the tool says so.
     #: A third argument, when given, says who asks and about what (see subagent.py).
     ask: Callable[..., str | None] | None = None
+    #: True while the person wants results without being asked; read at every call, so it can change mid-task.
+    unasked: Callable[[], bool] | None = None
     on_delta: Callable[[str], None] | None = None
     on_tool_start: Callable[[str, str], None] | None = None
     on_tool_end: Callable[[str, str, bool], None] | None = None
@@ -904,6 +906,7 @@ class Agent:
             approve=approve,
             agent=self.options.name,
             ask=self.options.ask,
+            unasked=bool(self.options.unasked and self.options.unasked()),
             confirm=confirm,
             call=lambda name, arguments: self._nested_call(registry, name, arguments),
             review=self._review if self.options.approval_mode == "review" else None,

@@ -99,6 +99,7 @@ class Team(Fake):
 
 def team_app(tmp_path, llm=None):
     app, _ = make_app(tmp_path)
+    app.approval_mode = "prompt"
     llm = llm or Team()
     factory = app.harness_factory
 

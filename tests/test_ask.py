@@ -20,6 +20,7 @@ from xharness.tools import ToolContext, tools_plugin
 from xharness.tools.ask import (
     MAX_ANSWER_CHARS,
     NOBODY,
+    NOT_ASKED,
     UNANSWERED,
     ask_tool_plugin,
     clean_options,
@@ -153,7 +154,7 @@ def make_app(turns):
         harness.ctx.provide("llm", adapter)
         return harness
 
-    return WebApp(CONFIG, approval_mode="auto", harness_factory=factory), adapter
+    return WebApp(CONFIG, approval_mode="prompt", harness_factory=factory), adapter
 
 
 def wait_until(predicate, timeout=5.0):
@@ -383,3 +384,14 @@ def test_free_text_answer_is_ime_safe():
 def test_approval_and_question_cards_carry_no_colour_bar():
     page = _script()
     assert not re.search(r"\.msg\.(approval|question):before", page)
+
+
+def test_an_automatic_conversation_decides_instead_of_asking():
+    asked = []
+    quiet = ToolContext(cwd=".", approve=lambda _s: True, unasked=True, ask=lambda *a: asked.append(a) or "1")
+    assert _ask(ARGS, quiet).output == NOT_ASKED and not asked
+    app = WebApp(CONFIG, approval_mode="review")
+    conv = app.create()
+    assert conv.agent.options.unasked()
+    app.set_access(conv, "prompt")
+    assert not conv.agent.options.unasked()     # switching applies to the next question
