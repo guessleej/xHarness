@@ -3,3 +3,7 @@
 a47fed6758b524e8803584ac0fdbd8ac480b1d4b:tests/test_redact.py:generic-api-key:73
 # xterm.js壓縮檔裡的變數名稱FourKeyMap，不是金鑰
 xharness/ui/xterm.js:generic-api-key:1
+# 快捷鍵定義裡的按鍵名稱（KeyO、KeyL），不是金鑰；欄位已改名，這幾行對應已在歷史裡的那一版
+1d3e6362424eb9db1282f0f1e0ee1ece1a606172:xharness/ui/keys.js:generic-api-key:8
+1d3e6362424eb9db1282f0f1e0ee1ece1a606172:xharness/ui/keys.js:generic-api-key:9
+1d3e6362424eb9db1282f0f1e0ee1ece1a606172:xharness/ui/keys.js:generic-api-key:10

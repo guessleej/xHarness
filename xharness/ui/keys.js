@@ -3,22 +3,22 @@
   // gives the same shortcut. "Mod" is Command on a Mac and Ctrl elsewhere.
   const onMac=/Mac|iPhone|iPad/.test(navigator.platform),TAKEN=/^Mod\+(Shift\+)?Key[NTWQ]$/;
   const SHORTCUTS=[
-    {id:'find',name:'搜尋頁面、交談或動作',also:'search palette',key:'Mod+KeyK',run:()=>findAnything()},
-    {id:'keys',name:'查詢與修改快捷鍵',also:'keyboard shortcuts',key:'Mod+Slash',run:()=>showKeys()},
-    {id:'new',name:'開新交談',also:'new chat',key:'Mod+Shift+KeyO',run:()=>newConversation()},
-    {id:'write',name:'回到輸入框',also:'focus message box',key:'Mod+Shift+KeyL',run:()=>{if(view!=='chat')showView('chat');input.focus();}},
-    {id:'tall',name:'展開或收起輸入框',also:'expand draft',key:'Mod+Shift+KeyE',run:()=>{if(view==='chat')setTall(!tall);}},
-    {id:'stop',name:'停止目前的任務',also:'stop',key:'Mod+Period',run:()=>{if(view==='chat'&&running)stopTask();}},
-    {id:'panel',name:'打開或收起右側欄',also:'right panel',key:'Mod+Backslash',run:()=>{if(view==='chat')$('#btn-review').click();}},
-    {id:'files',name:'看檔案',also:'files',key:'',run:()=>{if(view==='chat')openReview('files');}},
-    {id:'web',name:'開網頁',also:'browser',key:'',run:()=>{if(view==='chat')openReview('web');}},
-    {id:'side',name:'在側欄問一句',also:'side question',key:'',run:()=>{if(view==='chat'&&conv)newSide('');}},
-    {id:'plan',name:'開關計畫模式',also:'plan mode',key:'',run:()=>{if(view==='chat')togglePlan();}},
-    {id:'desk',name:'到調度台',also:'desk',key:'',run:()=>showView('desk')},
-    {id:'theme',name:'切換深淺色',also:'dark light theme',key:'',run:()=>switchTheme()}];
+    {id:'find',name:'搜尋頁面、交談或動作',also:'search palette',combo:'Mod+KeyK',run:()=>findAnything()},
+    {id:'keys',name:'查詢與修改快捷鍵',also:'keyboard shortcuts',combo:'Mod+Slash',run:()=>showKeys()},
+    {id:'new',name:'開新交談',also:'new chat',combo:'Mod+Shift+KeyO',run:()=>newConversation()},
+    {id:'write',name:'回到輸入框',also:'focus message box',combo:'Mod+Shift+KeyL',run:()=>{if(view!=='chat')showView('chat');input.focus();}},
+    {id:'tall',name:'展開或收起輸入框',also:'expand draft',combo:'Mod+Shift+KeyE',run:()=>{if(view==='chat')setTall(!tall);}},
+    {id:'stop',name:'停止目前的任務',also:'stop',combo:'Mod+Period',run:()=>{if(view==='chat'&&running)stopTask();}},
+    {id:'panel',name:'打開或收起右側欄',also:'right panel',combo:'Mod+Backslash',run:()=>{if(view==='chat')$('#btn-review').click();}},
+    {id:'files',name:'看檔案',also:'files',combo:'',run:()=>{if(view==='chat')openReview('files');}},
+    {id:'web',name:'開網頁',also:'browser',combo:'',run:()=>{if(view==='chat')openReview('web');}},
+    {id:'side',name:'在側欄問一句',also:'side question',combo:'',run:()=>{if(view==='chat'&&conv)newSide('');}},
+    {id:'plan',name:'開關計畫模式',also:'plan mode',combo:'',run:()=>{if(view==='chat')togglePlan();}},
+    {id:'desk',name:'到調度台',also:'desk',combo:'',run:()=>showView('desk')},
+    {id:'theme',name:'切換深淺色',also:'dark light theme',combo:'',run:()=>switchTheme()}];
   const FIXED_KEYS=[['送出訊息','Enter'],['在訊息裡換行','Shift+Enter'],['選指令','/'],['提到一個檔案','@'],['存檔（修改檔案時）','Mod+KeyS'],['關閉最上層的視窗','Escape']];
   let keySet={};try{keySet=JSON.parse(readLS('xh-keys')||'{}')||{};}catch(e){}
-  const keyOf=s=>typeof keySet[s.id]==='string'?keySet[s.id]:s.key;
+  const keyOf=s=>typeof keySet[s.id]==='string'?keySet[s.id]:s.combo;
   const KEYCAPS={Mod:onMac?'⌘':'Ctrl',Ctrl:onMac?'⌃':'Ctrl',Alt:onMac?'⌥':'Alt',Shift:onMac?'⇧':'Shift',Slash:'/',Backslash:'\\',Period:'.',Comma:',',Semicolon:';',Quote:'\u0027',
     BracketLeft:'[',BracketRight:']',Minus:'-',Equal:'=',Backquote:'`',Escape:'Esc',ArrowUp:'↑',ArrowDown:'↓',ArrowLeft:'←',ArrowRight:'→'};
   const keyText=combo=>combo.split('+').map(k=>KEYCAPS[k]||k.replace(/^(Key|Digit)/,'')).join(onMac?'':'+');
@@ -28,7 +28,7 @@
   }
   const whole=combo=>/^((Mod|Ctrl|Alt)\+|F\d)/.test(combo);
   function bindKey(s,combo){
-    if(combo===s.key)delete keySet[s.id];else keySet[s.id]=combo;
+    if(combo===s.combo)delete keySet[s.id];else keySet[s.id]=combo;
     writeLS('xh-keys',JSON.stringify(keySet));keyHints();
   }
   function keyHints(){const k=keyOf(SHORTCUTS[0]),el=$('#btn-palette kbd');el.textContent=k?keyText(k):'';el.hidden=!k;}
@@ -68,7 +68,7 @@
         n++;const mine=note.id===s.id,row=h('div','keyrow'),t=h('span','kn',s.name),b=h('button','keycap'+(mine&&recording?' rec':'')),k=keyOf(s);b.type='button';
         b.textContent=mine&&recording?'請按鍵…':k?keyText(k):'還沒設';b.title='改這個快捷鍵';b.setAttribute('aria-label',s.name+'：'+b.textContent);b.onclick=()=>record(s);
         if(mine)t.appendChild(h('small',null,note.text));row.append(t);
-        if(k!==s.key&&!(mine&&recording))row.appendChild(toolBtn('undo','還原成預設',()=>{const other=SHORTCUTS.find(x=>x!==s&&s.key&&keyOf(x)===s.key);if(other)bindKey(other,'');bindKey(s,s.key);note={};paint();}));
+        if(k!==s.combo&&!(mine&&recording))row.appendChild(toolBtn('undo','還原成預設',()=>{const other=SHORTCUTS.find(x=>x!==s&&s.combo&&keyOf(x)===s.combo);if(other)bindKey(other,'');bindKey(s,s.combo);note={};paint();}));
         row.appendChild(b);list.appendChild(row);});
       const fixed=FIXED_KEYS.filter(f=>hit(f[0],'',f[1]));
       if(fixed.length){list.appendChild(h('div','keyh','固定的按鍵'));fixed.forEach(f=>{const row=h('div','keyrow');row.append(h('span','kn',f[0]),h('span','keycap fix',keyText(f[1])));list.appendChild(row);});}
