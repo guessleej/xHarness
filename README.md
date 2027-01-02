@@ -2,7 +2,7 @@
 
 中文 | [English](README.en.md)
 
-[![CI](https://github.com/guessleej/xHarness/actions/workflows/ci.yml/badge.svg)](https://github.com/guessleej/xHarness/actions/workflows/ci.yml)
+[![CI](https://github.com/xCloudinfo-EnterpriseTeam/xHarness/actions/workflows/ci.yml/badge.svg)](https://github.com/xCloudinfo-EnterpriseTeam/xHarness/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-red.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 
@@ -13,7 +13,7 @@
 ![三步上手](docs/images/xharness_quickstart.png)
 
 ```sh
-git clone https://github.com/guessleej/xHarness.git && cd xHarness
+git clone https://github.com/xCloudinfo-EnterpriseTeam/xHarness.git && cd xHarness
 python3 -m venv .venv && ./.venv/bin/pip install -e .
 XHARNESS_BASE_URL=http://localhost:8080/v1 XHARNESS_MODEL=your-model ./.venv/bin/xharness web
 ```

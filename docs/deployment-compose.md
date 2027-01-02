@@ -44,7 +44,7 @@ A model server on a private CA is connected to with verification on: paste that 
 ## Fresh install
 
 ```bash
-git clone https://github.com/guessleej/xHarness.git ~/xharness && cd ~/xharness
+git clone https://github.com/xCloudinfo-EnterpriseTeam/xHarness.git ~/xharness && cd ~/xharness
 cp compose.env.example .env          # ports, UID; uncomment COMPOSE_PROFILES for the demo site
 mkdir -p data/node work/node data/demo work/demo
 (umask 077; mkdir -p secrets

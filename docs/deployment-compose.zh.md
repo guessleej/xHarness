@@ -44,7 +44,7 @@
 ## 全新安裝
 
 ```bash
-git clone https://github.com/guessleej/xHarness.git ~/xharness && cd ~/xharness
+git clone https://github.com/xCloudinfo-EnterpriseTeam/xHarness.git ~/xharness && cd ~/xharness
 cp compose.env.example .env          # 依需要改埠、UID，要展示站就取消COMPOSE_PROFILES那行的註解
 mkdir -p data/node work/node data/demo work/demo
 (umask 077; mkdir -p secrets

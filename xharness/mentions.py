@@ -130,6 +130,7 @@ def _matches(root: str, prefix: str, needle: str) -> list[tuple[int, str, int]]:
 def delivered(cwd: str, since: float, answer: str = "") -> list[dict[str, Any]]:
     """Documents made or changed in the workspace since `since`: those the answer names first, then the newest."""
     found, looked = [], 0
+    since -= 1      # file times come from a coarser clock than time.time()
     for folder, dirs, names in os.walk(cwd):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".") and not (folder == cwd and d == "uploads")]
         looked += len(names)

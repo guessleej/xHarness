@@ -25,8 +25,8 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/guessleej/xHarness"
-Issues = "https://github.com/guessleej/xHarness/issues"
+Homepage = "https://github.com/xCloudinfo-EnterpriseTeam/xHarness"
+Issues = "https://github.com/xCloudinfo-EnterpriseTeam/xHarness/issues"
 
 [project.scripts]
 xharness = "xharness.cli:main"
