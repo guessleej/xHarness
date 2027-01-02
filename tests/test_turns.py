@@ -1,6 +1,8 @@
 """Requests read back from a log: counting, copying, replaying, timing, and what a restart cut off."""
 import json
 import os
+import sys
+import threading
 
 import pytest
 
@@ -119,3 +121,33 @@ def test_replay_shows_steps_and_hides_what_a_side_conversation_inherited():
     inherited = [{**e, "inherited": True} for e in log]
     side = inherited + [{"type": "branch", "side": True, "of": "x"}, start("2"), user("2"), reply("b"), end()]
     assert [(e["text"], e["turn"]) for e in turns.replay(side)] == [("2", 2), ("b", 2)]
+
+
+def test_what_members_said_and_did_comes_back_with_the_conversation():
+    log = [{"type": "turn-start", "text": "比較", "ts": "2027-01-02T00:00:00+00:00"},
+           {"type": "message", "role": "assistant", "content": "先看檔", "agent": "乙", "ts": "2027-01-02T00:00:02+00:00",
+            "tool_calls": [{"id": "1", "name": "read", "arguments": "{}"}]},
+           {"type": "tool-result", "agent": "乙", "call_id": "1", "name": "read", "output": "x", "ts": "2027-01-02T00:00:05+00:00"},
+           {"type": "telemetry", "agent": "乙", "tool_calls": 1},
+           {"type": "message", "role": "assistant", "content": "發言", "agent": "room/甲"},
+           {"type": "agent-run", "name": "乙", "status": "done", "seconds": 5},
+           {"type": "message", "role": "assistant", "content": "好了"},
+           {"type": "turn-end", "state": "done"},
+           {"type": "files", "items": [{"path": "a.xlsx", "bytes": 1}]}]
+    shown = turns.replay(log)
+    assert [(e["type"], e.get("step")) for e in shown if e["type"].startswith("subagent")] == [
+        ("subagent_start", None), ("subagent_step", "say"), ("subagent_step", "tool_start"), ("subagent_step", "tool_end"), ("subagent_end", None)]
+    assert shown[-1] == {"type": "files", "items": [{"path": "a.xlsx", "bytes": 1}], "replay": True}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="thread numbers share the process numbers on Linux only")
+def test_a_thread_with_the_old_number_is_not_the_old_process():
+    assert turns._alive(os.getppid())
+    done = threading.Event()
+    thread = threading.Thread(target=done.wait)
+    thread.start()
+    try:
+        assert thread.native_id != os.getpid() and not turns._alive(thread.native_id)
+    finally:
+        done.set()
+        thread.join()

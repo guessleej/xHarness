@@ -66,7 +66,7 @@ from .speech import SpeechStore
 from .subagent import DECIDED
 from .goal import run_goal
 from .forge import ForgeStore
-from .mentions import expand as expand_mentions, list_files
+from .mentions import delivered, expand as expand_mentions, list_files
 from .hall import HallRegistry
 from .board import board_snapshot
 from .vision import describer_from_config, save_images
@@ -324,6 +324,7 @@ class Conversation:
     def push(self, event: dict[str, Any]) -> None:
         with self.cond:
             event["seq"] = len(self.events) + 1
+            event.setdefault("at", round(time.time(), 1))
             self.events.append(event)
             self.last_activity = time.time()
             if event.get("type") == "tool_start" and not event.get("replay"):
@@ -395,6 +396,8 @@ class Conversation:
 
 
 WORK_TASK_CHARS = 300
+#: of a member's own words, when it hands its work back
+WORK_ANSWER_CHARS = 20_000
 #: Where a group member's result is kept, under the conversation's workspace: if the lead fails while
 #: putting the answer together, the members' work is still there to read and to integrate again.
 RESULTS_DIR = os.path.join(".xharness", "results")
@@ -1010,7 +1013,8 @@ class WebApp:
         def child_start(payload: Any) -> None:
             name, task = str(payload.get("name")), str(payload.get("task") or "")
             conv.children[name] = task
-            conv.push({"type": "subagent_start", "name": payload.get("name"), "task": task[:200]})
+            conv.push({"type": "subagent_start", "name": payload.get("name"), "task": task[:600],
+                       "role": str(payload.get("role") or "")})
             if chat["kind"] != "group" or payload.get("parent") != "main":
                 return
             with conv.work_lock:
@@ -1024,7 +1028,8 @@ class WebApp:
         def child_end(payload: Any) -> None:
             name = str(payload.get("name"))
             conv.children.pop(name, None)
-            conv.push({"type": "subagent_end", "name": payload.get("name"), "ok": bool(payload.get("ok"))})
+            conv.push({"type": "subagent_end", "name": payload.get("name"), "ok": bool(payload.get("ok")),
+                       "answer": str(payload.get("answer") or "")[:WORK_ANSWER_CHARS]})
             if chat["kind"] != "group":
                 return
             answer = str(payload.get("answer") or "")
@@ -1043,6 +1048,7 @@ class WebApp:
 
         harness.ctx.on("subagent/start", child_start)
         harness.ctx.on("subagent/end", child_end)
+        harness.ctx.on("subagent/step", lambda info: conv.push({"type": "subagent_step", **info}))
         # Team-against-team halls: hosted here, joined from anywhere that can reach this address.
         harness.ctx.provide("halls", self.halls)
         harness.ctx.provide("host_url", lambda: self.host_url(conv))
@@ -1148,7 +1154,10 @@ class WebApp:
         else:
             conv.push({"type": "user", "text": text, "turn": turn, "images": len(images or []), "goal": bool(goal),
                        "reminder": bool(note), "keep_work": bool(kept)})
-        started = bool(again and session and turns.begun(SessionLog.load(session.id, conv.user), again))
+        before = SessionLog.load(session.id, conv.user) if again and session else []
+        started = bool(again and before and turns.begun(before, again))
+        # What was made before the restart belongs to this request too.
+        asked = (turns.when(before[again.start]) if again and before else None) or conv.started_at or time.time()
 
         def run() -> None:
             finished = False
@@ -1168,6 +1177,12 @@ class WebApp:
                     extra = "\n\n".join(part for part in (note, attached) if part) or None
                     answer = conv.agent.run(text, extra_context=extra, images=(images or []) + pictures)
                 spent = self._end_turn(conv, "stopped" if work is None and conv.agent.stop_requested else "done")
+                made = delivered(cwd, asked, answer)
+                if made:
+                    conv.push({"type": "files", "items": made})
+                    log = conv.harness.ctx.optional("session")
+                    if log:
+                        log.append({"type": "files", "items": made})
                 conv.push({"type": "done", "answer": answer, "usage": conv.usage(), "turn": turn, "spent": spent})
                 self.announce(conv, "done", answer)
                 self.plan_desk.task_finished(conv, turn, answer)
@@ -3576,6 +3591,24 @@ body:not(.landing) .landing{display:none}
 .step-detail .cap{font-size:15px;color:var(--ink-3);margin:6px 0 4px}
 .pre{background:var(--code-bg);color:var(--code-ink);border-radius:10px;padding:10px 12px;font:14px/1.55 var(--mono);white-space:pre-wrap;word-break:break-word;max-height:300px;overflow:auto;margin:0}
 
+/* what each agent of a conversation is doing */
+.mcard{margin:12px 0;border-radius:15px;background:var(--surface);box-shadow:var(--shadow-xs);animation:rise .3s var(--ease)}
+.mc-head{width:100%;display:flex;align-items:center;gap:10px;padding:10px 14px;border:0;background:transparent;font:inherit;text-align:left;color:var(--ink);cursor:pointer}
+.mc-who{flex:1;min-width:0}
+.mc-who b{display:block;font-size:16px;line-height:1.3}
+.mc-now{display:block;font-size:15px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mc-tm{font-size:15px;color:var(--ink-2);white-space:nowrap;font-variant-numeric:tabular-nums}
+.mc-body{padding:0 14px 12px;max-height:380px;overflow-y:auto;overscroll-behavior:contain}
+.mcard.closed .mc-body{display:none}
+.mc-task{font-size:15px;color:var(--ink-2);background:var(--surface-2);border-radius:11px;padding:8px 12px;white-space:pre-wrap;word-break:break-word;max-height:110px;overflow-y:auto}
+.mc-say{font-size:16px;margin:8px 0}
+.mc-result{background:var(--surface-2);border-radius:11px;padding:8px 14px;margin-top:10px}
+.nowbar{display:flex;flex-wrap:wrap;gap:6px 18px;max-width:calc(var(--col) - 48px);margin:0 auto 8px;padding:8px 14px;border-radius:13px;background:var(--surface);box-shadow:var(--shadow-xs);font-size:15px;color:var(--ink-2)}
+.nowbar>span{display:flex;align-items:center;gap:8px;min-width:0;max-width:100%}
+.nowbar b{color:var(--ink);white-space:nowrap}
+.nowbar .do{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nowbar .t{white-space:nowrap;font-variant-numeric:tabular-nums}
+
 /* diffs */
 .diff{font:14px/1.6 var(--mono);border-radius:11px;background:var(--surface-2);overflow:auto;max-height:340px}
 .diff div{padding:0 12px;white-space:pre;min-width:max-content}
@@ -4559,7 +4592,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
         <span class="chead" id="conv-who"></span>
         <span class="title" id="conv-title">新交談</span>
         <span class="convseg" id="conv-seg" role="tablist" aria-label="群組畫面" hidden>
-          <button class="on" data-cv="work" role="tab">工作</button><button data-cv="log" role="tab">過程紀錄</button></span>
+          <button class="on" data-cv="log" role="tab">交談</button><button data-cv="work" role="tab">分工總覽</button></span>
         <span class="pill" id="conv-state" hidden></span>
         <span class="use" id="conv-use"></span>
         <span class="grow"></span>
@@ -4580,6 +4613,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
         <div class="workview" id="workview" aria-label="群組的工作"></div>
       </div>
       <div class="composer-wrap">
+        <div class="nowbar" id="nowbar" role="status" aria-label="現在誰在做什麼" hidden></div>
         <div class="composer" id="composer">
           <div class="cmdpop" id="cmdpop" role="listbox" aria-label="指令" hidden></div>
           <div class="cmdpop folderpop" id="folderpop" role="group" aria-label="這段交談還能用的資料夾與機器" hidden></div>
@@ -4963,8 +4997,11 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   function ago(ts){if(!ts)return '';const s=Math.max(0,Date.now()/1000-ts);
     if(s<60)return '剛剛';if(s<3600)return Math.floor(s/60)+'分鐘前';if(s<86400)return Math.floor(s/3600)+'小時前';
     const d=new Date(ts*1000);return (d.getMonth()+1)+'/'+d.getDate();}
-  function stickBottom(){const near=scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight<160;return near;}
-  function toBottom(force){if(force||(stickBottom()&&!document.body.classList.contains('work-on')))scroller.scrollTop=scroller.scrollHeight;}
+  // Only scrolling up stops the thread from following: something tall just added must not count as that.
+  let following=true,lastTop=0;
+  scroller.addEventListener('scroll',()=>{const top=scroller.scrollTop,near=scroller.scrollHeight-top-scroller.clientHeight<160;
+    if(near)following=true;else if(top<lastTop-4)following=false;lastTop=top;},{passive:true});
+  function toBottom(force){if(force)following=true;if(force||(following&&!document.body.classList.contains('work-on')))scroller.scrollTop=scroller.scrollHeight;}
 
   // ---- theme and the glass top bar -------------------------------------------
   const root=document.documentElement;
@@ -5292,30 +5329,96 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   function closeSteps(){if(stepsBox&&!stepsBox.querySelector('.spin')&&!stepsBox.querySelector('.badmark'))stepsBox.classList.add('closed');stepsBox=null;}
   function toolStart(ev){
     finishAssistant();
-    const outer=ev.parent!=null?rows[ev.parent]:null,box=outer?outer.closest('.steps'):ensureSteps(),lab=toolLabel(ev.name,ev.args);
-    const step=h('div','step'),row=h('div','step-row'),ic=h('span','ic');ic.appendChild(icon(lab.icon));
+    const outer=ev.parent!=null?rows[ev.parent]:null,box=outer?outer.closest('.steps'):ensureSteps(),step=callRow(ev);
+    let home=box.querySelector('.steps-body');
+    if(outer){home=outer.querySelector('.substeps');if(!home){home=h('div','substeps');outer.appendChild(home);}}
+    home.appendChild(step);
+    rows[ev.call||('n'+Object.keys(rows).length)]=step;stepsHead(box);toBottom();
+  }
+  function callRow(ev){
+    const lab=toolLabel(ev.name,ev.args),step=h('div','step'),row=h('div','step-row'),ic=h('span','ic');ic.appendChild(icon(lab.icon));
     const lb=h('span','lb',lab.verb);if(lab.target){lb.appendChild(h('code',null,lab.target));}
     const st=h('span','spin');
     row.append(ic,lb,h('span','delta'),h('span','tm'),st);
     const det=h('div','step-detail');det.appendChild(h('div','cap','參數'));det.appendChild(h('pre','pre',ev.args||'(無)'));
     row.onclick=()=>step.classList.toggle('open');
     step.append(row,det);
-    let home=box.querySelector('.steps-body');
-    if(outer){home=outer.querySelector('.substeps');if(!home){home=h('div','substeps');outer.appendChild(home);}}
-    home.appendChild(step);
-    step._t0=Date.now();step._label=lab.verb+(lab.target?' '+lab.target:'');rows[ev.call||('n'+Object.keys(rows).length)]=step;stepsHead(box);toBottom();
+    step._t0=Date.now();step._label=lab.verb+(lab.target?' '+lab.target:'');return step;
+  }
+  function settleStep(step,ev){
+    const sp=step.querySelector('.spin');if(sp){const m=h('span',ev.ok?'okmark':'badmark');m.appendChild(icon(ev.ok?'check':'x'));sp.replaceWith(m);}
+    const secs=ev.replay?ev.seconds||0:(Date.now()-(step._t0||Date.now()))/1000;step.querySelector('.tm').textContent=secs>=0.1?secs.toFixed(1)+'秒':'';
+    const det=step.querySelector('.step-detail');det.appendChild(h('div','cap',ev.ok?'結果':'錯誤'));det.appendChild(h('pre','pre',ev.output||'(沒有輸出)'));
   }
   function toolEnd(ev){
     let step=ev.call!=null?rows[ev.call]:null;
     if(!step){const all=[...transcript.querySelectorAll('.step')].reverse();step=all.find(s=>s.querySelector('.spin'));}
     if(!step)return;
-    const sp=step.querySelector('.spin');if(sp){const m=h('span',ev.ok?'okmark':'badmark');m.appendChild(icon(ev.ok?'check':'x'));sp.replaceWith(m);}
-    const secs=ev.replay?ev.seconds||0:(Date.now()-(step._t0||Date.now()))/1000;step.querySelector('.tm').textContent=secs>=0.1?secs.toFixed(1)+'秒':'';
-    const det=step.querySelector('.step-detail');det.appendChild(h('div','cap',ev.ok?'結果':'錯誤'));det.appendChild(h('pre','pre',ev.output||'(沒有輸出)'));
+    settleStep(step,ev);
     const mine=changes.filter(c=>c.call===ev.call);
     if(mine.length){const st=ev.ok?'applied':(/denied/.test(ev.output||'')?'denied':'skipped');mine.forEach(c=>{c.status=st;});renderChanges();}
     stepsHead(step.closest('.steps'));
   }
+  // ---- each agent at work: a card in the thread, and one line above the message box ----------
+  const MC_PILL={running:['running','處理中'],done:['idle','完成'],failed:['error','沒有完成'],cut:['skipped','中斷']};
+  let cards={},leadNow=null;
+  const mmss=s=>{s=Math.max(0,Math.floor(s));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0');};
+  const since=at=>Date.now()/1000-at;
+  function cardState(c,state){c.state=state;const [cls,text]=MC_PILL[state];c.pill.className='pill '+cls;c.pill.textContent=text;}
+  function cardDoing(c,text){c.doing=text;c.doingAt=Date.now()/1000;setText(c.now,text);}
+  function memberStart(ev){
+    finishAssistant();closeSteps();
+    const el=h('div','mcard'),head=h('button','mc-head'),who=h('span','mc-who'),name=ev.role||ev.name,c={el,name,at:ev.at||Date.now()/1000,steps:0,rows:{},say:null,text:'',replay:!!ev.replay};
+    head.type='button';c.now=h('span','mc-now');c.tm=h('span','mc-tm');c.pill=h('span','pill');c.body=h('div','mc-body');
+    who.append(h('b',null,name),c.now);head.append(avatar(mateOf(name).avatar,34),who,c.tm,c.pill);
+    head.onclick=()=>el.classList.toggle('closed');el.append(head,c.body);
+    if(ev.task)c.body.appendChild(h('div','mc-task','交辦：'+ev.task));
+    cards[ev.name]=c;cardState(c,'running');cardDoing(c,'正在想怎麼做');transcript.appendChild(el);toBottom();
+  }
+  function memberStep(ev){
+    const c=cards[ev.name];if(!c)return;
+    const stick=c.body.scrollHeight-c.body.scrollTop-c.body.clientHeight<40;
+    if(ev.step==='say'){
+      if(!c.say){c.say=h('div','mc-say');c.text='';c.body.appendChild(c.say);}
+      c.text+=ev.text;c.say.textContent='';c.say.appendChild(md(c.text));if(c.doing!=='正在寫')cardDoing(c,'正在寫');
+    }else if(ev.step==='tool_start'){
+      c.say=null;c.steps++;const row=callRow({name:ev.tool,args:ev.args});c.rows[ev.call]=row;c.body.appendChild(row);cardDoing(c,row._label);
+    }else{const row=c.rows[ev.call];if(row)settleStep(row,ev);cardDoing(c,'正在想下一步');}
+    if(stick)c.body.scrollTop=c.body.scrollHeight;
+    if(!c.replay)toBottom();
+  }
+  function memberEnd(ev){
+    const c=cards[ev.name];if(!c)return;
+    c.secs=ev.seconds!=null?ev.seconds:(ev.at||Date.now()/1000)-c.at;cardState(c,ev.ok?'done':'failed');
+    c.el.querySelectorAll('.spin').forEach(s=>s.remove());
+    setText(c.now,(ev.ok?'交回成果':'沒有做完')+'・'+c.steps+'個步驟');setText(c.tm,fmtSecs(c.secs));
+    if(ev.answer&&ev.answer.trim()!==c.text.trim()){const r=h('div','mc-result');r.appendChild(md(ev.answer));linkFiles(r);c.body.appendChild(r);}
+    c.el.classList.add('closed');
+  }
+  function cutCards(){Object.values(cards).forEach(c=>{if(c.state==='running'&&c.replay){cardState(c,'cut');setText(c.now,'中斷・'+c.steps+'個步驟');c.el.classList.add('closed');}});}
+  function leadDoing(text,at){if(!leadNow||leadNow.text!==text)leadNow={text,at:at||Date.now()/1000};}
+  function leadEvent(ev){
+    const t=ev.type;if(ev.replay)return;
+    if(t==='user'||t==='resumed')leadDoing('正在想怎麼做',ev.at);
+    else if(t==='delta')leadDoing('正在寫回答',ev.at);
+    else if(t==='tool_start')leadDoing(toolLabel(ev.name,ev.args).verb,ev.at);
+    else if(t==='tool_end')leadDoing('正在想下一步',ev.at);
+    else if(t==='done'||t==='error')leadNow=null;
+    else if(t!=='subagent_start'&&t!=='subagent_end'&&t!=='approval_request'&&t!=='question'&&t!=='approval_resolved'&&t!=='question_resolved')return;
+    paintNow();
+  }
+  // Changed in place once a second: only the words and the seconds move.
+  function paintNow(){
+    const bar=$('#nowbar'),busy=Object.values(cards).filter(c=>c.state==='running'&&!c.replay),list=[];
+    if(running&&leadNow){const who=currentChat&&(currentChat.lead||currentChat.colleague)||'助理';
+      list.push({who,text:convState==='waiting'?'等你回應':busy.length?'等組員交回成果':leadNow.text,at:leadNow.at});}
+    if(running)busy.forEach(c=>{list.push({who:c.name,text:c.doing,at:c.doingAt});setText(c.tm,mmss(since(c.at)));});
+    while(bar.children.length>list.length)bar.lastChild.remove();
+    list.forEach((x,i)=>{let n=bar.children[i];if(!n){n=h('span');n.append(h('span','spin'),h('b'),h('span','do'),h('span','t'));bar.appendChild(n);}
+      setText(n.children[1],x.who);setText(n.children[2],x.text);setText(n.children[3],mmss(since(x.at)));});
+    if(bar.hidden!==!list.length){bar.hidden=!list.length;toBottom();}
+  }
+  setInterval(paintNow,1000);
   function onChange(ev){
     const ch=Object.assign({status:'pending'},ev);changes.push(ch);
     const step=rows[ev.call];
@@ -5416,13 +5519,12 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   }
 
   function handle(ev){
-    deskEvent(ev);
     const t=ev.type;
     if(t==='user'){const b=$('#btn-resume');if(b)b.remove();showLanding(false);closeSteps();turnFrom=changes.length;addUser(ev.text,ev.images,ev.reminder);setState('running');turnWasPlan=planOn;if(!convPreview)setTitle(ev.text);}
     else if(t==='history'){showLanding(false);if(ev.role==='user'){closeSteps();addUser(ev.text);if(!convPreview)setTitle(ev.text);}
       else if(ev.role==='error'){closeSteps();addError(ev.text);}
       else{closeSteps();const a=h('div','m-ai');a.appendChild(md(ev.text));transcript.appendChild(a);replyBar(a,ev.turn,ev.text,ev.spent);}}
-    else if(t==='interrupted'){settleSpinners();closeSteps();cutNote(ev);}
+    else if(t==='interrupted'){cutCards();settleSpinners();closeSteps();cutNote(ev);}
     else if(t==='resumed'){const b=$('#btn-resume');if(b)b.remove();addNote('服務重新啟動後，接著做上面的工作。','layers');setState('running');}
     else if(t==='branched')branchedNote(ev);
     else if(t==='folders'||t==='machines')setOpened(t,ev.names);
@@ -5452,6 +5554,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     else if(t==='tool_start'){toolStart(ev);setUsage(ev.usage);}
     else if(t==='change')onChange(ev);
     else if(t==='turn_changes')changeCard();
+    else if(t==='files'){madeFiles=ev.items||[];if(ev.replay)fileCard(madeFiles);}
     else if(t==='tool_end'){toolEnd(ev);if(!ev.replay)timeSoon();}
     else if(t==='review')onReview(ev);
     else if(t==='access')setAccess(ev.mode);
@@ -5459,8 +5562,9 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     else if(t==='approval_resolved'){settleApproval(ev.id,ev.allowed);if(running)setState('running');}
     else if(t==='question'){renderQuestion(ev);setState('waiting');}
     else if(t==='question_resolved'){settleQuestion(ev.id,ev.answer);if(running)setState('running');}
-    else if(t==='subagent_start'){finishAssistant();addNote((inGroup()?'組員「'+ev.name+'」接手：':'子代理「'+ev.name+'」開始：')+ev.task,'users');}
-    else if(t==='subagent_end'){addNote((inGroup()?'組員「':'子代理「')+ev.name+'」'+(ev.ok?(inGroup()?'交回成果':'完成'):'沒有完成'),'users');}
+    else if(t==='subagent_start')memberStart(ev);
+    else if(t==='subagent_step')memberStep(ev);
+    else if(t==='subagent_end')memberEnd(ev);
     else if(t==='stop_requested'){addNote('已要求停止：下一次呼叫模型前會停下，等待中的許可一律拒絕。','stop');}
     else if(t==='done'){
       if(assistantEl)renderAssistant(true);
@@ -5469,11 +5573,12 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       else if(lastAiEl&&transcript.lastElementChild===lastAiEl)replyBar(lastAiEl,ev.turn,replyText,ev.spent);
       if(turnWasPlan&&planOn&&replyText){const b=h('button','btn primary approve-plan');b.append(icon('check'),document.createTextNode('核准計畫並執行'));
         b.onclick=async()=>{b.disabled=true;await planCommand(false);input.value='計畫核准，請照計畫執行，完成後說明你檢查了什麼。';send();b.remove();};transcript.appendChild(b);toBottom();}
-      finishAssistant();settleSpinners();closeSteps();changeCard();
+      finishAssistant();settleSpinners();closeSteps();if(madeFiles.length&&!ev.replay)fileCard(madeFiles);changeCard();
       transcript.querySelectorAll('.steps').forEach(b=>{if(!b.querySelector('.badmark'))b.classList.add('closed');});
       setState('idle');setUsage(ev.usage);refreshTasks();timeSoon();if(!ev.replay)filesMoved();
     }
     else if(t==='error'){finishAssistant();settleSpinners();closeSteps();changeCard();addError(ev.message);setState('error');setUsage(ev.usage);refreshTasks();}
+    leadEvent(ev);deskEvent(ev);
   }
 
   async function connect(id,after){
@@ -5499,7 +5604,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     setTimeout(()=>reattach(source,id,seen),4000);
   }
   function resetThread(){
-    transcript.textContent='';assistantEl=null;assistantText='';stepsBox=null;changes=[];turnFrom=0;changeAt='';lastAiEl=null;convTitle='';knownRatings={};
+    cards={};leadNow=null;paintNow();transcript.textContent='';assistantEl=null;assistantText='';stepsBox=null;changes=[];turnFrom=0;changeAt='';lastAiEl=null;convTitle='';knownRatings={};
     jobs={};reminders=[];renderJobs();agents=[];discs={};lastRoute='';renderAgents();$('#goalbar').hidden=true;setPlan(false);
     Object.keys(rows).forEach(k=>delete rows[k]);renderChanges();$('#conv-use').textContent='';clearWork();
     sides=[];sideClear();sideHint();sideTabs();timeSig='';timeOpen.clear();$('#rv-time').textContent='';$('#ask-sel').hidden=true;
@@ -6588,7 +6693,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   // The person directs: work goes to a group's members, and only what no rule settles comes
   // back as a decision. Polled parts are updated in place, keyed, so nothing typed is lost.
   const DSTATE={running:'進行中',waiting:'等你判斷',done:'已完成'},MSTATE={running:'處理中',waiting:'等你判斷',idle:'空閒'};
-  let leadFailed=false,workItems=[],pendQ={},pendA={},rulesApplied={},ruleCache=null,lastAnswer='',lastRequest='',convView='work',selItem=null,deskTimer=null,workRaf=0;
+  let leadFailed=false,workItems=[],pendQ={},pendA={},rulesApplied={},ruleCache=null,lastAnswer='',lastRequest='',madeFiles=[],convView='log',selItem=null,deskTimer=null,workRaf=0;
   const HOME=()=>window.innerWidth>=900?'desk':'chat';
   async function loadRules(){try{ruleCache=await api('/api/rules');}catch(e){ruleCache=ruleCache||{items:[],groups:[],admin:false};}return ruleCache;}
   function ruleText(id){const r=ruleCache&&ruleCache.items.find(x=>x.id===id);return r?r.text:'';}
@@ -6727,11 +6832,11 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   // ---- a group's work, in the conversation
   function seedWork(c){workItems=(c.work||[]).map(w=>Object.assign({},w));rulesApplied=Object.assign({},c.rules_applied||{});
     if(Object.keys(rulesApplied).length&&!ruleCache)loadRules().then(workChanged);}
-  function clearWork(){leadFailed=false;workItems=[];pendQ={};pendA={};rulesApplied={};lastAnswer='';lastRequest='';selItem=null;$('#workview').textContent='';}
+  function clearWork(){leadFailed=false;workItems=[];pendQ={};pendA={};rulesApplied={};lastAnswer='';lastRequest='';madeFiles=[];selItem=null;$('#workview').textContent='';}
   function setConvView(v){convView=v;document.body.classList.toggle('work-on',inGroup()&&v==='work');
     $('#conv-seg').querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.cv===v));if(v==='work')workChanged();else toBottom(true);}
   $('#conv-seg').querySelectorAll('button').forEach(b=>b.onclick=()=>setConvView(b.dataset.cv));
-  function groupMode(){const g=inGroup();$('#conv-seg').hidden=!g;if(g)setConvView('work');else document.body.classList.remove('work-on');}
+  function groupMode(){const g=inGroup();$('#conv-seg').hidden=!g;if(g)setConvView('log');else document.body.classList.remove('work-on');}
   function workChanged(){if(!inGroup()||workRaf)return;workRaf=requestAnimationFrame(()=>{workRaf=0;renderWork();});}
   function deskEvent(ev){
     const t=ev.type;
@@ -6742,11 +6847,11 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     else if(t==='approval_resolved')delete pendA[ev.id];
     else if(t==='rules_applied'){rulesApplied=ev.counts||{};if(Object.keys(rulesApplied).some(id=>!ruleText(id)))loadRules().then(workChanged);}
     else if(t==='rule_added'){if(ruleCache&&ev.rule)ruleCache.items.push(ev.rule);}
-    else if(t==='user'){leadFailed=false;lastAnswer='';if(!ev.keep_work){lastRequest=ev.text||'';workItems=[];}}
+    else if(t==='user'){leadFailed=false;lastAnswer='';madeFiles=[];if(!ev.keep_work){lastRequest=ev.text||'';workItems=[];}}
     else if(t==='error')leadFailed=true;
     else if(t==='history'){if(ev.role==='user')lastRequest=ev.text||'';else if(ev.role==='assistant')lastAnswer=ev.text||'';}
     else if(t==='done'){if(ev.answer||assistantText)lastAnswer=ev.answer||assistantText;}
-    else if(!['delta','tool_start','tool_end','error'].includes(t))return;
+    else if(!['delta','tool_start','tool_end','error','subagent_step'].includes(t))return;
     if(t==='delta'||t==='tool_start')return;
     workChanged();
   }
@@ -6791,11 +6896,11 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     const redo=$('#wv-redo');redo.hidden=!(broken&&saved.length);
     if(!redo.hidden)setText(redo.querySelector('.m'),'組員交回的'+saved.length+'件成果都已存檔，不必重做；按下面的按鈕，組長只讀這些成果重新整合。');
     const ans=$('#wv-answer-box');ans.hidden=running||!lastAnswer||broken;
-    if(!ans.hidden&&ans.dataset.sig!==lastAnswer){ans.dataset.sig=lastAnswer;const a=ans.lastChild;a.textContent='';a.appendChild(md(lastAnswer));}
+    if(!ans.hidden&&ans.dataset.sig!==lastAnswer){ans.dataset.sig=lastAnswer;const a=ans.lastChild;a.textContent='';if(madeFiles.length)a.appendChild(fileRows(madeFiles));a.appendChild(md(lastAnswer));linkFiles(a);}
     const people=peopleOf(chat).map(n=>{
       const mine=workItems.filter(w=>w.who===n),cur=[...mine].reverse().find(w=>w.state==='running'||w.state==='waiting');
-      const lead=n===chat.lead,state=cur?cur.state:(lead&&running?'running':'idle');
-      return {n,lead,state,task:cur?cur.task:(lead?(running?(c.running+c.waiting?'等組員交回成果':'調度與整合'):'等你交代'):(mine.length?'交回'+mine.filter(w=>w.state==='done').length+'件':'還沒派到工作')),
+      const lead=n===chat.lead,state=cur?cur.state:(lead&&running?'running':'idle'),card=Object.values(cards).reverse().find(c=>c.name===n&&c.state==='running');
+      return {n,lead,state,task:cur?(card?card.doing+'・'+cur.task:cur.task):(lead?(running?(c.running+c.waiting?'等組員交回成果':'調度與整合'):'等你交代'):(mine.length?'交回'+mine.filter(w=>w.state==='done').length+'件':'還沒派到工作')),
         done:mine.filter(w=>w.state==='done').length,all:mine.length};});
     syncSig(box.querySelector('.wv-mates'),people,p=>p.n,p=>JSON.stringify(p),p=>{
       const m=mateOf(p.n),d=h('div','wv-mate'),hd=h('div','hd'),nm=h('div');nm.style.minWidth='0';nm.style.flex='1';

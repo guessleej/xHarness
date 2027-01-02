@@ -105,7 +105,12 @@ def _alive(pid: int) -> bool:
         return False
     except OSError:
         pass
-    return True
+    try:
+        # A thread answers to its own number too; in a container that is how the old number comes back.
+        with open(f"/proc/{pid}/status", encoding="ascii", errors="replace") as status:
+            return f"\nTgid:\t{pid}\n" in status.read()
+    except OSError:
+        return True
 
 
 def interrupted(events: list[dict[str, Any]]) -> Turn | None:
@@ -119,7 +124,7 @@ def interrupted(events: list[dict[str, Any]]) -> Turn | None:
     return None if _alive(int((last.opened or {}).get("pid") or 0)) else last
 
 
-def _when(event: dict[str, Any]) -> float | None:
+def when(event: dict[str, Any]) -> float | None:
     try:
         return datetime.fromisoformat(str(event.get("ts"))).timestamp()
     except ValueError:
@@ -155,10 +160,10 @@ def timeline(events: list[dict[str, Any]]) -> dict[str, Any]:
         steps: list[dict[str, Any]] = []
         total = {"calls": 0, "tools": 0, "prompt_tokens": 0, "completion_tokens": 0}
         metered = True
-        first = next((at for e in events[turn.start:turn.end] if (at := _when(e)) is not None), None)
+        first = next((at for e in events[turn.start:turn.end] if (at := when(e)) is not None), None)
         ended, previous, arguments = first, {}, {}
         for event in events[turn.start:turn.end]:
-            at, agent, kind = _when(event), str(event.get("agent") or "main"), event.get("type")
+            at, agent, kind = when(event), str(event.get("agent") or "main"), event.get("type")
             if at is None or kind not in ("turn-start", "turn-end", "context", "message", "tool-result", "compaction"):
                 continue
             ended = at
@@ -205,6 +210,37 @@ def spent(row: dict[str, Any]) -> dict[str, Any]:
             "tokens": row["prompt_tokens"] + row["completion_tokens"] if row["metered"] else None}
 
 
+def _member(shown: list[dict[str, Any]], members: dict[str, dict[str, Any]], event: dict[str, Any]) -> None:
+    """One logged event of an agent the main one started, as the page's events."""
+    kind = event.get("type")
+    name = str(event.get("name") if kind == "agent-run" else event.get("agent") or "")
+    if kind == "agent-run":
+        if name in members:
+            done = event.get("status") == "done"
+            shown.append({"type": "subagent_end", "name": name, "ok": done, "seconds": event.get("seconds"), "replay": True})
+            del members[name]
+        return
+    # A discussion's speakers ("room/name") have their own card.
+    if "/" in name or kind not in ("message", "tool-result") or event.get("role") == "user":
+        return
+    if name not in members:
+        members[name] = {"calls": {}, "count": 0, "at": when(event)}
+        shown.append({"type": "subagent_start", "name": name, "role": "", "task": "", "replay": True})
+    member, at = members[name], when(event)
+    if kind == "message":
+        member["calls"] = {str(call.get("id")): call for call in event.get("tool_calls") or []}
+        if event.get("content"):
+            shown.append({"type": "subagent_step", "step": "say", "name": name, "text": str(event["content"]) + "\n\n"})
+    else:
+        call = member["calls"].get(str(event.get("call_id"))) or {}
+        member["count"] += 1
+        step = {"type": "subagent_step", "name": name, "call": member["count"], "tool": str(event.get("name") or ""), "replay": True}
+        shown.append({**step, "step": "tool_start", "args": str(call.get("arguments") or "")[:2000]})
+        shown.append({**step, "step": "tool_end", "ok": not event.get("is_error"), "output": str(event.get("output") or "")[:2000],
+                      "seconds": round(at - member["at"], 1) if at and member["at"] else None})
+    member["at"] = at
+
+
 def replay(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """A saved conversation as the page's events: requests, replies, steps and summaries, in order.
     What a side conversation inherited is left out: it is on the page next to it."""
@@ -215,10 +251,13 @@ def replay(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         shown.append({"type": "history", "role": "user", "text": turn.text, "turn": turn.number})
         reply, calls, previous, changes, changed = None, {}, None, [], False
+        members: dict[str, dict[str, Any]] = {}
+        made: dict[str, Any] | None = None
         for event in events[turn.start:turn.end]:
-            if not is_main(event):
+            if not is_main(event) or event.get("type") == "agent-run":
+                _member(shown, members, event)
                 continue
-            kind, at = event.get("type"), _when(event)
+            kind, at = event.get("type"), when(event)
             if kind == "message" and event.get("role") == "assistant":
                 calls = {str(call.get("id")): call for call in event.get("tool_calls") or []}
                 if event.get("content"):
@@ -237,6 +276,8 @@ def replay(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 # Logged as they were made, so they stand before the result of the call that made them.
                 shown += [{**change, "call": number, "status": "applied"} for change in changes]
                 changed, changes = changed or bool(changes), []
+            elif kind == "files":
+                made = {"type": "files", "items": event.get("items") or [], "replay": True}
             elif kind == "compaction":
                 shown.append({"type": "compacted", "reason": "history", "replaced": int(event.get("replaced") or 0),
                               "kept": int(event.get("kept") or 0), "summary": str(event.get("summary") or "")})
@@ -249,6 +290,8 @@ def replay(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             shown.append({"type": "interrupted", "turn": turn.number})
         if reply is not None:
             reply.update(turn=turn.number, spent=spent(row))
+        if made:
+            shown.append(made)
         if changed:
             shown.append({"type": "turn_changes"})
     return shown

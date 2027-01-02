@@ -221,3 +221,11 @@ body.panel-max .pgrip{display:none}
 html[lang=en]{--font:"Segoe UI",system-ui,"Microsoft JhengHei","PingFang TC","Noto Sans TC",sans-serif}
 #btn-lang span{color:inherit}
 .gate .linkbtn{display:block;margin:10px auto 0}
+.fmade{margin:12px 0;padding:12px 14px;border-radius:15px;background:var(--surface);box-shadow:var(--shadow-sm)}
+.fmade-h{font-size:15px;font-weight:700;color:var(--ink-2);margin-bottom:6px}
+.fmade-r{display:flex;align-items:center;gap:8px}
+.fmade-o{flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:9px 10px;border:0;border-radius:11px;background:transparent;font:inherit;font-size:16px;color:var(--ink);text-align:left;cursor:pointer}
+.fmade-o:hover{background:var(--surface-2)}
+.fmade-o .p{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.fmade-o .m{font-size:15px;color:var(--ink-2);white-space:nowrap}
+.fmade-o .go{margin-left:auto;font-size:15px;font-weight:600;color:var(--brand);white-space:nowrap}

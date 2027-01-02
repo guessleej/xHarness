@@ -120,6 +120,21 @@ def test_cut_off_work_goes_on_by_itself_as_the_same_request(monkeypatch):
     assert app_with().resume_interrupted() == 0
 
 
+
+def test_a_file_made_before_the_restart_is_still_handed_over(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    first = app_with(answers("一"))
+    conv = say(first, first.create(), "第一題")
+    cut(first, conv, {"type": "message", "role": "user", "content": "寫報告"})
+    (tmp_path / "報告.xlsx").write_text("x")
+    time.sleep(0.05)
+    app = app_with(answers("寫好了"))
+    monkeypatch.setattr(app, "_model_answers", lambda: True)
+    assert app.resume_interrupted() == 1
+    after = settle(next(iter(app.conversations.values())))
+    made = [e for e in after.events if e["type"] == "files"]
+    assert [item["path"] for item in made[-1]["items"]] == ["報告.xlsx"]
+
 def test_a_request_the_model_never_got_is_sent_as_it_was(monkeypatch):
     first = app_with(answers("一"))
     conv = say(first, first.create(), "第一題")
@@ -253,4 +268,4 @@ def test_what_a_reply_changed_is_still_shown_after_a_restart(tmp_path, monkeypat
     change = next(e for e in again.events if e["type"] == "change")
     step = next(e for e in again.events if e["type"] == "tool_start")
     assert (change["call"], change["status"], change["added"], change["diff"][-1]) == (step["call"], "applied", 1, "+one")
-    assert kinds[-3:] == ["change", "history", "turn_changes"]
+    assert kinds[-4:] == ["change", "history", "files", "turn_changes"]

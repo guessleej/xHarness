@@ -310,6 +310,16 @@
         frame.appendChild(e);});
       const hold=h('div','slidewrap');hold.append(frame,h('div','m',fill('第%s張，共',(i+1))+d.slides.length+'張'));body.appendChild(hold);});
   }
+  // What a request produced: one press opens it here, the other saves it for the program it belongs to.
+  function fileRows(items){
+    const card=h('div','fmade');card.appendChild(h('div','fmade-h','做好的檔案'));
+    items.forEach(f=>{const row=h('div','fmade-r'),open=h('button','fmade-o'),name=f.path.split('/').pop(),save=h('button','btn sm','下載');open.type=save.type='button';
+      open.title=f.path;open.append(icon('file'),h('span','p',name),h('span','m',humanSize(f.bytes)),h('span','go','開啟'));open.onclick=()=>openFile('',f.path);
+      save.onclick=async()=>{save.disabled=true;try{saveBlob(await fetchBlob(workUrl('raw','',f.path)),name);}catch(e){toast('下載失敗：'+e.message,true);}save.disabled=false;};
+      row.append(open,save);card.appendChild(row);});
+    return card;
+  }
+  function fileCard(items){transcript.appendChild(fileRows(items));toBottom();}
   // A file named in a reply opens beside it.
   function linkFiles(el){
     el.querySelectorAll('code').forEach(c=>{

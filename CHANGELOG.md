@@ -6,6 +6,8 @@
 
 - **核准只分「自動」和「手動」**：在輸入框旁邊選，會記住上次的選擇。自動直接做到有答案，不再一步一步要你允許，也不中途丟選擇題，改由助理自己判斷並在回答裡說明假設；只有刪資料、對外傳送這類收不回來的事才停下來，與交代無關的動作會擋下。手動是每個動作都先問，組員有拿不定的事也會交給你判斷。範例設定改成自動；既有設定檔照舊，寫`approval = "auto"`就完全不問。
 - **上傳檔案可以直接送出**：不必打字，助理會讀完檔案直接整理重點。
+- **看得到每位成員在做什麼**：組員與子代理接手後，交談裡各有一張卡，即時顯示他說的話、用了哪些工具、每一步的結果與花的時間，做完收合成一行，點開可以回頭看。輸入框上方一直列出現在誰在做什麼、做了多久。群組打開先看交談，原本的「工作」畫面改叫「分工總覽」。重新打開的交談也看得到當時的過程。
+- **做好的檔案直接打開**：回答下面列出這次做好的檔案，按一下在右邊開啟，旁邊可以下載；「分工總覽」也看得到。
 - **接外部工具**：「團隊」多一頁，接上GitHub、Notion這類遠端MCP伺服器；支援每個人各自登入、匯入其他程式的設定、試連。命令列是`xharness mcp`。MCP的resources也讀得到。
 - **一次改多個檔**：新工具`apply_patch`，全部對得上才寫入；核准前看得到每個檔的差異。
 - **寫程式呼叫工具**：新工具`run_code`，一支程式呼叫多個工具，少等幾個來回；程式裡每個呼叫仍各自核准。預設關閉，用`[tools] run_code = true`打開。
@@ -38,6 +40,8 @@ Matching DeepSeek Harness in features and interface, in four steps: the executio
 - **Approval is either Automatic or Manual**, next to the message box, and the last choice is remembered. Automatic works straight through to an answer: no step-by-step permission and no multiple-choice questions, the assistant decides and states what it assumed. It stops only for what cannot be undone, such as deleting data or sending it out, and refuses calls unrelated to the request. Manual asks before every action, and group members put open cases to you. The example configuration now uses Automatic; existing files keep their setting, and `approval = "auto"` never asks.
 - **Uploaded files can be sent without typing**: the assistant reads them and gives you the key points.
 - **External tools**: a new Team page connects remote MCP servers, with sign-in per person, importing settings of other programs, and a connection test; `xharness mcp` on the command line. MCP resources can be read.
+- **See what every member is doing**: when a member or sub-agent takes over, it gets its own card in the chat showing live what it says, which tools it uses, each result and the time spent; the card folds to one line when it is done. A line above the message box always names who is doing what, and for how long. Groups open on the chat; the former "Work" view is now "Overview". Reopened chats show the same steps.
+- **Files open with one press**: the files a request produced are listed under the reply; press one to open it on the right, or download it.
 - **`apply_patch`** changes several files at once, all or nothing, with each file's diff shown before approval.
 - **`run_code`** lets the model write a program that calls several tools; each call inside keeps its own approval. Off by default: `[tools] run_code = true`.
 - **Side jobs** (titles, compaction, review) can each have their own model.

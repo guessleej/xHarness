@@ -11,12 +11,18 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from typing import Any
 
 MENTION = re.compile(r"(?<![\w@./])@([^\s@,，。;；:：)）\]]+)")
 MAX_FILE_CHARS = 20_000
 MAX_TOTAL_CHARS = 60_000
 MAX_FILES = 8
+#: What a person opens, as opposed to the code that made it.
+DELIVERABLE = {".docx", ".xlsx", ".pptx", ".pdf", ".odt", ".ods", ".odp", ".csv", ".md", ".txt", ".html", ".svg", ".png",
+               ".jpg", ".jpeg", ".webp", ".gif", ".zip", ".mp3", ".wav", ".mp4"}
+MAX_DELIVERED = 12
+MAX_LOOKED = 20_000
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".xharness", ".mypy_cache", ".pytest_cache", "dist", "build"}
 MAX_LISTED = 4000
 
@@ -119,3 +125,24 @@ def _matches(root: str, prefix: str, needle: str) -> list[tuple[int, str, int]]:
         if seen > MAX_LISTED:
             break
     return found
+
+
+def delivered(cwd: str, since: float, answer: str = "") -> list[dict[str, Any]]:
+    """Documents made or changed in the workspace since `since`: those the answer names first, then the newest."""
+    found, looked = [], 0
+    for folder, dirs, names in os.walk(cwd):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".") and not (folder == cwd and d == "uploads")]
+        looked += len(names)
+        if looked > MAX_LOOKED:     # the reply must not wait for a whole disk to be read
+            break
+        for name in names:
+            if name.startswith((".", "~$")) or os.path.splitext(name)[1].lower() not in DELIVERABLE:
+                continue
+            path = os.path.join(folder, name)
+            try:
+                info = os.lstat(path)
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode) and info.st_mtime >= since:
+                found.append((name not in answer, -info.st_mtime, os.path.relpath(path, cwd).replace(os.sep, "/"), info.st_size))
+    return [{"path": path, "bytes": size} for _, _, path, size in sorted(found)[:MAX_DELIVERED]]

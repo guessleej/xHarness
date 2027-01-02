@@ -234,6 +234,24 @@ def test_rule_routes_check_who_may_change_what(tmp_path):
         app.save_rule(ALICE, {"action": "rename"})
 
 
+def test_the_page_is_told_what_a_member_says_and_does(tmp_path):
+    from xharness.context import Harness
+    from xharness.subagent import Progress
+
+    seen, doing, harness = [], [], Harness()
+    harness.ctx.on("subagent/step", seen.append)
+    progress = Progress(harness.ctx, "乙", doing.append)
+    progress.said("先")
+    progress.said("看檔")          # within the pause: sent together with what follows
+    progress.tool_start("run_code", "{}")
+    progress.tool_start("read", "{}")
+    progress.tool_end("read", "x", False)
+    progress.tool_end("run_code", "y", True)
+    steps = [(e["step"], e.get("text") or e.get("call")) for e in seen]
+    assert steps == [("say", "先"), ("say", "看檔"), ("tool_start", 1), ("tool_start", 2), ("tool_end", 2), ("tool_end", 1)]
+    assert doing == ["run_code", "read", "", ""]
+
+
 def test_a_rule_that_cannot_be_saved_leaves_the_question_open(tmp_path):
     app, _ = team_app(tmp_path)
     conv = app.open_chat(ALICE, {"kind": "group", "name": "請款組", "lead": "a", "members": ["b"]})

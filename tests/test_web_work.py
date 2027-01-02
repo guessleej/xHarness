@@ -216,3 +216,14 @@ def test_access_over_http(server):
     assert conv["access"] == "review"
     assert amy.call(f"/api/conversations/{conv['id']}/access", {"mode": "auto"})[0] == 400
     assert amy.call(f"/api/conversations/{conv['id']}/access", {"mode": "prompt"})[0] == 200
+
+
+def test_no_two_functions_of_the_page_share_a_name():
+    # Every part of the page lives in one scope, where the later one silently replaces the earlier.
+    import collections
+    import re
+
+    from xharness.web import INDEX_HTML
+
+    names = collections.Counter(re.findall(r"^  (?:async )?function (\w+)", INDEX_HTML, re.M))
+    assert [name for name, count in names.items() if count > 1] == []
