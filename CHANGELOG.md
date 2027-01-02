@@ -1,8 +1,10 @@
 # Changelog
 
-## 未發布
+中文 | English below
 
-功能與操作介面開始對齊DeepSeek Harness，分四批做完：執行核心、對話操作、外掛與串接、介面。
+## 2.6.0 — 2027-01-02
+
+功能與操作介面對齊DeepSeek Harness，分四批做完：執行核心、對話操作、外掛與串接、介面。
 
 - **核准只分「自動」和「手動」**：在輸入框旁邊選，會記住上次的選擇。自動直接做到有答案，不再一步一步要你允許，也不中途丟選擇題，改由助理自己判斷並在回答裡說明假設；只有刪資料、對外傳送這類收不回來的事才停下來，與交代無關的動作會擋下。手動是每個動作都先問，組員有拿不定的事也會交給你判斷。範例設定改成自動；既有設定檔照舊，寫`approval = "auto"`就完全不問。
 - **上傳檔案可以直接送出**：不必打字，助理會讀完檔案直接整理重點。
@@ -65,8 +67,6 @@ Matching DeepSeek Harness in features and interface, in four steps: the executio
 - **Voice**: dictate a message and have replies read aloud, through OpenAI-format speech services an administrator sets up, on-premises ones included. Without one the buttons do not appear.
 - **On your phone**: scan a code from the account menu, press Allow on the computer, and the phone is signed in. Signed-in devices can be signed out one by one.
 - **English interface**, switched on the sign-in page or in the account menu.
-
-中文 | English below
 
 ## 2.5.4 — 2027-01-02
 
