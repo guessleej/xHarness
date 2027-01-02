@@ -62,7 +62,12 @@ class SessionLog:
         os.makedirs(directory, exist_ok=True)
         self._file = os.path.join(directory, f"{self.id}.jsonl")
 
+    #: Deleted: work that was still winding down must not write the file anew.
+    closed = False
+
     def append(self, *events: dict[str, Any]) -> None:
+        if self.closed:
+            return
         try:
             with open(self._file, "a", encoding="utf-8") as handle:
                 for event in events:
@@ -189,6 +194,10 @@ def _session_path(session_id: str, user: str | None) -> str | None:
         return None
     path = os.path.join(sessions_dir(user), f"{session_id}.jsonl")
     return path if os.path.isfile(path) else None
+
+
+def session_exists(session_id: str, user: str | None) -> bool:
+    return _session_path(session_id, user) is not None
 
 
 def delete_session(session_id: str, user: str | None) -> bool:

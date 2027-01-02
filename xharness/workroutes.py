@@ -8,27 +8,34 @@ is not a person and gets none of it.
 from __future__ import annotations
 
 import base64
+import itertools
 import json
 import os
 import re
 import shutil
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
-from . import forge, preview, qr, workspace
+from . import forge, office, preview, qr, workspace
 from .mentions import list_files
 from .pairing import PairingError, device_name
 from .plan_desk import Download
 from .preview import PreviewError
 from .speech import MAX_AUDIO, SpeechError
+from .session import session_exists
+from .share import ShareError
+from .tools.browser import MAX_TABS, InteractiveBrowser, fetch_thumb
+from .triggers import EVENTS, TriggerError
 from .webterm import TerminalError
 
-AREAS = {"work", "forge", "terminals", "speech", "pair", "devices"}
+AREAS = {"work", "forge", "terminals", "speech", "pair", "devices", "browse", "shares", "triggers"}
 #: What a phone calls before it has a session.
 OPEN = {("pair", "claim"), ("pair", "collect")}
 #: The page's own files, by the address it asks for.
 ASSETS = {"xterm.js": "text/javascript; charset=utf-8", "xterm.css": "text/css; charset=utf-8"}
 MAX_BRIEF = 400_000
-PROBLEMS = (forge.ForgeError, PairingError, PreviewError, SpeechError, TerminalError)
+BROWSER_ERRORS = (OSError, RuntimeError, ValueError, KeyError)
+PROBLEMS = (forge.ForgeError, PairingError, PreviewError, ShareError, SpeechError, TerminalError, TriggerError)
 
 
 def asset(name: str) -> bytes:
@@ -45,6 +52,8 @@ class Work:
     def answer(self, handle: Callable[[], Any]) -> None:
         try:
             result = handle()
+        except preview.Changed as error:
+            self.web._json(409, {"error": str(error)})
         except PROBLEMS as error:
             self.web._json(400, {"error": str(error)})
         except PermissionError as error:
@@ -93,7 +102,9 @@ class Work:
         if what == "find":
             return list_files(roots[root], q.get("q", "")[:100])
         if what == "view":
-            return {**preview.view(path), "path": os.path.relpath(path, os.path.realpath(roots[root]))}
+            return {**preview.view(path), **self._offers(root, path), "path": self._shown(roots[root], path)}
+        if what == "text":
+            return preview.text_of(path)
         if what == "page":
             number = q.get("n", "1")
             return Download("page.png", "image/png", preview.pdf_page(path, int(number) if number.isdigit() and len(number) < 6 else 0))
@@ -101,6 +112,134 @@ class Work:
             self._send_file(path)
             return None
         raise PreviewError("沒有這個功能。")
+
+    @staticmethod
+    def _shown(base: str, path: str) -> str:
+        return os.path.relpath(path, os.path.realpath(base))
+
+    def _writable(self, root: str) -> bool:
+        return not root or any(f.name == root and f.write for f in self.app.folder_store.list(self.who))
+
+    def _offers(self, root: str, path: str) -> dict[str, Any]:
+        """What the page may do with this file besides showing it."""
+        ext, write = os.path.splitext(path)[1].lower(), self._writable(root)
+        ready = write and office.available()
+        return {"write": write, "convert": [to for to in office.TARGETS.get(ext, ()) if f".{to}" != ext] if ready else [],
+                "recalculate": ready and ext in (".xlsx", ".xlsm")}
+
+    def post_work(self, action: str, rest: list[str], body: dict[str, Any]) -> Any:
+        roots, root = self.roots(), str(body.get("root") or "")
+        path = preview.locate(roots, root, str(body.get("path") or ""))
+        if not self._writable(root):
+            raise PreviewError("這個資料夾只開放讀取，不能存檔。")
+        try:
+            return self._change(action, path, roots[root], body)
+        except OSError as error:
+            raise PreviewError(f"存不進去：{error.strerror or error}。請確認服務的帳號可以寫這個資料夾。") from error
+
+    def _change(self, action: str, path: str, base: str, body: dict[str, Any]) -> Any:
+        done: dict[str, Any]
+        if action == "save":
+            done = preview.save_text(path, str(body.get("text") or ""), str(body.get("stamp") or ""))
+        elif action == "convert":
+            target = str(body.get("to") or "")
+            if target not in office.TARGETS.get(os.path.splitext(path)[1].lower(), ()):
+                raise PreviewError("這個檔案不能轉成這種格式。")
+            made = _free_name(f"{os.path.splitext(path)[0]}.{target}")
+            office.convert(path, target, made)
+            done = {"path": self._shown(base, made)}
+        elif action == "recalculate":
+            done = office.recalculate(path)
+        else:
+            raise PreviewError("沒有這個功能。")
+        self.audit(f"file-{action}", self._shown(base, path)[:200])
+        return done
+
+    # ----- the browser pane: the tabs the assistant uses in this conversation ---------
+
+    def _tabs(self, conv_id: str) -> InteractiveBrowser | None:
+        conv = self.app.get(conv_id)
+        if conv is None or (self.app.users.enabled and conv.user != self.who):     # sign-ins live in these tabs: not even an administrator
+            raise PreviewError("找不到這段交談，請重新整理。")
+        tabs: InteractiveBrowser | None = conv.harness.ctx.optional("browser")
+        return tabs
+
+    def get_browse(self, rest: list[str], q: dict[str, str]) -> Any:
+        if rest == ["thumb"]:
+            try:
+                kind, data = fetch_thumb(q.get("u", ""))
+            except (OSError, RuntimeError, ValueError) as error:
+                raise PreviewError("讀不到這張縮圖。") from error
+            return Download("thumb", kind, data)
+        tabs = self._tabs(rest[0]) if rest else None
+        if tabs is None:
+            return {"on": not rest and bool(self.app.config.browser), "tabs": [], "view": None}
+        tab = q.get("tab", "")
+        try:
+            view = tabs.look(tab, q.get("mark", "")) if tab in tabs.tabs else None
+        except BROWSER_ERRORS as error:
+            raise PreviewError(f"瀏覽器沒有回應：{error}") from error
+        return {"on": True, "tabs": tabs.listed(), "view": view}
+
+    def post_browse(self, action: str, rest: list[str], body: dict[str, Any]) -> Any:
+        tabs = self._tabs(rest[0] if rest else "")
+        if tabs is None:
+            raise PreviewError("還沒有設定瀏覽器服務。")
+        tab, url = str(body.get("tab") or ""), str(body.get("url") or "").strip()
+        if tab not in tabs.tabs and (action != "go" or tab):
+            raise PreviewError("這個網頁已經關掉了。")
+        if action == "go" and not tab and len(tabs.tabs) >= MAX_TABS:
+            raise PreviewError(f"一段交談最多同時開{MAX_TABS}個網頁，請先關掉一個。")
+        try:
+            if action == "go":
+                if tab:
+                    tabs.go(tab, url)
+                else:
+                    tab = tabs.open(url)
+                self.audit("browse", urlsplit(url).netloc[:200])
+            elif action == "close":
+                tabs.close(tab)
+                return {"on": True, "tabs": tabs.listed(), "view": None}
+            else:
+                tabs.hand(tab, action, body)
+            return {"on": True, "tabs": tabs.listed(), "view": tabs.look(tab, str(body.get("mark") or ""))}
+        except BROWSER_ERRORS as error:
+            raise PreviewError(f"打不開或沒有反應：{error}") from error
+
+    # ----- read-only links to a conversation ------------------------------------------
+
+    def get_shares(self, rest: list[str], q: dict[str, str]) -> Any:
+        return {"links": self.app.shares.listing(self.who, rest[0] if rest else "")}
+
+    def post_shares(self, action: str, rest: list[str], body: dict[str, Any]) -> Any:
+        if action == "revoke":
+            self.app.shares.revoke(self.who, str(body.get("id") or ""))
+            self.audit("share-revoke", str(body.get("id") or "")[:16])
+            return {"ok": True}
+        session = str(body.get("session") or "")
+        if action != "create" or not session_exists(session, self.who):
+            raise ShareError("找不到這段交談的紀錄，請重新整理。")
+        token, row = self.app.shares.create(self.who, session, body.get("days"), bool(body.get("steps")))
+        self.audit("share-create", f"{session[:40]} {body.get('days')}天")
+        return {"path": f"/share#{token}", "base": self._base(), "id": row["id"]}
+
+    def _base(self) -> str:
+        return str((self.app.config.web or {}).get("public_url") or "").rstrip("/")
+
+    # ----- what GitHub may start --------------------------------------------------------
+
+    def get_triggers(self, rest: list[str], q: dict[str, str]) -> Any:
+        return {"items": self.app.triggers.store.listing(self.who), "base": self._base(),
+                "events": [{"id": key, "label": label, "github": event} for key, (label, event, _) in EVENTS.items()]}
+
+    def post_triggers(self, action: str, rest: list[str], body: dict[str, Any]) -> Any:
+        store, trigger_id = self.app.triggers.store, str(body.get("id") or "")
+        if action == "save":
+            trigger_id, made = store.save(self.who, trigger_id, body)
+        else:
+            made = store.change(self.who, trigger_id, action)
+        self.audit(f"trigger-{action}", trigger_id[:24])
+        return {"id": trigger_id, "secret": made}
 
     def _send_file(self, path: str) -> None:
         if not os.path.isfile(path):
@@ -305,6 +444,12 @@ class Work:
             raise PairingError("這台裝置已經登出了。")
         self.audit("device-sign-out")
         return {"ok": True}
+
+
+def _free_name(path: str) -> str:
+    """`path`, or the same name with a number when there is already such a file."""
+    stem, ext = os.path.splitext(path)
+    return next(name for n in itertools.count(1) if not os.path.exists(name := path if n == 1 else f"{stem} ({n}){ext}"))
 
 
 def phone(app: Any, web: Any, action: str, body: dict[str, Any], access_token: str | None) -> None:

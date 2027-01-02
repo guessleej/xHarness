@@ -56,7 +56,7 @@ from .outside import OutsideError, OutsideStore
 from .pairing import Pairing, device_name
 from .plugins import PluginError, PluginStore
 from .report import collect as collect_report
-from . import seccheck
+from . import seccheck, share, triggers
 from .sandbox import resolve_sandbox
 from .commands import CommandHost, CommandResult, dispatch as dispatch_command, generate_title, listing as command_listing
 from .commands import MAX_FEEDBACK_NOTE, providers_for, routing_on, switch_model
@@ -474,6 +474,8 @@ class WebApp:
         self.plugin_store = PluginStore(getattr(config, "plugin_store", None))
         self.outside_store = OutsideStore()
         self.forge_store = ForgeStore()
+        self.shares = share.ShareStore()
+        self.triggers = triggers.Desk(self)
         self.terminals = Terminals(getattr(config, "web_terminal", None))
         self.speech_store = SpeechStore(lambda: list(self.model_store.settings()["deny_origins"]))
         self.pairing = Pairing()
@@ -1065,6 +1067,13 @@ class WebApp:
             harness.ctx.on(f"discussion/{state}", lambda info, state=state: conv.push(
                 {"type": "discussion", "state": state, **{k: v for k, v in info.items() if k != "ts"}}))
         harness.ctx.on("jobs/changed", lambda job: conv.push({"type": "job", **job}))
+
+        def pictures(info: dict[str, Any]) -> None:
+            conv.push({"type": "pictures", **info})
+            if session := harness.ctx.optional("session"):
+                session.append({"type": "pictures", **info})
+
+        harness.ctx.on("pictures/found", pictures)
         harness.ctx.on("workflow/start", lambda info: conv.push({"type": "workflow", "state": "start", "steps": info["steps"]}))
         harness.ctx.on("workflow/end", lambda info: conv.push({"type": "workflow", "state": "end", "ok": info["ok"]}))
         scheduler = harness.ctx.optional("schedule")
@@ -1557,6 +1566,11 @@ class WebApp:
                 raise chats.ChatError("有交談還在進行，先按停止再刪除")
             for conv in live:
                 self.conversations.pop(conv.id, None)
+        for conv in live:       # its background jobs, shells, reminders and browser tabs end here
+            if session := conv.harness.ctx.optional("session"):
+                session.closed = True
+            conv.harness.dispose()
+        self.shares.drop(owner, ids)
         return sum(delete_session(session_id, owner) for session_id in ids)
 
     def open_chat(self, user: Any, body: dict[str, Any]) -> Conversation:
@@ -2129,6 +2143,35 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 return None
             return data if isinstance(data, dict) else {}
 
+        def _shared(self, mark: str) -> None:
+            """A conversation for whoever holds its link; being signed in neither helps nor is asked for."""
+            header = self.headers.get("Authorization") or ""
+            try:
+                row = app.shares.find(header[7:] if header.startswith("Bearer ") else "")
+            except share.ShareError:
+                row = None
+            if row and row["user"] and app.users.profile(row["user"]) is None:
+                row = None      # the account it belongs to was closed
+            shown = share.view(row) if row else None
+            if shown is None:
+                self._json(404, {"error": "這條連結已經收回或過期了。"})
+            elif shown["mark"] == mark:
+                self._json(200, {"mark": mark})
+            else:
+                self._json(200, shown)
+
+        def _github(self, trigger_id: str) -> None:
+            """A webhook: GitHub has no account here, its signature over the bytes is what counts."""
+            length = self.headers.get("Content-Length") or ""
+            if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+                self._json(415, {"error": "application/json only"})
+            elif not length.isdigit():
+                self._json(400, {"error": "Content-Length is required"})
+            elif int(length) > triggers.MAX_BODY:
+                self._json(413, {"error": "body too large"})
+            else:
+                self._json(*app.triggers.receive(trigger_id, self.headers, self.rfile.read(int(length))))
+
         # --- routes --------------------------------------------------------
         def do_GET(self) -> None:  # noqa: N802 - stdlib naming
             url = urlsplit(self.path)
@@ -2149,6 +2192,15 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 # The page signs in as usual and hands the code over itself: after the detour through the
                 # other site the SameSite cookie is not on this request, so nobody is known here yet.
                 self._html(INDEX_HTML)
+                return
+            if parts == ["share"]:
+                self._html(SHARE_HTML)
+                return
+            if parts == ["api", "share"]:
+                self._shared((query.get("mark") or [""])[0])
+                return
+            if parts[:3] == ["api", "hooks", "github"]:
+                self._json(405, {"error": "POST only"})
                 return
             if parts in (["favicon.svg"], ["favicon.ico"]):
                 data = FAVICON_SVG.encode("utf-8")
@@ -2449,6 +2501,9 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
             parts = [p for p in urlsplit(self.path).path.split("/") if p]
             if parts[:1] != ["api"]:
                 self._json(404, {"error": "not found"})
+                return
+            if len(parts) == 4 and parts[1:3] == ["hooks", "github"]:
+                self._github(parts[3])
                 return
             if not self.headers.get(CSRF_HEADER):
                 self._json(403, {"error": f"missing {CSRF_HEADER} header"})
@@ -2989,6 +3044,8 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                     ok = app.users.remove(name)
                     if ok:
                         app.mcp_store.forget_person(name)
+                        app.shares.drop(name)
+                        app.triggers.store.forget_person(name)
                         for session in app.terminals.mine(name):
                             app.terminals.close(session)
                     self._json(200 if ok else 404, {"ok": ok})
@@ -3670,7 +3727,7 @@ blockquote{margin:.7em 0;padding:10px 14px;border-radius:12px;background:color-m
 .composer.focus{box-shadow:0 0 0 3px var(--tint-2),var(--shadow)}
 .composer.over{box-shadow:0 0 0 3px var(--brand),var(--shadow)}
 .composer textarea{display:block;width:100%;border:0;outline:none;background:transparent;resize:none;font:inherit;font-size:16px;line-height:1.55;color:var(--ink);
-  min-height:30px;max-height:220px;padding:8px 0 4px}
+  min-height:30px;padding:8px 0 4px}
 .composer textarea::placeholder{color:var(--ink-3)}
 .cbar{display:flex;align-items:center;gap:6px;margin-top:2px}
 .queued{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0}
@@ -3705,7 +3762,15 @@ blockquote{margin:.7em 0;padding:10px 14px;border-radius:12px;background:color-m
 .replybar .spent{margin-left:6px;border:0;background:transparent;font:inherit;font-size:15px;color:var(--ink-3);cursor:pointer;padding:3px 8px;border-radius:9px;text-align:left}
 .replybar .spent:hover{background:var(--surface-2);color:var(--ink)}
 .m-note .btn{margin-left:8px}
-.ask-sel{position:fixed;z-index:60;box-shadow:var(--shadow)}
+.ask-sel{position:fixed;z-index:60;display:flex;gap:4px;padding:5px;border-radius:99px;background:var(--solid);box-shadow:var(--shadow)}
+.quotes{display:grid;gap:6px;margin:4px 0}
+.quotes:empty{display:none}
+.qquote{display:flex;align-items:flex-start;gap:8px;padding:8px 8px 8px 14px;border-radius:14px;background:var(--surface-2);color:var(--ink-2);font-size:15px;line-height:22px}
+.qquote span{flex:1;min-width:0;max-height:66px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.bubble blockquote{margin:0 0 8px;padding:8px 12px;border:0;border-radius:12px;background:rgba(127,140,155,.18);font-size:15px;white-space:pre-wrap;overflow-wrap:anywhere}
+.growbtn{position:absolute;right:10px;top:8px;width:34px;height:34px;z-index:2}
+.composer.long textarea{padding-right:44px}
+.composer.long .quotes{margin-right:40px}
 #rv-side{display:flex;flex-direction:column;gap:8px;overflow:hidden;padding-bottom:12px}
 .side-tabs{display:flex;gap:6px;overflow-x:auto;flex:none;padding-bottom:2px}
 .side-tabs button{flex:none;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:0;border-radius:99px;padding:5px 12px;font:inherit;font-size:15px;cursor:pointer;background:var(--surface-2);color:var(--ink-2)}
@@ -3829,6 +3894,7 @@ body.landing .starts{display:flex}
 .page-head .grow{min-width:20px}
 body:not(.view-chat) .conv,body:not(.view-chat) .review{display:none}
 body:not(.view-forge) #forge{display:none}
+body:not(.view-events) #events{display:none}
 body:not(.view-fleet) #fleet{display:none}
 body:not(.view-admin) #admin{display:none}
 body:not(.view-agent) #agent{display:none}
@@ -4402,7 +4468,7 @@ body{--rail-w:280px}
   .replybar{flex-wrap:wrap}
   .cbar .modelsel{min-width:0;flex:0 1 auto}
   .convseg button{padding:5px 9px}
-  .conv-head .pill,#btn-export,#btn-del{display:none}
+  .conv-head .pill,#btn-share,#btn-export,#btn-del{display:none}
   .wv-head{padding:16px}
   .wv-kpi{flex-wrap:nowrap;width:100%;gap:6px}
   .wv-kpi div{flex:1;min-width:0;padding:6px 4px;text-align:center}
@@ -4565,6 +4631,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       <div class="msep"></div>
       <button class="mitem" id="btn-pair"><svg class="i" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18h2"/></svg>在手機上開啟</button>
       <button class="mitem" id="btn-devices" hidden><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>已登入的裝置</button>
+      <button class="mitem" id="btn-keys"><svg class="i" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>快捷鍵</button>
       <button class="mitem" id="btn-lang"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18"/></svg><span data-other-lang></span></button>
       <button class="mitem" id="btn-logout" hidden><svg class="i" viewBox="0 0 24 24"><path d="M15 17l5-5-5-5M20 12H9M12 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7"/></svg>登出</button>
     </div>
@@ -4601,6 +4668,8 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
         <span class="pill" id="conv-state" hidden></span>
         <span class="use" id="conv-use"></span>
         <span class="grow"></span>
+        <button class="ghostbtn" id="btn-share" title="產生連結，讓別人看這段交談" hidden>
+          <svg class="i" viewBox="0 0 24 24"><path d="M12 15V3M8 7l4-4 4 4M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>分享</button>
         <button class="ghostbtn" id="btn-export" title="把這段對話匯出成Markdown" hidden>
           <svg class="i" viewBox="0 0 24 24"><path d="M12 4v12M7 11l5 5 5-5M4 20h16"/></svg>匯出</button>
         <button class="ghostbtn" id="btn-del" title="刪除這段交談" hidden>
@@ -4624,6 +4693,8 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
           <div class="cmdpop folderpop" id="folderpop" role="group" aria-label="這段交談還能用的資料夾與機器" hidden></div>
           <div class="ctx" id="ctx"></div>
           <div class="queued" id="queued"></div>
+          <div class="quotes" id="quotes"></div>
+          <button class="iconbtn growbtn" id="btn-grow" type="button" title="展開輸入框" aria-label="展開輸入框" aria-pressed="false" hidden><svg class="i" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg></button>
           <textarea id="input" rows="1" placeholder="直接交代助理一件事（Enter送出）" aria-label="交代一件事，或輸入/看指令"></textarea>
           <div class="cbar">
             <div class="pluswrap">
@@ -4652,7 +4723,10 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       </div>
     </section>
 
-    <button class="btn sm primary ask-sel" id="ask-sel" type="button" hidden>在側欄問這段</button>
+    <div class="ask-sel" id="ask-sel" role="group" aria-label="選取的這段" hidden>
+      <button class="btn sm primary" id="sel-quote" type="button">引用來追問</button>
+      <button class="btn sm" id="sel-side" type="button">在側欄問這段</button>
+    </div>
     <aside class="review" id="review" aria-label="右側欄">
       <div class="pgrip" id="pgrip" aria-hidden="true"></div>
       <div class="ptop">
@@ -4678,6 +4752,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
         <div class="pv" id="rv-agents" hidden></div>
         <div class="pv" id="rv-tools" hidden></div>
         <div class="pv" id="rv-memory" hidden></div>
+        <div class="pv" id="rv-web" hidden></div>
       </div>
     </aside>
 
@@ -4738,6 +4813,15 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
           </aside>
           <div class="plan-detail" id="plan-detail"></div>
         </div>
+      </div>
+    </section>
+    <section class="page" id="events">
+      <div class="page-in">
+        <div class="page-head plain"><div><h1>事件觸發</h1><p>GitHub上發生指定的事，助理就自動開始工作；結果會出現在調度台。</p></div>
+          <span class="grow"></span>
+          <button class="btn primary" id="trig-add" type="button">新增規則</button></div>
+        <div id="trig-form"></div>
+        <div class="chgrid" id="trig-list"></div>
       </div>
     </section>
     <section class="page" id="rules">
@@ -4958,10 +5042,15 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
 
   // ---- small helpers -------------------------------------------------------
   const fill=(text,value)=>text.replace('%s',()=>value);   // a whole sentence per literal, so a translation can move the number
-  function h(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;}
   const ICONS={
     board:'<path d="M4 4h5v16H4zM15 4h5v10h-5z"/>',
     play:'<path d="M8 5l11 7-11 7Z"/>',
+    back:'<path d="m15 6-6 6 6 6"/>',
+    ahead:'<path d="m9 6 6 6-6 6"/>',
+    plus:'<path d="M12 5v14M5 12h14"/>',
+    undo:'<path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/>',
+    refresh:'<path d="M20 11a8 8 0 1 0-2.3 6.6M20 4v7h-7"/>',
+    share:'<path d="M12 15V3M8 7l4-4 4 4M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/>',
     eye:'<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
     pen:'<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
     folder:'<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
@@ -5003,6 +5092,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     const t=document.createElement('textarea');t.value=text;t.setAttribute('readonly','');t.style.position='fixed';t.style.opacity='0';
     document.body.appendChild(t);t.select();let ok=false;try{ok=document.execCommand('copy');}catch(e){}t.remove();return ok;
   }
+  const composer=$('#composer');
   function askConfirm(title,body,yes){
     return new Promise(resolve=>{
       $('#dlg-t').textContent=title;$('#dlg-p').textContent=body;$('#dlg-yes').textContent=yes||'確定';$('#dlg').classList.add('on');
@@ -5051,71 +5141,11 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       showGate(true,d.auth==='users'?'users':'token');
       throw new Error(d.auth==='users'?'請先登入':'需要存取權杖');
     }
-    if(!r.ok){let d={};try{d=await r.json()}catch(e){}throw Object.assign(new Error(d.error||('HTTP '+r.status)),{confirm:d.confirm});}
+    if(!r.ok){let d={};try{d=await r.json()}catch(e){}throw Object.assign(new Error(d.error||('HTTP '+r.status)),{confirm:d.confirm,status:r.status});}
     return r.status===204?null:r.json();
   }
 
-  // ---- markdown, built as DOM nodes (model output never becomes HTML) ----------
-  function inline(parent,text){
-    const re=/(`[^`]+`|\*\*[^*]+\*\*|<br\s*\/?>)/gi;let last=0,m;
-    while((m=re.exec(text))){
-      if(m.index>last)parent.appendChild(document.createTextNode(text.slice(last,m.index)));
-      const t=m[0],code=t[0]==='`';last=re.lastIndex;
-      parent.appendChild(t[0]==='<'?h('br'):h(code?'code':'strong',null,code?t.slice(1,-1):t.slice(2,-2)));
-    }
-    if(last<text.length)parent.appendChild(document.createTextNode(text.slice(last)));
-  }
-  const LIST=/^\s*([-*+]|\d+[.)])\s+/,TROW=/^\s*\|.*\|\s*$/,TSEP=/^\s*\|[\s:|-]+\|\s*$/,QUOTE=/^\s*>\s?/;
-  function cells(line){return line.trim().replace(/^\||\|$/g,'').split('|').map(c=>c.trim());}
-  function md(src){
-    const frag=document.createDocumentFragment(),lines=(src||'').replace(/\r/g,'').split('\n');let i=0;
-    const depth=ln=>ln.match(/^\s*/)[0].replace(/\t/g,'    ').length,numbered=ln=>/^\s*\d/.test(ln);
-    function list(){
-      const at=depth(lines[i]),ordered=numbered(lines[i]),el=h(ordered?'ol':'ul');let li=null;
-      // Items are often a paragraph apart, which starts a new list: keep the number the text gave.
-      if(ordered)el.start=parseInt(lines[i],10);
-      while(i<lines.length&&LIST.test(lines[i])){
-        const ln=lines[i],d=depth(ln);
-        if(li&&d>at+1){li.appendChild(list());continue;}
-        if(li&&(d<at||numbered(ln)!==ordered))break;
-        li=h('li');inline(li,ln.replace(LIST,''));el.appendChild(li);i++;
-      }
-      return el;
-    }
-    while(i<lines.length){
-      const ln=lines[i];
-      const fence=ln.match(/^\s*```/);
-      if(fence){const buf=[];i++;while(i<lines.length&&!/^\s*```/.test(lines[i])){buf.push(lines[i]);i++;}i++;
-        const pre=h('pre');pre.appendChild(h('code',null,buf.join('\n')));frag.appendChild(pre);continue;}
-      const hd=ln.match(/^(#{1,4})\s+(.*)/);
-      if(hd){const e=h('h'+Math.min(6,hd[1].length+2));inline(e,hd[2]);frag.appendChild(e);i++;continue;}
-      if(TROW.test(ln)&&i+1<lines.length&&TSEP.test(lines[i+1])){
-        const wrap=h('div','tablewrap'),table=h('table'),head=h('tr');cells(ln).forEach(c=>{const th=h('th');inline(th,c);head.appendChild(th);});
-        table.appendChild(head);i+=2;
-        while(i<lines.length&&TROW.test(lines[i])){const tr=h('tr');cells(lines[i]).forEach(c=>{const td=h('td');inline(td,c);tr.appendChild(td);});table.appendChild(tr);i++;}
-        wrap.appendChild(table);frag.appendChild(wrap);continue;}
-      if(LIST.test(ln)){frag.appendChild(list());continue;}
-      if(QUOTE.test(ln)){const buf=[],q=h('blockquote');while(i<lines.length&&QUOTE.test(lines[i]))buf.push(lines[i++].replace(QUOTE,''));
-        q.appendChild(md(buf.join('\n')));frag.appendChild(q);continue;}
-      if(!ln.trim()){i++;continue;}
-      const p=h('p');let first=true;
-      // Always takes the line it starts on: half a table, still arriving, belongs to no branch above.
-      do{if(!first)p.appendChild(h('br'));inline(p,lines[i]);first=false;i++;}
-      while(i<lines.length&&lines[i].trim()&&!/^\s*(```|#{1,4}\s)/.test(lines[i])&&!LIST.test(lines[i])&&!TROW.test(lines[i])&&!QUOTE.test(lines[i]));
-      frag.appendChild(p);
-    }
-    return frag;
-  }
-
-  // ---- what a tool call is, in words ------------------------------------------
-  const KIND={read:['eye','讀取'],write:['pen','寫入'],edit:['pen','修改'],apply_patch:['pen','修改多個檔案'],run_code:['term','執行程式'],glob:['folder','找檔案'],grep:['search','搜尋'],
-    bash:['term','執行'],python_run:['term','執行Python'],chart:['file','畫圖表'],webfetch:['globe','開啟網頁'],browser_open:['globe','開啟網頁'],browser_view:['globe','看網頁'],browser_click:['globe','點網頁'],browser_type:['globe','填網頁'],browser_press:['globe','按鍵'],browser_scroll:['globe','捲動網頁'],browser_tabs:['globe','分頁'],web_search:['globe','搜尋網路'],desktop_look:['eye','看畫面'],desktop_act:['term','操作電腦'],
-    todo_write:['list','更新待辦清單'],security_scan:['shield','資安掃描'],ask_user:['help','問你一個問題'],
-    subagent:['users','交給子代理'],subagent_batch:['users','交給多個子代理'],discussion:['users','開討論'],discussion_join:['users','加入討論廳'],
-    terminal:['term','終端機'],job_start:['term','背景執行'],job_status:['list','查看背景工作'],job_wait:['list','等背景工作'],
-    job_stop:['stop','停止背景工作'],goal_done:['check','回報目標'],skill:['layers','載入技能'],
-    lsp:['search','查程式碼'],workflow:['users','工作流程'],schedule_add:['list','設提醒'],schedule_list:['list','查看提醒'],
-    schedule_cancel:['x','取消提醒']};
+/*shared.js*/
   function parseArgs(raw){
     try{const o=JSON.parse(raw||'{}');return o&&typeof o==='object'?o:{};}
     catch(e){const o={};String(raw||'').replace(/"(path|pattern|command|url|query|name|task)"\s*:\s*"((?:[^"\\]|\\.)*)/g,(_,k,v)=>{o[k]=v.replace(/\\n/g,' ').replace(/\\"/g,'"');});return o;}
@@ -5138,7 +5168,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   // ---- the conversation thread --------------------------------------------------
   function showLanding(on){document.body.classList.toggle('landing',on);if(on){renderLanding();if(!conv&&meta)setAccess(pendingAccess||meta.approval);}showTitle();}
   function showTitle(){const t=convTitle||convPreview;$('#conv-title').textContent=t?(t.length>60?t.slice(0,60)+'…':t):'新交談';
-    $('#btn-export').hidden=$('#btn-del').hidden=!convSession||document.body.classList.contains('landing');}
+    $('#btn-share').hidden=$('#btn-export').hidden=$('#btn-del').hidden=!convSession||document.body.classList.contains('landing');}
   function setTitle(text){convPreview=text||'';showTitle();}
   const STATE_TEXT={running:'執行中',waiting:'等你回應',idle:'已完成',error:'出錯了'};
   function setState(state){
@@ -5150,7 +5180,10 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   }
   function setUsage(u){if(!u)return;$('#conv-use').textContent=fmtNum(u.total_tokens)+' tokens・'+(u.tool_calls||0)+'個步驟';}
   function addUser(text,images,reminder){const w=h('div','m-user');const col=h('div');
-    if(reminder)col.appendChild(h('div','att','提醒時間到，自動送出'));col.appendChild(h('div','bubble',text));
+    if(reminder)col.appendChild(h('div','att','提醒時間到，自動送出'));
+    const b=h('div','bubble');let rest=text,q;
+    while((q=rest.match(/^((?:>[^\n]*(?:\n|$))+)\n*/))){b.appendChild(h('blockquote',null,q[1].trimEnd().split('\n').map(l=>l.replace(/^> ?/,'')).join('\n')));rest=rest.slice(q[0].length);}
+    b.appendChild(document.createTextNode(rest));col.appendChild(b);
     if(images)col.appendChild(h('div','att','附上'+images+'張圖片'));w.appendChild(col);transcript.appendChild(w);toBottom(true);}
   function addNote(text,ic){const n=h('div','m-note');if(ic)n.appendChild(icon(ic));n.appendChild(document.createTextNode(text));transcript.appendChild(n);toBottom();}
   function addError(text){transcript.appendChild(h('div','m-error',text));toBottom(true);}
@@ -5583,6 +5616,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     else if(t==='tool_start'){toolStart(ev);setUsage(ev.usage);}
     else if(t==='change')onChange(ev);
     else if(t==='turn_changes')changeCard();
+    else if(t==='pictures'){if(ev.replay)pictureCard(ev);else foundPics.push(ev);}
     else if(t==='files'){madeFiles=ev.items||[];if(ev.replay)fileCard(madeFiles);}
     else if(t==='tool_end'){toolEnd(ev);if(!ev.replay)timeSoon();}
     else if(t==='review')onReview(ev);
@@ -5602,7 +5636,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       else if(lastAiEl&&transcript.lastElementChild===lastAiEl)replyBar(lastAiEl,ev.turn,replyText,ev.spent);
       if(turnWasPlan&&planOn&&replyText){const b=h('button','btn primary approve-plan');b.append(icon('check'),document.createTextNode('核准計畫並執行'));
         b.onclick=async()=>{b.disabled=true;await planCommand(false);input.value='計畫核准，請照計畫執行，完成後說明你檢查了什麼。';send();b.remove();};transcript.appendChild(b);toBottom();}
-      finishAssistant();settleSpinners();closeSteps();if(madeFiles.length&&!ev.replay)fileCard(madeFiles);changeCard();
+      finishAssistant();settleSpinners();closeSteps();if(!ev.replay)foundPics.splice(0).forEach(pictureCard);if(madeFiles.length&&!ev.replay)fileCard(madeFiles);changeCard();
       transcript.querySelectorAll('.steps').forEach(b=>{if(!b.querySelector('.badmark'))b.classList.add('closed');});
       setState('idle');setUsage(ev.usage);refreshTasks();timeSoon();if(!ev.replay)filesMoved();
     }
@@ -5636,7 +5670,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     cards={};leadNow=null;paintNow();transcript.textContent='';assistantEl=null;assistantText='';stepsBox=null;changes=[];turnFrom=0;changeAt='';lastAiEl=null;convTitle='';knownRatings={};
     jobs={};reminders=[];renderJobs();agents=[];discs={};lastRoute='';renderAgents();$('#goalbar').hidden=true;setPlan(false);
     Object.keys(rows).forEach(k=>delete rows[k]);renderChanges();$('#conv-use').textContent='';clearWork();
-    sides=[];sideClear();sideHint();sideTabs();timeSig='';timeOpen.clear();$('#rv-time').textContent='';$('#ask-sel').hidden=true;
+    sides=[];sideClear();sideHint();sideTabs();timeSig='';timeOpen.clear();$('#rv-time').textContent='';$('#ask-sel').hidden=true;quotes=[];drawQuotes();webClear();
   }
   async function openConversation(c){
     if(c.side_of){await openById(null,c.side_of);await openSide(c.session);return;}
@@ -5700,11 +5734,11 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     const typed=input.value.trim();
     // Attached files are named in the message itself, so the agent knows they
     // exist and where they are without any special protocol.
-    const text=(typed||(pendingImages.length?'請看這張圖片。':queued.length?'請讀完我上傳的檔案，直接告訴我重點和需要注意的地方。':''))+takeQueued();
+    const text=quotes.map(q=>quoted(q)+'\n\n').join('')+(typed||(quotes.length?'請進一步說明這段。':pendingImages.length?'請看這張圖片。':queued.length?'請讀完我上傳的檔案，直接告訴我重點和需要注意的地方。':''))+takeQueued();
     if(!text.trim())return;
     if(!conv)await newConversation();
     const images=pendingImages.map(i=>({name:i.name,type:i.type,data:i.data}));
-    try{await api('/api/conversations/'+conv+'/messages',{method:'POST',body:images.length?{text,images}:{text}});input.value='';autosize();hint.textContent='';
+    try{await api('/api/conversations/'+conv+'/messages',{method:'POST',body:images.length?{text,images}:{text}});input.value='';quotes=[];drawQuotes();setTall(false);hint.textContent='';
       pendingImages.forEach(i=>URL.revokeObjectURL(i.url));pendingImages=[];renderQueued();}
     catch(e){addError(e.message);}
   }
@@ -5721,7 +5755,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   }
   $('#btn-export').onclick=exportConv;
   async function deleteChats(sessions,what){
-    if(!await askConfirm('刪除'+what+'？','對話紀錄會一起刪掉，刪了不能復原。','刪除'))return false;
+    if(!await askConfirm('刪除'+what+'？','對話紀錄、側欄對話、提醒、分享連結會一起刪掉，還在跑的背景工作、終端機與網頁也會關掉，不能復原。工作區裡做好的檔案會留著。','刪除'))return false;
     try{const r=await api('/api/chats/delete',{method:'POST',body:{sessions}});toast('已刪除'+r.deleted+'段交談');return true;}
     catch(e){toast(e.message,true);return false;}
   }
@@ -5790,7 +5824,29 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     if(e.key!=='Enter'||e.shiftKey)return;
     e.preventDefault();send();
   });
-  function autosize(){input.style.height='auto';input.style.height=Math.min(220,input.scrollHeight)+'px';input.style.overflowY=input.scrollHeight>220?'auto':'hidden';}
+  // A long draft can take most of the screen; what is left above the phone keyboard counts, not the whole window.
+  let tall=false;
+  function autosize(){
+    const wrap=$('.composer-wrap'),seen=window.visualViewport?visualViewport.height:innerHeight;
+    input.getAnimations().forEach(x=>x.cancel());   // a running one would be measured instead of the text
+    input.style.height='auto';const full=input.scrollHeight,top=tall?Math.max(160,seen-(wrap.offsetHeight-input.offsetHeight)-150):220;
+    input.style.height=(tall?top:Math.min(top,full))+'px';input.style.overflowY=full>top?'auto':'hidden';
+    const long=tall||full>90;$('#btn-grow').hidden=!long;composer.classList.toggle('long',long);
+  }
+  function setTall(on){
+    const from=input.offsetHeight,b=$('#btn-grow'),changed=tall!==on;tall=on;autosize();
+    b.title=on?'收起輸入框':'展開輸入框';b.setAttribute('aria-label',b.title);b.setAttribute('aria-pressed',String(on));
+    if(changed&&!matchMedia('(prefers-reduced-motion:reduce)').matches)input.animate([{height:from+'px'},{height:input.offsetHeight+'px'}],{duration:240,easing:'cubic-bezier(.22,.8,.3,1)'});
+  }
+  $('#btn-grow').onclick=()=>{setTall(!tall);input.focus({preventScroll:true});};
+  if(window.visualViewport)visualViewport.addEventListener('resize',()=>{if(tall)autosize();});
+  // Passages picked from the conversation, sent above what is typed.
+  let quotes=[];
+  const quoted=text=>text.split('\n').map(l=>'> '+l).join('\n');
+  function drawQuotes(){
+    const box=$('#quotes');box.textContent='';
+    quotes.forEach((q,i)=>{const d=h('div','qquote');d.append(h('span',null,q),toolBtn('x','不要引用這段',()=>{quotes.splice(i,1);drawQuotes();input.focus();}));box.appendChild(d);});
+  }
   input.addEventListener('input',()=>{autosize();updatePop();});
   // ---- slash-command popup ----
   let popIndex=0,popItems=[];
@@ -6266,7 +6322,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   function sideUse(el,text){
     const bar=h('div','replybar'),q=h('button','linkbtn','引用到主對話'),cp=h('button','linkbtn','複製');
     q.type=cp.type='button';
-    q.onclick=()=>{input.value=(input.value.trim()?input.value.trimEnd()+'\n\n':'')+text.trim().split('\n').map(l=>'> '+l).join('\n')+'\n\n';
+    q.onclick=()=>{input.value=(input.value.trim()?input.value.trimEnd()+'\n\n':'')+quoted(text.trim())+'\n\n';
       autosize();input.focus();if(innerWidth<1280)closeReview();toast('已放進主對話的輸入框，補上你要交代的事再送出');};
     cp.onclick=async()=>toast(await copyText(text)?'已複製':'複製失敗，請手動選取');
     bar.append(q,cp);el.after(bar);
@@ -6328,8 +6384,10 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     askSel.style.top=Math.max(64,Math.min(innerHeight-52,r.top-46))+'px';
   },0));
   askSel.onmousedown=e=>e.preventDefault();   // keep the selection until it is read
-  askSel.onclick=()=>{const text=getSelection().toString().trim().slice(0,2000);askSel.hidden=true;
-    newSide(text.split('\n').map(l=>'> '+l).join('\n')+'\n\n');};
+  const takeSel=()=>{const text=getSelection().toString().trim().slice(0,2000);askSel.hidden=true;return text;};
+  $('#sel-side').onclick=()=>newSide(quoted(takeSel())+'\n\n');
+  $('#sel-quote').onclick=()=>{const text=takeSel();if(quotes.length>=5){toast('一則訊息最多引用5段',true);return;}
+    if(!quotes.includes(text))quotes.push(text);drawQuotes();getSelection().removeAllRanges();input.focus();};
 
   // ---- a branch: another conversation from this point on ---------------------------------
   async function branchFrom(turn,from){
@@ -6713,7 +6771,6 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   $('#file-input').onchange=e=>{takeFiles(e.target.files);e.target.value='';};
   input.addEventListener('paste',e=>{const items=[...(e.clipboardData&&e.clipboardData.files||[])].filter(f=>IMAGE_TYPES.includes(f.type));
     if(items.length){e.preventDefault();addImages(items);}});
-  const composer=$('#composer');
   ['dragenter','dragover'].forEach(type=>composer.addEventListener(type,e=>{e.preventDefault();composer.classList.add('over');}));
   ['dragleave','drop'].forEach(type=>composer.addEventListener(type,e=>{
     e.preventDefault();if(type==='drop'||!composer.contains(e.relatedTarget))composer.classList.remove('over');}));
@@ -7393,7 +7450,8 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       {id:'desk',icon:'list',title:'調度台',why:'進行中的工作一次看完；組員拿不定主意、規則沒寫到的事在這裡等你判斷。'},
       {id:'board',icon:'board',title:'工作看板',why:'每件工作現在在哪一步：等你判斷、進行中、等你驗收、已完成。'},
       {id:'plans',icon:'check',title:'行動計畫',why:'開會討論出的做法寫成步驟，誰做、先後、期限、做到什麼算完成都清楚，照順序做完。'},
-      {id:'forge',icon:'branch',title:'程式審閱',why:'GitHub與GitLab上等你審的變更，在這裡看差異、留言、核准與合併。'}]},
+      {id:'forge',icon:'branch',title:'程式審閱',why:'GitHub與GitLab上等你審的變更，在這裡看差異、留言、核准與合併。'},
+      {id:'events',icon:'refresh',title:'事件觸發',why:'GitHub上有人開議題、推程式或檢查沒過時，助理自動開始工作。'}]},
     team:{label:'團隊',setup:true,items:[
       {id:'team',title:'準備同事',why:'每位同事負責一件事，用自己的模型與工具；群組要從同事裡挑人。'},
       {id:'group',title:'開群組',why:'一位組長帶幾位組員，你交代的事由組長拆給組員去做。',needs:['team']},
@@ -7414,7 +7472,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       {id:'sec',title:'機密防護檢查',why:'確認金鑰與密碼放在對的地方，外人讀不到。'},
       {id:'rep',title:'服務使用報告',why:'多少人在用、花多少、系統健不健康，給主管看的月報。',extra:true}]}
   };
-  const VIEW_AREA={chat:'work',desk:'work',board:'work',plans:'work',forge:'work',team:'team',group:'team',rules:'team',mcp:'team',fleet:'fleet',agent:'fleet',admin:'admin'};
+  const VIEW_AREA={chat:'work',desk:'work',board:'work',plans:'work',forge:'work',events:'work',team:'team',group:'team',rules:'team',mcp:'team',fleet:'fleet',agent:'fleet',admin:'admin'};
   const ADM=['mdl','usr','dir','ssh','plg','spk','ch','tls','sec','rep'];
   const VERDICT={pass:'通過',warn:'有建議事項',fail:'有必須修正的項目'};
   const lastIn={};
@@ -7424,6 +7482,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     switch(id){
       case 'desk':return f.waiting?{text:f.waiting+'件等你',hot:true}:{text:'沒有等你的事'};
       case 'forge':return f.reviews?{text:f.reviews+'件待審',hot:true}:{};
+      case 'events':return f.triggers?{text:f.triggers+'條使用中'}:{};
       case 'plans':return f.planNow?{text:f.planNow+'步輪到你',hot:true}:{text:f.plans==null?'':f.plans?f.plans+'份進行中':'還沒有計畫'};
       case 'team':return f.mates==null?{}:{done:f.mates>0,text:f.mates+'位同事'};
       case 'group':return f.groups==null?{}:{done:f.groups>0,text:f.groups?f.groups+'個群組':''};
@@ -7574,10 +7633,10 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   railFold(readLS('xh-rail')==='fold');
 
   // ---- views --------------------------------------------------------------------------
-  let fleetTimer=null;
+  let fleetTimer=null,trigTimer=null;
   function showView(name){
     const moved=view!==name;
-    view=name;['desk','board','chat','plans','forge','fleet','admin','agent','team','group','rules','mcp'].forEach(k=>document.body.classList.toggle('view-'+k,k===name));
+    view=name;['desk','board','chat','plans','forge','events','fleet','admin','agent','team','group','rules','mcp'].forEach(k=>document.body.classList.toggle('view-'+k,k===name));
     const a=VIEW_AREA[name];if(name!=='admin')lastIn[a]=name;
     document.querySelectorAll('#areas .tab').forEach(t=>{const on=t.dataset.area===a;t.classList.toggle('on',on);if(on)lens($('#areas'),t);});
     if(a!==area){area=a;buildRail();}else paintRail();
@@ -7593,6 +7652,8 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     if(name==='rules'){$('#rule-form').textContent='';renderRules();}
     if(planTimer){clearInterval(planTimer);planTimer=null;}
     if(name==='forge')openForge();
+    if(trigTimer){clearInterval(trigTimer);trigTimer=null;}
+    if(name==='events'){renderTriggers();trigTimer=setInterval(()=>{if(!document.hidden&&!gateOn)renderTriggers();},10000);}
     if(name==='plans'){if(moved)$('#plan-form').textContent='';renderPlans();planTimer=setInterval(()=>{if(!document.hidden&&!gateOn)refreshPlans();},10000);}
     if(fleetTimer){clearInterval(fleetTimer);fleetTimer=null;}
     if(name==='fleet'){renderFleet();loadUsage();fleetTimer=setInterval(()=>{if(!document.hidden&&!gateOn)renderFleet();},2500);}
@@ -8910,6 +8971,8 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   $('#md-add').onclick=()=>openMdForm(null);
 
 /*workbench.js*/
+/*keys.js*/
+/*events.js*/
   // ---- menus and keys -------------------------------------------------------------------
   const whoMenu=$('#who-menu');
   $('#btn-who').onclick=e=>{
@@ -8959,5 +9022,6 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
 </body>
 </html>
 """
-for _name in ("workbench.css", "glass.css", "workbench.js", "desk.js"):
+for _name in ("shared.js", "workbench.css", "glass.css", "workbench.js", "desk.js", "keys.js", "events.js"):
     INDEX_HTML = INDEX_HTML.replace(f"/*{_name}*/\n", workroutes.asset(_name).decode("utf-8"))
+SHARE_HTML = workroutes.asset("share.html").decode("utf-8").replace("/*shared.js*/\n", workroutes.asset("shared.js").decode("utf-8"))

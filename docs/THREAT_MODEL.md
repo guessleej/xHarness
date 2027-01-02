@@ -23,6 +23,9 @@ S假冒（Spoofing）／T竄改（Tampering）／R否認（Repudiation）／I資
 | 手機遺失後仍是登入狀態 | S | 配對過的手機被撿走 | 「已登入的裝置」逐台登出，登出即撤銷權杖 | V7.4 | `tests/test_web_side.py::test_a_phone_gets_in_only_after_the_signed_in_screen_says_yes` |
 | 開啟的文件裡藏有程式 | T／E | 別人給的Word、PPT或SVG在預覽時執行腳本 | Office檔在伺服器讀成段落、儲存格、形狀，網頁只用這份資料建元素；頁面CSP只准載入本站腳本；筆數、大小、張數都有上限 | V5.2、V3.4 | `tests/test_web_side.py::test_an_office_file_becomes_plain_data`、`test_the_page_may_load_only_its_own_scripts` |
 | 用檔案預覽讀到別人的檔 | I | 改路徑參數讀別人的工作目錄 | 只能讀本人工作目錄與開放給本人的資料夾，路徑解開符號連結後再比對 | V8.2 | `tests/test_web_side.py::test_files_are_the_persons_own_and_the_folders_opened_to_them` |
+| 分享連結外流或被猜到 | I | 連結被轉寄、進了代理伺服器紀錄、逐一猜測 | 256位元亂數放在網址`#`之後，只以`Authorization`標頭送出，磁碟只存SHA-256；1、7或30天到期，可隨時收回，建立與收回寫稽核；頁面帶`noindex`與`no-referrer`；只回問與答的文字並遮罩機密樣式，不含工具輸出 | V7.2、V8.2 | `tests/test_share_triggers.py::test_a_link_shows_words_only_and_ends_when_taken_back` |
+| 偽造或重送GitHub事件來啟動代理 | S／T | 對公開的Webhook網址送假事件、重播舊事件、灌大內容 | 先以原始位元組驗HMAC-SHA256簽章再解析；交付編號去重；5 MB上限；同一條規則最多3件同時進行；密鑰以AES-256-GCM加密，只顯示一次 | V2.4、V11.3 | `tests/test_share_triggers.py::test_nothing_gets_in_without_the_signature`、`test_a_signed_event_starts_work_once` |
+| 議題或留言內容夾帶指令 | T／E | 外人在公開儲存庫留言要助理刪檔 | 預設只理會擁有者、成員與協作者，略過機器人；事件內容標成外部資料放在本人交代的後面；以規則主人的權限執行，可指定逐步核准 | V1.2、AI-1 | `tests/test_share_triggers.py::test_what_starts_nothing_is_listed_with_the_reason` |
 | 版本號給掃描器對漏洞 | I | `Server: xharness/2.0.0 Python/3.12` | `Server`標頭只回`xharness` | V13.4 | `tests/security/test_access_control.py::test_every_response_carries_the_browser_hardening` |
 | 大量請求或超大內容拖垮服務 | D | 灌大body | 一般請求1 MB、訊息30 MB且只在驗證身分後才放寬；匿名請求讀內容前就拒絕 | V2.4 | `tests/test_web.py` |
 
@@ -48,6 +51,7 @@ S假冒（Spoofing）／T竄改（Tampering）／R否認（Repudiation）／I資
 | 用SSH越界或冒充主機 | S／T／E | 位址夾帶ssh選項、`..`或符號連結離開資料夾、中間人換掉主機金鑰、勾選沒開放給自己的機器 | 位址白名單並以`--`隔開；主機金鑰由管理者比對指紋後才寫入，變更即拒絕連線；檔案在遠端解析實際路徑後比對；每次呼叫重查名單；不轉送代理與連接埠；指令每次走核准。可以執行指令的機器，實際權限是該SSH帳號的權限 | V8.2、V12.3 | `tests/test_machines.py` |
 | 內容經由外部代理流出 | I | 助理把工作交給Codex或Claude Code，檔案內容送到雲端 | 預設關閉，只有管理者能開，啟用時寫明送往哪家；每次交出都要核准；環境變數走白名單，本系統的金鑰不會傳過去；預設只能看檔案 | V14.2 | `tests/test_outside.py` |
 | 重開後自動續跑重做有副作用的動作 | T | 寄信寄到一半重開，續跑再寄一次 | 有結果的工具不重做；沒有結果的標明「不確定有沒有做完」，要求先查證；核准不延續，重新詢問；最多自動兩次，可整個關掉 | V2.3 | `tests/test_turns.py`、`tests/test_web_continue.py` |
+| 從瀏覽器分頁看到別人登入的網站或打到內部位址 | I／E | 管理者打開別人的網頁分頁；輸入`169.254.169.254`或瀏覽器服務自己的位址；拿縮圖端點當代理 | 分頁只給交談的主人；連結本地位址與瀏覽器服務本身一律不開；縮圖只向搜尋引擎的縮圖主機取，不跟轉址，只收圖片型別 | V8.2、V1.3 | `tests/test_browser_pane.py` |
 | 否認自己做過的動作 | R | 「我沒有刪那個檔」 | 存取稽核記帳號、動作、結果、時間；對話與工具呼叫寫進該帳號的session | V16.2 | `tests/test_identity.py::test_audit_records_outcomes_without_secrets` |
 
 ## 3. B3網頁介面 ↔ 身分驗證（認證回跳）
