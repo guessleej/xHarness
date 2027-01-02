@@ -290,6 +290,8 @@ def replay(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             shown.append({"type": "interrupted", "turn": turn.number})
         if reply is not None:
             reply.update(turn=turn.number, spent=spent(row))
+        # Whoever was still at work when the service stopped did not finish.
+        shown += [{"type": "subagent_end", "name": name, "ok": False, "replay": True} for name in members]
         if made:
             shown.append(made)
         if changed:

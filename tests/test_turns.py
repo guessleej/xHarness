@@ -151,3 +151,10 @@ def test_a_thread_with_the_old_number_is_not_the_old_process():
     finally:
         done.set()
         thread.join()
+
+
+def test_a_member_cut_off_by_a_restart_is_not_shown_as_still_working():
+    log = [{"type": "turn-start", "text": "比較"}, {"type": "message", "role": "assistant", "content": "先看檔", "agent": "乙"},
+           {"type": "turn-start", "text": "比較", "attempt": 1}, {"type": "message", "role": "assistant", "content": "好了"},
+           {"type": "turn-end", "state": "done"}]
+    assert [e["ok"] for e in turns.replay(log) if e["type"] == "subagent_end"] == [False]

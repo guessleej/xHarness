@@ -410,6 +410,9 @@ class Workbook:
         if kind == "inlineStr":
             return "".join(t.text or "" for t in cell.iter() if _local(t.tag) == "t")
         value = getattr(first(cell, "v"), "text", "") or ""
+        formula = getattr(first(cell, "f"), "text", "") or ""
+        if formula and not value:
+            return "=" + formula      # written by a program: nothing has worked it out yet, and blank would read as missing
         if kind == "s":
             return self.shared[int(value)]
         if kind == "b":

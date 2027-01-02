@@ -4241,7 +4241,8 @@ body:not(.view-mcp) #mcp{display:none}
 .convseg button.on{background:var(--surface);color:var(--ink);box-shadow:var(--shadow-xs)}
 body.work-on .thread,body.work-on .goalwrap{display:none}
 body:not(.work-on) .workview,body.landing .workview{display:none}
-.workview{padding:6px var(--gut) 24px}
+.workview{padding:6px var(--gut) 24px;container-type:inline-size}
+@container (max-width:900px){.workview .wv-grid{grid-template-columns:minmax(0,1fr)}}
 .wv-head{background:var(--hero);color:#e8eef3;border-radius:18px;padding:18px 22px;position:relative;overflow:hidden}
 .wv-head::before{content:"";position:absolute;width:460px;height:460px;right:-120px;top:-240px;border-radius:50%;pointer-events:none;
   background:radial-gradient(rgba(191,24,31,.26),transparent 65%);animation:drift 26s ease-in-out infinite}
@@ -5360,7 +5361,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     stepsHead(step.closest('.steps'));
   }
   // ---- each agent at work: a card in the thread, and one line above the message box ----------
-  const MC_PILL={running:['running','處理中'],done:['idle','完成'],failed:['error','沒有完成'],cut:['skipped','中斷']};
+  const MC_PILL={running:['running','處理中'],done:['idle','完成'],failed:['error','沒有完成']};
   let cards={},leadNow=null;
   const mmss=s=>{s=Math.max(0,Math.floor(s));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0');};
   const since=at=>Date.now()/1000-at;
@@ -5389,13 +5390,12 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   }
   function memberEnd(ev){
     const c=cards[ev.name];if(!c)return;
-    c.secs=ev.seconds!=null?ev.seconds:(ev.at||Date.now()/1000)-c.at;cardState(c,ev.ok?'done':'failed');
+    cardState(c,ev.ok?'done':'failed');
     c.el.querySelectorAll('.spin').forEach(s=>s.remove());
-    setText(c.now,(ev.ok?'交回成果':'沒有做完')+'・'+c.steps+'個步驟');setText(c.tm,fmtSecs(c.secs));
+    setText(c.now,(ev.ok?'交回成果':'沒有做完')+'・'+c.steps+'個步驟');setText(c.tm,fmtSecs(ev.replay?ev.seconds:(ev.at||Date.now()/1000)-c.at));
     if(ev.answer&&ev.answer.trim()!==c.text.trim()){const r=h('div','mc-result');r.appendChild(md(ev.answer));linkFiles(r);c.body.appendChild(r);}
     c.el.classList.add('closed');
   }
-  function cutCards(){Object.values(cards).forEach(c=>{if(c.state==='running'&&c.replay){cardState(c,'cut');setText(c.now,'中斷・'+c.steps+'個步驟');c.el.classList.add('closed');}});}
   function leadDoing(text,at){if(!leadNow||leadNow.text!==text)leadNow={text,at:at||Date.now()/1000};}
   function leadEvent(ev){
     const t=ev.type;if(ev.replay)return;
@@ -5524,7 +5524,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     else if(t==='history'){showLanding(false);if(ev.role==='user'){closeSteps();addUser(ev.text);if(!convPreview)setTitle(ev.text);}
       else if(ev.role==='error'){closeSteps();addError(ev.text);}
       else{closeSteps();const a=h('div','m-ai');a.appendChild(md(ev.text));transcript.appendChild(a);replyBar(a,ev.turn,ev.text,ev.spent);}}
-    else if(t==='interrupted'){cutCards();settleSpinners();closeSteps();cutNote(ev);}
+    else if(t==='interrupted'){settleSpinners();closeSteps();cutNote(ev);}
     else if(t==='resumed'){const b=$('#btn-resume');if(b)b.remove();addNote('服務重新啟動後，接著做上面的工作。','layers');setState('running');}
     else if(t==='branched')branchedNote(ev);
     else if(t==='folders'||t==='machines')setOpened(t,ev.names);
