@@ -237,11 +237,16 @@ def clean_title(text: str) -> str:
 
 _MARKUP = re.compile(r"\*\*|__|`+|^#+\s*|^\s*(?:[-*+]|\d+\.)\s+|^>\s*", re.MULTILINE)
 _LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+_TABLE_RULE = re.compile(r"^[ \t]*\|[ \t:|-]+\|[ \t]*$", re.MULTILINE)
+_TABLE_ROW = re.compile(r"^[ \t]*\|(.*)\|[ \t]*$", re.MULTILINE)
+_BREAK = re.compile(r"<br\s*/?>", re.IGNORECASE)
 
 
 def plain_line(text: str, limit: int = 80) -> str:
     """One line of a reply for a list: Markdown marks removed, whitespace collapsed."""
-    return " ".join(_MARKUP.sub("", _LINK.sub(r"\1", str(text))).split())[:limit]
+    text = _BREAK.sub(" ", _LINK.sub(r"\1", str(text)))
+    text = _TABLE_ROW.sub(lambda row: "・".join(cell.strip() for cell in row[1].split("|")), _TABLE_RULE.sub("", text))
+    return " ".join(_MARKUP.sub("", text).split())[:limit]
 
 
 def session_summary(session_id: str, user: str | None) -> dict[str, Any]:

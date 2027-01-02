@@ -235,6 +235,8 @@ def test_the_list_shows_a_markdown_reply_as_plain_text(tmp_path):
     from xharness.session import plain_line
 
     assert plain_line("**個數：42**\n- 總和 `6321`\n## 結論 見[說明](http://x)") == "個數：42 總和 6321 結論 見說明"
+    assert plain_line("| 方式 | 速度 |\n|---|:--|\n| 完整<br>Full | 慢 |") == "方式・速度 完整 Full・慢"
+    assert plain_line("先用ask_user問 a | b") == "先用ask_user問 a | b"
     app, llm = make_app(tmp_path)
     llm.stream = lambda messages, tools, on_delta=None: AssistantTurn(content="**結果**：\n- 個數 **42**", usage=Usage(5, 5))
     app.save_colleague(ALICE, fields())

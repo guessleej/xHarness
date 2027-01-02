@@ -12,6 +12,7 @@
 - **說話與朗讀看得到波形**。
 - 修正：沒有開帳號的單機版，組員做完後一直停在「處理中」；組長先讀過檔案再派工時，派工會失敗。
 - 修正：交談開過一次後，人不在那一頁，做完的工作也會被當成看過。
+- 修正：答覆裡有表格時，工作摘要露出表格符號；`<br>`與`>`引用沒有轉換；標題裡的底線不見。
 
 **English**
 
@@ -23,6 +24,7 @@
 - **A voice you can see**: dictation and reading aloud show a waveform.
 - Fixed: without accounts, a member stayed "working" after finishing, and handing work out failed once the lead had read a file.
 - Fixed: once a conversation had been opened, work finishing while you were on another page counted as seen.
+- Fixed: summaries of a reply with a table showed its marks; `<br>` and `>` quotes were left as typed; titles lost their underscores.
 
 ## 2.6.0 — 2027-01-02
 
