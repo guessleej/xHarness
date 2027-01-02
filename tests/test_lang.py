@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 from xharness import lang
-from xharness.web import INDEX_HTML
+from xharness.web import INDEX_HTML, SHARE_HTML
 
 PACKAGE = Path(lang.__file__).parent
 CHINESE = re.compile(r"[\u4e00-\u9fff]")
@@ -36,7 +36,7 @@ class EnglishTests(unittest.TestCase):
         self.table = lang.words("en")
 
     def test_every_word_on_the_page_is_translated_and_no_translation_is_left_over(self):
-        used = {match[1].strip() for match in lang.LITERAL.finditer(INDEX_HTML)}
+        used = {match[1].strip() for match in lang.LITERAL.finditer(INDEX_HTML + SHARE_HTML)}
         self.assertEqual(sorted(used - set(self.table["page"])), [])
         self.assertEqual(sorted(set(self.table["page"]) - used), [])
 

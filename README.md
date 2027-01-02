@@ -137,7 +137,7 @@ claude mcp add xharness -- xharness mcp-serve
 | 記憶與對話 | `memory_*` `session_search` `session_read` `todo_write` `skill` `schedule_*` |
 | 與人互動 | `ask_user` `goal_done` |
 | 程式碼 | `lsp` `security_scan` |
-| 設定後才有 | `web_search` `browser_open` `browser_view` `browser_click` `browser_type` `browser_press` `browser_scroll` `browser_tabs`（在背景瀏覽器裡點、填、送出；送出、付款、登入、刪除、下載一律先問人）`webfetch` `desktop_look` `desktop_act`（操作這台電腦，macOS 與 Windows，每次都問人）`run_code`（寫一支程式一次呼叫多個工具）與 MCP 工具 |
+| 設定後才有 | `web_search` `image_search` `browser_open` `browser_view` `browser_click` `browser_type` `browser_press` `browser_scroll` `browser_tabs`（在背景瀏覽器裡點、填、送出；送出、付款、登入、刪除、下載一律先問人）`webfetch` `desktop_look` `desktop_act`（操作這台電腦，macOS 與 Windows，每次都問人）`run_code`（寫一支程式一次呼叫多個工具）與 MCP 工具 |
 
 ## 更多
 

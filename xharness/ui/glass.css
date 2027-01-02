@@ -282,3 +282,15 @@ body:not(.view-chat) .crow.on .cn{color:inherit;font-weight:inherit}
   .gcard{padding:16px;border-radius:24px}
   .page-head:not(.plain){--side:16px}
 }
+
+/* ---- keyboard shortcuts ------------------------------------------------------------ */
+.keylist{max-height:min(460px,58vh);overflow:auto;padding:0 12px}
+.keyrow{display:flex;align-items:center;gap:10px;min-height:46px;padding:4px 8px 4px 12px}
+.keyrow .kn{flex:1;min-width:0}
+.keyrow small{display:block;color:var(--ink-3);font-size:14px}
+.keyh{padding:14px 12px 4px;color:var(--ink-3);font-size:14px;font-weight:700}
+.keycap{min-width:74px;min-height:34px;padding:4px 12px;border:0;border-radius:11px;background:var(--surface-2);color:var(--ink);font:15px var(--mono);text-align:center;white-space:nowrap;cursor:pointer}
+.keycap:hover{background:var(--surface-3)}
+.keycap.rec{background:var(--brand-fill);color:#fff}
+.keycap.fix{background:none;color:var(--ink-3);cursor:default}
+.keyfoot{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:58px;padding:8px 24px;color:var(--ink-3);font-size:14px}

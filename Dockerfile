@@ -9,8 +9,10 @@ ARG GID=1000
 # git: the agent's worktree isolation and the shared task board call it.
 # openssh-client: conversations may work on other machines over SSH.
 # poppler-utils: the read tool turns uploaded PDFs into text with pdftotext.
+# libreoffice, fonts-noto-cjk: converting Office files and working out formulas (office.py).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git openssh-client poppler-utils \
+    libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui fonts-noto-cjk \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --gid "$GID" xharness \
  && useradd --uid "$UID" --gid "$GID" --create-home --shell /bin/bash xharness \

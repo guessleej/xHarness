@@ -10,6 +10,16 @@
 - **⌘K搜尋與通知鈴**：找任何一頁、交談或動作；等你判斷與剛做完的事集中在通知裡。
 - **全站換成玻璃外觀**：卡片、側欄與膠囊會模糊並折射後面漂移的色球，淺色與深色都看得出來；設定頁的編號步驟不變。手機的大區分頁改放在畫面底部。
 - **說話與朗讀看得到波形**。
+- **直接改檔案**：右側打開純文字檔按「修改這個檔案」就能改，⌘S存檔。別人或助理同時改過時會先問要留哪一份，不會默默蓋掉；換行與編碼照原本的。
+- **Office轉檔與重新計算**：Word、Excel、PowerPoint可以轉成PDF等格式，舊版的.doc、.xls、.ppt也能轉成新版來看。試算表可以重新計算所有公式，只寫回計算結果，格式不動。助理也有這兩個工具。容器映像因此多了LibreOffice，約大560 MB。
+- **引用一段來追問**：選取答案裡的一段，按「引用來追問」就帶進輸入框，一則最多引用5段。
+- **右側開網頁**：「檢視」多一頁「網頁」，可以輸入網址、點、捲、打字（含中文），跟助理用的是同一組分頁。需要設定`[tools] browser`。只有交談的主人看得到，管理者也看不到別人的。
+- **找圖片**：助理可以用文字找圖，也可以拿一張圖去找它是什麼、有哪些相似的圖；結果以縮圖列在回答下面。用電腦裡的圖片去找時，那張圖會送到Bing。
+- **長草稿展開**：輸入框可以展開成大畫面寫，也能收回來。
+- **快捷鍵可以查、可以改**：頭像選單或⌘K的「查詢與修改快捷鍵」，可以打名稱找，也可以直接按組合鍵查它做什麼；設定存在這個瀏覽器。
+- **分享交談**：產生唯讀連結，對方不用登入就能看你問的與助理答的。期限1、7或30天，可以隨時收回；工具讀到的內容不會顯示。
+- **事件觸發**：「工作」多一頁，GitHub上開議題、開合併請求、留言、推送、Actions沒通過或發布版本時，助理自動開始工作。用簽章驗證來源，預設只理會儲存庫成員。GitHub要連得到這台伺服器。
+- **刪除交談清乾淨**：側欄對話、提醒、分享連結一起刪，還在跑的背景工作、終端機與網頁也會關掉。
 - 修正：沒有開帳號的單機版，組員做完後一直停在「處理中」；組長先讀過檔案再派工時，派工會失敗。
 - 修正：交談開過一次後，人不在那一頁，做完的工作也會被當成看過。
 - 修正：答覆裡有表格時，工作摘要露出表格符號；`<br>`與`>`引用沒有轉換；標題裡的底線不見。
@@ -22,6 +32,16 @@
 - **⌘K search and a notification bell**: find any page, conversation or action; decisions and freshly finished work gather under the bell.
 - **Glass look across the site**: cards, rail and capsules blur and bend the orbs drifting behind them, in light and dark; numbered setup steps stay as they were. On phones the area tabs moved to the bottom.
 - **A voice you can see**: dictation and reading aloud show a waveform.
+- **Edit files in place**: open a plain text file on the right and press Edit this file; ⌘S saves. If somebody or the assistant changed it meanwhile you choose which version to keep. Line endings and encoding stay as they were.
+- **Convert and recalculate Office files**: Word, Excel and PowerPoint files convert to PDF and other formats, and old .doc, .xls and .ppt files to the new ones. Spreadsheets can have all formulas worked out again; only the results are written back, formats stay. The assistant has both as tools. The container image gains LibreOffice, about 560 MB.
+- **Quote and ask**: select part of an answer and press Quote and ask to carry it into the message box, up to 5 passages a message.
+- **Web pages on the right**: View has a Web tab. Type an address, click, scroll and type in the same tabs the assistant uses. Needs `[tools] browser`. Only the owner of the conversation sees them, not even an administrator.
+- **Find pictures**: the assistant finds pictures by words, or takes a picture and finds what it is and what looks like it; results appear as thumbnails under the reply. Looking up a picture from disk sends it to Bing.
+- **Room for long drafts**: the message box expands and shrinks back.
+- **Shortcuts you can look up and change**: Find and change shortcuts in the account menu or under ⌘K finds them by name or by pressing the keys; changes are kept in this browser.
+- **Share a conversation**: a read-only link shows what you asked and what was answered, without signing in. It lasts 1, 7 or 30 days and can be taken back at any time; what the tools read is never shown.
+- **Triggers**: a new page under Work. Issues, pull requests, comments, pushes, failed Actions and releases on GitHub start the assistant by themselves. Every delivery is checked by its signature, and by default only members of the repository count. GitHub has to be able to reach this server.
+- **Deleting a conversation leaves nothing behind**: side conversations, reminders and shared links go with it, and background jobs, shells and web pages are closed.
 - Fixed: without accounts, a member stayed "working" after finishing, and handing work out failed once the lead had read a file.
 - Fixed: once a conversation had been opened, work finishing while you were on another page counted as seen.
 - Fixed: summaries of a reply with a table showed its marks; `<br>` and `>` quotes were left as typed; titles lost their underscores.

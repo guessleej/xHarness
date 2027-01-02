@@ -33,6 +33,7 @@
   const PANES={
     files:{name:'檔案',icon:'folder',why:'看工作目錄與開放的資料夾，直接預覽文件',show:()=>loadFiles()},
     changes:{name:'變更',icon:'pen',why:'這段交談改了哪些檔案、改了什麼',show:()=>renderChanges()},
+    web:{name:'網頁',icon:'globe',why:'開網頁來看，跟助理用同一組分頁',show:()=>webShow(),hide:()=>webHide()},
     term:{name:'終端機',icon:'term',why:'在這台伺服器上執行指令',open:()=>openTerminal()},
     time:{name:'時間線',icon:'list',why:'每一步花的時間和用量',show:()=>{timeSig='';loadTimeline();}},
     side:{name:'側欄對話',icon:'aside',why:'在旁邊問一句，不打斷主對話',show:()=>{if(!$('#side-thread').childElementCount)sideHint();}},
@@ -68,13 +69,14 @@
   }
   function rvShow(id){
     const p=PANES[id],before=paneOf(rvTab);
-    if(p&&!paneOf(id))ptabs.push({id,title:p.name,icon:p.icon,el:$('#rv-'+id),show:p.show});
+    if(p&&!paneOf(id))ptabs.push({id,title:p.name,icon:p.icon,el:$('#rv-'+id),show:p.show,hide:p.hide});
     const t=paneOf(id);if(before&&before!==t&&before.hide)before.hide();
     rvTab=t?id:'';
     [...$('#pbody').children].forEach(el=>{el.hidden=el!==(t?t.el:$('#rv-start'));});
     paintTabs();if(!t)paintStart();else if(t.show)t.show();
   }
-  function closeTab(id){
+  async function closeTab(id){
+    const mine=paneOf(id);if(mine&&mine.unsaved&&mine.unsaved()&&!await askConfirm('不存檔就關閉？','你在「'+mine.title+'」改的內容還沒有存，關掉就沒有了。','不存檔關閉'))return;
     const at=ptabs.findIndex(t=>t.id===id);if(at<0)return;
     const [t]=ptabs.splice(at,1);if(t.hide)t.hide();if(t.close)t.close();if(!PANES[id])t.el.remove();
     if(rvTab!==id){paintTabs();return;}
@@ -233,9 +235,11 @@
     if(!paneOf(id)){
       const el=h('div','pv pfile');el.hidden=true;el.appendChild(h('div','muted','讀取中…'));$('#pbody').appendChild(el);
       const tab={id,title:path.split('/').pop(),icon:'file',el,seen:'',raw:false,urls:[]};
+      tab.unsaved=()=>!!tab.edit&&tab.edit.field.value!==tab.edit.was;
       tab.load=async()=>{
+        if(tab.edit)return;      // what is being typed outlives a change made elsewhere
         let d;try{d=await api(workUrl('view',root,path));}catch(e){tab.seen='';el.textContent='';el.appendChild(emptyNote('打不開這個檔案',e.message));return;}
-        const sig=d.mtime+'/'+d.bytes+tab.raw;if(tab.seen===sig)return;tab.seen=sig;drawFile(tab,root,path,d);};
+        const sig=d.mtime+'/'+d.bytes+tab.raw;if(tab.edit||tab.seen===sig)return;tab.seen=sig;drawFile(tab,root,path,d);};
       tab.show=()=>{if(!tab.seen)tab.load();};tab.again=()=>{if(rvTab===id&&panelOpen())tab.load();else tab.seen='';};
       tab.close=()=>tab.urls.forEach(u=>URL.revokeObjectURL(u));ptabs.push(tab);}
     openReview(id);
@@ -245,10 +249,17 @@
     tab.urls.splice(0).forEach(u=>URL.revokeObjectURL(u));
     const name=h('span','p',(root?root+'/':'')+d.path);name.title=name.textContent;bar.append(name,h('span','m',humanSize(d.bytes)),h('span','grow'));
     if(d.kind==='markdown'||d.kind==='html')bar.appendChild(toggleBtn('原始內容',tab.raw,()=>{tab.raw=!tab.raw;tab.seen='';tab.load();}));
+    if(d.write&&!d.cut&&/^(text|markdown|html|sheet)$/.test(d.kind)&&!/\.(xls.|ods)$/i.test(d.name))bar.appendChild(toolBtn('pen','修改這個檔案',()=>editFile(tab,root,path,d)));
+    if(d.recalculate)bar.appendChild(toolBtn('refresh','重新計算所有公式',e=>officeDo(tab,root,path,'recalculate',{},e.currentTarget)));
+    if((d.convert||[]).length){
+      const to=h('select','modelsel');to.setAttribute('aria-label','轉成其他格式');to.appendChild(h('option',null,'轉成…'));
+      d.convert.forEach(x=>{const o=h('option',null,x);o.value=x;to.appendChild(o);});
+      to.onchange=()=>{const x=to.value;to.selectedIndex=0;officeDo(tab,root,path,'convert',{to:x},to);};bar.appendChild(to);}
     bar.append(toolBtn('copy','複製路徑',async()=>toast(await copyText(d.path)?'已複製':'複製失敗，請手動選取')),
       toolBtn('save','下載',async()=>{try{saveBlob(await fetchBlob(workUrl('raw',root,path)),d.name);}catch(e){toast('下載失敗：'+e.message,true);}}));
     el.append(bar,body);
     if(d.cut)el.insertBefore(h('div','cutnote','檔案太大，只顯示前面的部分；要看全部請下載。'),body);
+    if(d.pending)el.insertBefore(h('div','cutnote',fill('有%s個公式還沒有算出結果',d.pending)+(d.recalculate?'，按上面的「重新計算所有公式」就會補上。':'，用Excel打開存檔後就會有。')),body);
     const shape=tab.raw?'text':d.kind;
     if(shape==='text')body.appendChild(h('pre','ftext',d.text));
     else if(shape==='markdown'){const m=h('div','m-ai');m.appendChild(md(d.text));body.appendChild(m);}
@@ -261,6 +272,102 @@
     else body.appendChild(emptyNote('這種檔案不能在這裡預覽',d.why||'請下載後用原本的程式開啟。'));
     body.scrollTop=top;
   }
+  async function editFile(tab,root,path,d){
+    let got;try{got=await api(workUrl('text',root,path));}catch(e){toast(e.message,true);return;}
+    const el=tab.el,bar=h('div','pv-bar'),note=h('div','cutnote'),field=h('textarea','fedit'),save=h('button','btn sm primary','存檔'),back=h('button','btn sm quiet','取消');
+    const name=h('span','p',(root?root+'/':'')+d.path);name.title=name.textContent;note.hidden=true;save.type=back.type='button';
+    field.value=got.text;field.spellcheck=false;field.setAttribute('aria-label','修改'+d.name);tab.edit={field,was:field.value};
+    const leave=()=>{tab.edit=null;tab.seen='';tab.load();};
+    const put=async stamp=>{
+      if(save.disabled)return;save.disabled=true;const text=field.value;
+      try{const r=await api('/api/work/save',{method:'POST',body:{root,path,text,stamp}});got.stamp=r.stamp;tab.edit.was=text;toast('已存檔');leave();}
+      catch(e){save.disabled=false;if(e.status!==409){toast(e.message,true);return;}
+        note.textContent=e.message;note.hidden=false;
+        const mine=h('button','btn sm','用我的內容蓋過去'),theirs=h('button','btn sm quiet','放棄我的，看新的');mine.type=theirs.type='button';theirs.onclick=leave;
+        mine.onclick=async()=>{try{await put((await api(workUrl('text',root,path))).stamp);}catch(x){toast(x.message,true);}};note.append(mine,theirs);}};
+    save.onclick=()=>put(got.stamp);back.onclick=async()=>{if(tab.unsaved()&&!await askConfirm('放棄修改？','這個檔案會維持原本的內容。','放棄修改'))return;leave();};
+    field.onkeydown=e=>{if((e.metaKey||e.ctrlKey)&&!e.shiftKey&&!e.altKey&&e.code==='KeyS'){e.preventDefault();save.click();}};
+    bar.append(name,h('span','grow'),back,save);el.replaceChildren(bar,note,field);field.focus({preventScroll:true});field.setSelectionRange(0,0);field.scrollTop=0;
+  }
+  addEventListener('beforeunload',e=>{if(ptabs.some(t=>t.unsaved&&t.unsaved()))e.preventDefault();});
+  async function officeDo(tab,root,path,action,more,btn){
+    if(btn.disabled)return;btn.disabled=true;toast(action==='convert'?'轉檔中，大檔案要一兩分鐘…':'重新計算中…');
+    try{const r=await api('/api/work/'+action,{method:'POST',body:Object.assign({root,path},more)});
+      if(action==='convert'){toast('已轉成'+r.path.split('/').pop());openFile(root,r.path);filesMoved();}
+      else{toast(r.failed?fill('算完了，有%s個公式算不出來：',r.failed)+r.errors.slice(0,5).map(x=>x.cell+' '+x.value).join('、'):fill('%s個公式都算好了',r.formulas),!!r.failed);tab.seen='';tab.load();}
+    }catch(e){toast(e.message,true);}
+    btn.disabled=false;
+  }
+  // ---- pictures found on the web: thumbnails come through this server, the link goes to the page they are on ----
+  const foundPics=[];
+  function pictureCard(ev){
+    const card=h('div','fmade pics'),grid=h('div','picgrid');
+    card.appendChild(h('div','fmade-h',ev.by==='picture'?(ev.query?fill('這張圖看起來是「%s」，相似的圖片',ev.query):'相似的圖片'):fill('「%s」的圖片',ev.query)));
+    ev.items.forEach(p=>{const a=h('a','pic'),box=h('span','pimg');a.href=p.url;a.target='_blank';a.rel='noopener noreferrer';a.title=p.title+' '+p.url;
+      a.append(box,h('span','pt2',p.title),h('span','m',p.site));grid.appendChild(a);
+      if(p.thumb)fetchBlob('/api/browse/thumb?u='+encodeURIComponent(p.thumb)).then(b=>{const im=h('img');im.alt=p.title;im.onload=()=>URL.revokeObjectURL(im.src);im.src=URL.createObjectURL(b);box.appendChild(im);}).catch(()=>box.appendChild(icon('eye')));
+      else box.appendChild(icon('eye'));});
+    card.append(grid,h('div','m','按圖片開啟原網頁；圖片的權利屬於原網站，使用前請確認授權。'));transcript.appendChild(card);toBottom();
+  }
+
+  // ---- web pages: the tabs the assistant browses in, seen and used by the person too -----------------
+  const web={tab:'',mark:'',tabs:[],timer:0,busy:0,turn:0,line:Promise.resolve(),el:null};
+  function webHide(){clearInterval(web.timer);web.timer=0;}
+  function webClear(){web.tab=web.mark='';web.tabs=[];web.turn++;web.line=Promise.resolve();if(web.el){web.el.url.value='';webPaint();}paneCount('web',0);if(rvTab==='web'&&panelOpen())webLook();}
+  function webBuild(){
+    const box=$('#rv-web'),bar=h('div','pv-bar webbar'),url=h('input','ffind'),strip=h('div','side-tabs'),note=h('div','cutnote'),screen=h('div','webscreen'),im=h('img'),keys=h('textarea'),none=h('div');
+    box.textContent='';url.placeholder='輸入網址或要找的字';url.setAttribute('aria-label',url.placeholder);url.autocomplete='off';url.spellcheck=false;im.alt='';note.hidden=true;
+    keys.setAttribute('aria-label','網頁畫面：點一下就能操作，打字會送到網頁，Esc離開');keys.autocomplete='off';keys.spellcheck=false;
+    bar.append(toolBtn('back','上一頁',()=>webDo('back')),toolBtn('ahead','下一頁',()=>webDo('forward')),toolBtn('refresh','重新載入',()=>webDo('refresh')),url,toolBtn('plus','另開一個網頁',()=>{web.tab=web.mark='';url.value='';webPaint();url.focus();}));
+    screen.append(im,keys);box.append(bar,strip,note,screen,none);web.el={url,strip,note,screen,im,keys,none};
+    imeSafeEnter(url,()=>{const t=url.value.trim();if(!t)return;
+      webDo('go',{url:/^https?:\/\//i.test(t)?t:/^[^\s/]+(\.[^\s/]+|:\d+)(\/\S*)?$/.test(t)?'https://'+t:'https://duckduckgo.com/?q='+encodeURIComponent(t)},true);});
+    keys.onclick=e=>{const r=im.getBoundingClientRect(),k=im.naturalWidth/r.width;if(!web.tab||!im.naturalWidth)return;webDo('click',{x:Math.round((e.clientX-r.left)*k),y:Math.round((e.clientY-r.top)*k)});};
+    let waiting=0;keys.addEventListener('wheel',e=>{e.preventDefault();if(waiting||Math.abs(e.deltaY)<4)return;waiting=setTimeout(()=>{waiting=0;},260);webDo('scroll',{up:e.deltaY<0});},{passive:false});
+    let touch=0;keys.addEventListener('touchstart',e=>{touch=e.touches[0].clientY;},{passive:true});
+    keys.addEventListener('touchend',e=>{const far=e.changedTouches[0].clientY-touch;if(Math.abs(far)>40)webDo('scroll',{up:far>0});},{passive:true});
+    let pend='';const put=()=>{if(!keys.value)return;const first=!pend;pend+=keys.value;keys.value='';if(first)webDo('type',()=>{const text=pend;pend='';return {text};});};
+    keys.addEventListener('input',e=>{if(!e.isComposing)put();});keys.addEventListener('compositionend',put);
+    keys.addEventListener('keydown',e=>{if(e.isComposing||e.keyCode===229||e.metaKey||e.ctrlKey||e.altKey)return;
+      if(e.key==='Escape'){e.stopPropagation();keys.blur();return;}
+      if(/^(Enter|Tab|Backspace|Delete|Arrow(Up|Down|Left|Right)|PageUp|PageDown|Home|End)$/.test(e.key)&&!(e.key==='Tab'&&e.shiftKey)){e.preventDefault();webDo('press',{key:e.key});}});
+  }
+  function webPaint(){
+    const {strip,screen,none,url,note}=web.el,sig=JSON.stringify([web.tabs,web.tab]);paneCount('web',web.tabs.length);screen.hidden=!web.tab;none.hidden=!!web.tab;
+    if(!web.tab)note.hidden=true;
+    if(strip.dataset.sig===sig)return;strip.dataset.sig=sig;strip.textContent='';strip.hidden=web.tabs.length<2&&!(web.tabs.length&&!web.tab);
+    web.tabs.forEach(t=>{const w=h('span','webtab'+(t.id===web.tab?' on':'')),b=h('button',t.id===web.tab?'on':null,t.title||t.url);b.type='button';b.title=t.url;b.onclick=()=>{web.tab=t.id;web.mark='';webPaint();webLook();};
+      w.append(b,toolBtn('x','關掉這個網頁',()=>webDo('close',{tab:t.id})));strip.appendChild(w);});
+    const on=web.tabs.find(t=>t.id===web.tab);if(on&&document.activeElement!==url)url.value=on.url;
+  }
+  async function webTake(d){
+    web.tabs=d.tabs;if(!d.tabs.some(t=>t.id===web.tab)&&(web.tab||!web.fresh)){const last=d.tabs[d.tabs.length-1];web.tab=last?last.id:'';web.mark='';}
+    web.fresh=true;const v=d.view,{im,none}=web.el;
+    if(v&&v.image){const next=new Image();next.src='data:image/png;base64,'+v.image;try{await next.decode();}catch(e){}im.src=next.src;im.alt=v.title;web.mark=v.mark;web.tab=v.id;}
+    if(!d.tabs.length){const on=d.on?'1':'0';if(none.dataset.on!==on){none.dataset.on=on;none.replaceChildren(d.on?emptyNote('在上面輸入網址','網頁開在瀏覽器服務那台機器上。助理開的網頁也會出現在這裡，你們用的是同一組分頁；要登入的網站請自己登入，助理不填密碼。')
+      :emptyNote('還沒有設定瀏覽器服務','管理者在xharness.toml的[tools]寫上browser，填瀏覽器服務的網址，重新啟動後就能在這裡看網頁，助理也能上網查資料。'));}}
+    webPaint();
+  }
+  async function webLook(){
+    if(web.busy||document.hidden||gateOn||!panelOpen()||rvTab!=='web')return;
+    const turn=web.turn,at=web.tab;
+    try{const d=await api('/api/browse'+(conv?'/'+conv+'?'+new URLSearchParams({tab:at,mark:web.mark}):''));
+      if(turn!==web.turn||web.busy||at!==web.tab)return;web.el.note.hidden=true;await webTake(d);if(web.tab&&web.tab!==at)webLook();}
+    catch(e){if(turn===web.turn&&web.tab){web.el.note.textContent=e.message;web.el.note.hidden=false;}}
+  }
+  // One at a time, in the order they were made: a click before the page it lands on.
+  function webDo(action,more,opens){
+    const turn=web.turn;if(!opens&&!web.tab&&action!=='close')return;
+    web.busy++;web.el.screen.classList.add('busy');
+    web.line=web.line.then(async()=>{
+      if(turn!==web.turn)return;
+      try{if(!conv)await newConversation();
+        const d=await api('/api/browse/'+action+'/'+conv,{method:'POST',body:Object.assign({tab:web.tab,mark:web.mark},typeof more==='function'?more():more)});
+        web.el.note.hidden=true;if(d.view)web.tab=d.view.id;if(action==='go')web.el.url.blur();await webTake(d);}
+      catch(e){toast(e.message,true);}
+    }).finally(()=>{web.busy--;if(!web.busy)web.el.screen.classList.remove('busy');if(action==='close')webLook();});
+  }
+  function webShow(){if(!web.el)webBuild();webPaint();webLook();if(!web.timer)web.timer=setInterval(webLook,2500);}
   function drawPdf(tab,body,root,path,pages){
     const near=()=>[...body.children].forEach((p,i)=>{
       if(p.dataset.asked||p.offsetTop>body.scrollTop+body.clientHeight*2||p.offsetTop+p.offsetHeight<body.scrollTop-body.clientHeight)return;
@@ -470,7 +577,7 @@
   // ---- signing a phone in, and the devices already signed in -------------------------------------------
   // Only the buttons close it: a click that lands outside must not end a pairing half way.
   function sheet(title,onClose){
-    const back=h('div','dlg-back on sheet'),box=h('div','dlg'),head=h('div','sheet-h'),body=h('div','sheet-b');box.setAttribute('role','dialog');box.setAttribute('aria-modal','true');box.setAttribute('aria-label',title);
+    const back=h('div','dlg-back on popdlg'),box=h('div','dlg'),head=h('div','sheet-h'),body=h('div','sheet-b');box.setAttribute('role','dialog');box.setAttribute('aria-modal','true');box.setAttribute('aria-label',title);
     const close=()=>{back.remove();document.removeEventListener('keydown',esc,true);if(onClose)onClose();},esc=e=>{if(e.key==='Escape'&&!$('#dlg').classList.contains('on')){e.stopPropagation();close();}};
     head.append(h('h3',null,title),toolBtn('x','關閉',close));box.append(head,body);back.appendChild(box);document.body.appendChild(back);document.addEventListener('keydown',esc,true);head.querySelector('button').focus();
     return {body,close};

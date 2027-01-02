@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title>分享的交談</title>
+<style>
+:root{color-scheme:light dark;--bg:#e6edf4;--card:#f9fbfd;--mine:#dfeafc;--ink:#16202a;--ink-3:#2f3b45;--sep:rgba(22,32,42,.12);--code:#0d1922;--code-ink:#dbe4ea}
+@media (prefers-color-scheme:dark){:root{--bg:#0b1119;--card:#172230;--mine:#1d3554;--ink:#f0f4f8;--ink-3:#c6d0da;--sep:rgba(255,255,255,.12);--code:#08121a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.75 "Microsoft JhengHei","PingFang TC","Noto Sans TC",system-ui,sans-serif}
+main{max-width:880px;margin:0 auto;padding:28px 20px 56px}
+header{margin-bottom:20px}
+h1{margin:0;font-size:24px;line-height:1.4;overflow-wrap:anywhere}
+.m{margin:4px 0 0;color:var(--ink-3);font-size:15px}
+.item{margin:0 0 14px;padding:14px 20px;border-radius:20px;background:var(--card);overflow-wrap:anywhere;box-shadow:0 6px 20px rgba(22,32,42,.07)}
+.item.user{margin-left:min(12%,90px);background:var(--mine);white-space:pre-wrap}
+.steps{margin:0 4px 12px;color:var(--ink-3);font-size:15px}
+.item>:first-child{margin-top:0}.item>:last-child{margin-bottom:0}
+pre{overflow-x:auto;padding:14px;border-radius:12px;background:var(--code);color:var(--code-ink)}
+code{font:15px ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+:not(pre)>code{padding:1px 6px;border-radius:6px;background:var(--sep)}
+blockquote{margin:10px 0;padding:8px 14px;border-radius:12px;background:var(--sep)}
+.tablewrap{overflow-x:auto}table{border-collapse:collapse}th,td{padding:6px 12px;text-align:left;border-bottom:1px solid var(--sep)}
+</style>
+</head>
+<body>
+<main><header><h1 id="title">讀取中…</h1><p class="m" id="note"></p></header><div id="items"></div></main>
+<script>
+(function(){
+  'use strict';
+/*shared.js*/
+  const at=id=>document.getElementById(id),key=location.hash.slice(1);let mark='',shown=[],over=false;
+  const end=why=>{over=true;at('title').textContent='看不到這段交談';at('note').textContent=why;at('items').textContent='';};
+  function item(x){
+    if(x.who==='steps')return h('div','steps','做了：'+x.names.map(n=>(KIND[n]||['',n])[1]).join('、'));
+    const el=h('div','item '+x.who);if(x.who==='user')el.textContent=x.text;else el.appendChild(md(x.text));return el;
+  }
+  async function look(){
+    if(over||document.hidden)return;
+    let r,d;try{r=await fetch('/api/share?mark='+mark,{headers:{Authorization:'Bearer '+key},cache:'no-store'});d=await r.json();}catch(e){return;}
+    if(r.status===404){end('這條連結已經收回、過期，或交談已經刪除。請向分享給你的人要一條新的。');return;}
+    if(!r.ok||d.mark===mark)return;
+    mark=d.mark;at('title').textContent=document.title=d.title||'分享的交談';
+    at('note').textContent='唯讀，看得到之後新增的內容。連結到'+new Date(d.expires*1000).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',dateStyle:'medium',timeStyle:'short'})+'（台北時間）為止。內容由AI產生，請自行查證。';
+    const box=at('items');
+    d.items.forEach((x,i)=>{const sig=JSON.stringify(x);if(shown[i]===sig)return;const el=item(x);if(box.children[i])box.children[i].replaceWith(el);else box.appendChild(el);shown[i]=sig;});
+    while(box.children.length>d.items.length)box.lastChild.remove();shown.length=d.items.length;
+  }
+  if(key){look();setInterval(look,10000);document.addEventListener('visibilitychange',look);}else end('網址不完整，請確認整條連結都複製到了。');
+})();
+</script>
+</body>
+</html>

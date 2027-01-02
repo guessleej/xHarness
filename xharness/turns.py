@@ -17,7 +17,7 @@ from typing import Any
 
 #: What a copy of a conversation takes along. Spending (telemetry), ratings, reminders and the
 #: traffic of other agents belong to the original; what the copy may do is decided afresh.
-COPIED = ("message", "tool-result", "change", "compaction", "work", "turn-start", "turn-end")
+COPIED = ("message", "tool-result", "change", "pictures", "compaction", "work", "turn-start", "turn-end")
 #: How often the service takes a cut-off turn up again by itself: the turn may be what stops it.
 MAX_ATTEMPTS = 2
 MAX_STEPS = 300
@@ -253,6 +253,7 @@ def replay(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         reply, calls, previous, changes, changed = None, {}, None, [], False
         members: dict[str, dict[str, Any]] = {}
         made: dict[str, Any] | None = None
+        pictures: list[dict[str, Any]] = []
         for event in events[turn.start:turn.end]:
             if not is_main(event) or event.get("type") == "agent-run":
                 _member(shown, members, event)
@@ -278,6 +279,8 @@ def replay(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 changed, changes = changed or bool(changes), []
             elif kind == "files":
                 made = {"type": "files", "items": event.get("items") or [], "replay": True}
+            elif kind == "pictures":
+                pictures.append({k: v for k, v in event.items() if k not in ("ts", "user")} | {"replay": True})
             elif kind == "compaction":
                 shown.append({"type": "compacted", "reason": "history", "replaced": int(event.get("replaced") or 0),
                               "kept": int(event.get("kept") or 0), "summary": str(event.get("summary") or "")})
@@ -292,6 +295,7 @@ def replay(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             reply.update(turn=turn.number, spent=spent(row))
         # Whoever was still at work when the service stopped did not finish.
         shown += [{"type": "subagent_end", "name": name, "ok": False, "replay": True} for name in members]
+        shown += pictures
         if made:
             shown.append(made)
         if changed:

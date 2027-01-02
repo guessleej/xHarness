@@ -46,6 +46,7 @@ from .tools.search import search_tools_plugin
 from .tools.security import security_tool_plugin
 from .tools.todo import todo_tool_plugin
 from .machines import machines_plugin
+from .office import office_plugin
 from .outside import outside_agents_plugin
 from .plugins import installed_plugins
 from .tools.webfetch import webfetch_tool_plugin
@@ -95,6 +96,7 @@ def build_harness(
     if getattr(config, "run_code", False):
         harness.use("tool-run-code", run_code_plugin(getattr(config, "python", None), getattr(config, "python_memory_mb", 2048)))
     harness.use("tool-chart", chart_tool_plugin)
+    harness.use("tool-office", office_plugin)
     harness.use("auxiliary", auxiliary_plugin(config, tuple(getattr(user, "allowed_providers", ()) or ())))
     harness.use("reviewer", reviewer_plugin())
     harness.use("tool-powershell", powershell_plugin())

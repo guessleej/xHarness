@@ -17,6 +17,7 @@ import posixpath
 import re
 import shutil
 import subprocess  # nosec B404 - one fixed program, no shell
+import tempfile
 import zipfile
 from datetime import datetime, timedelta
 from typing import Any, Iterator
@@ -44,10 +45,17 @@ WORD, SHEET, SLIDES = {".docx", ".docm", ".dotx"}, {".xlsx", ".xlsm"}, {".pptx",
 DATE_FORMATS = {*range(14, 23), *range(27, 37), *range(45, 48), *range(50, 59)}
 CHINESE = "〇一二三四五六七八九"
 Element = ElementTree.Element
+#: Read once: asking for it means setting it, which other threads would notice.
+UMASK = os.umask(0o077)
+os.umask(UMASK)
 
 
 class PreviewError(ValueError):
     """Why a file cannot be shown, in words the page can show as is."""
+
+
+class Changed(PreviewError):
+    """The file is no longer the one that was opened for editing."""
 
 
 # ----- finding it ---------------------------------------------------------------------
@@ -108,7 +116,7 @@ def view(path: str) -> dict[str, Any]:
 
 def _body(path: str, ext: str, size: int) -> dict[str, Any]:
     if ext in LEGACY_OFFICE:
-        raise PreviewError(f"{ext}是舊版格式，請另存成{ext}x再看，或下載後開啟。")
+        raise PreviewError(f"{ext}是舊版格式，請轉成{ext}x再看，或下載後開啟。")
     if ext in IMAGES:
         if size > MAX_IMAGE:
             raise PreviewError("圖片太大，請下載後開啟。")
@@ -121,7 +129,8 @@ def _body(path: str, ext: str, size: int) -> dict[str, Any]:
             if ext in WORD:
                 return {"kind": "doc", **Word(reader).read()}
             if ext in SHEET:
-                return {"kind": "sheet", "sheets": Workbook(reader).read()}
+                book = Workbook(reader)
+                return {"kind": "sheet", "sheets": book.read(), "pending": book.pending}
             return {"kind": "slides", **Deck(reader).read()}
     with open(path, "rb") as handle:
         raw = handle.read(MAX_TEXT + 1)
@@ -143,6 +152,65 @@ def decode(raw: bytes) -> str:
         if error.start > len(raw) - 4:          # a character cut in half by the size limit
             return raw[:error.start].decode("utf-8-sig")
     return raw.decode("cp950", "replace")
+
+
+# ----- editing ------------------------------------------------------------------------
+
+def _stamp(path: str) -> str:
+    info = os.stat(path)
+    return f"{info.st_mtime_ns}-{info.st_size}"
+
+
+def text_of(path: str) -> dict[str, Any]:
+    """A whole text file for editing. What could not be written back as it was is refused."""
+    if not os.path.isfile(path):
+        raise PreviewError("這不是檔案。")
+    if os.path.splitext(path)[1].lower() in {*IMAGES, *WORD, *SHEET, *SLIDES, *LEGACY_OFFICE, ".pdf"} - {".svg"}:
+        raise PreviewError("這種檔案不是純文字，不能直接改。")
+    stamp = _stamp(path)
+    with open(path, "rb") as handle:
+        raw = handle.read(MAX_TEXT + 1)
+    if len(raw) > MAX_TEXT:
+        raise PreviewError("檔案太大，不能在這裡改；請下載後修改。")
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise PreviewError("這個檔案不是UTF-8編碼，在這裡存檔會弄壞裡面的字；請另存成UTF-8再改。") from None
+    if "\0" in text:
+        raise PreviewError("這種檔案不是純文字，不能直接改。")
+    return {"text": text.replace("\r\n", "\n"), "stamp": stamp}
+
+
+def save_text(path: str, text: str, stamp: str) -> dict[str, Any]:
+    """Save an edited file with the line endings and byte order mark it had, unless it changed meanwhile."""
+    if "\0" in text or len(text.encode("utf-8", "replace")) > MAX_TEXT:
+        raise PreviewError("內容太長，不能在這裡存檔。")
+    now = text_of(path)
+    if now["stamp"] != stamp:
+        raise Changed("這個檔案在你修改的時候被改過了。")
+    with open(path, "rb") as handle:
+        raw = handle.read()
+    text = text.replace("\r\n", "\n")
+    if raw.count(b"\r\n") * 2 > raw.count(b"\n"):
+        text = text.replace("\n", "\r\n")
+    replace_file(path, (b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b"") + text.encode("utf-8"))
+    return {"stamp": _stamp(path)}
+
+
+def replace_file(path: str, data: bytes) -> None:
+    """Put `data` in place of the file in one step: whoever reads it gets the old or the new one, never half."""
+    handle, temporary = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".xh-")
+    try:
+        with os.fdopen(handle, "wb") as target:
+            target.write(data)
+        if os.path.exists(path):
+            shutil.copymode(path, temporary)
+        else:
+            os.chmod(temporary, 0o666 & ~UMASK)
+        os.replace(temporary, path)
+    except BaseException:
+        os.unlink(temporary)
+        raise
 
 
 def grid(name: str, rows: list[list[str]], cut: bool = False, merges: list[list[int]] | None = None) -> dict[str, Any]:
@@ -358,6 +426,8 @@ class Workbook:
         self.shared = ["".join(t.text or "" for t in item.iter() if _local(t.tag) == "t")
                        for item in kids(package.part("xl/sharedStrings.xml"), "si")]
         self.formats = self._formats()
+        #: Formulas with no stored result.
+        self.pending = 0
 
     def read(self) -> list[dict[str, Any]]:
         links = self.package.links("xl/workbook.xml")
@@ -411,7 +481,8 @@ class Workbook:
             return "".join(t.text or "" for t in cell.iter() if _local(t.tag) == "t")
         value = getattr(first(cell, "v"), "text", "") or ""
         formula = getattr(first(cell, "f"), "text", "") or ""
-        if formula and not value:
+        if formula and not value and kind != "str":
+            self.pending += 1
             return "=" + formula      # written by a program: nothing has worked it out yet, and blank would read as missing
         if kind == "s":
             return self.shared[int(value)]

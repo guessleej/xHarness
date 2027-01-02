@@ -26,8 +26,10 @@ from .tools.patch import PatchError, parse_patch
 STORE_FILE = "folders.json"
 NAME = re.compile(r"^[\w-]{1,32}$")
 MAX_FOLDERS = 50
-PATH_TOOLS = ("read", "write", "edit", "glob", "grep", "chart")
+PATH_TOOLS = ("read", "write", "edit", "glob", "grep", "chart", "document_convert", "document_recalculate", "image_search")
 WRITE_TOOLS = ("write", "edit", "apply_patch", "chart")
+#: Tools that write to `output`, or next to (or into) `path` without one.
+OUTPUT_TOOLS = ("document_convert", "document_recalculate")
 _lock = threading.RLock()
 
 
@@ -198,6 +200,8 @@ class ConversationFolders(Added):
                 return ""
         elif tool in PATH_TOOLS:
             paths = [str(args.get("path") or ".")]
+            if tool in OUTPUT_TOOLS and args.get("output"):
+                paths.append(str(args["output"]))
         else:
             return ""
         here, added = os.path.realpath(cwd), set(self.roots())
@@ -211,7 +215,7 @@ class ConversationFolders(Added):
             folder = max(holding, key=lambda f: len(f.path))
             if folder.name not in added:
                 return f"the folder {folder.name} has not been added to this conversation; ask the person to add it under the message box"
-            if tool in WRITE_TOOLS and not folder.write:
+            if (tool in WRITE_TOOLS or tool in OUTPUT_TOOLS and path == paths[-1]) and not folder.write:
                 return f"the folder {folder.name} is read only"
         return ""
 

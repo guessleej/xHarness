@@ -373,7 +373,8 @@
   function findAnything(){
     const box=h('div','pal glass'),field=h('input'),list=h('ul');let hits=[],at=0;
     field.placeholder='搜尋頁面、交談或動作';field.setAttribute('aria-label',field.placeholder);list.setAttribute('role','listbox');
-    const all=[['note','開新交談','動作',()=>newConversation()],['users','開群組','動作',()=>openGroupForm()],['eye','切換深淺色','動作',switchTheme]];
+    const all=[['note','開新交談','動作',()=>newConversation()],['users','開群組','動作',()=>openGroupForm()],['eye','切換深淺色','動作',switchTheme],['tool','查詢與修改快捷鍵','動作',()=>showKeys()]];
+    if(convSession&&view==='chat')all.push(['share','分享這段交談','動作',()=>shareChat()]);
     Object.keys(AREAS).forEach(a=>{if($('#areas [data-area="'+a+'"]').hidden)return;
       AREAS[a].items.forEach(p=>{if(!p.cond||railFacts[p.cond])all.push([p.icon||'layers',p.title,AREAS[a].label,()=>go(p.id)]);});});
     chatData.items.forEach(it=>{if(it.session)all.push(['note',jobTitle(it),chatName(it),()=>openChat(it)]);});
@@ -388,7 +389,6 @@
     box.append(field,list);paint();layer(box,field);
   }
   $('#btn-palette').onclick=findAnything;
-  document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&!e.altKey&&e.key.toLowerCase()==='k'&&!gateOn){e.preventDefault();findAnything();}});
 
   // ---- notifications ----------------------------------------------------------------------------------
   function bellItems(){

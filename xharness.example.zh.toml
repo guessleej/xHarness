@@ -68,7 +68,7 @@ model = "your-model-id"
 # [tools]
 # webfetch = false       # true 啟用 webfetch 工具（對外連線，走審批）
 # run_code = false       # true讓模型寫一支程式一次呼叫多個工具；程式裡每個呼叫仍各自走審批
-# browser = "http://127.0.0.1:9377"   # 地端 camofox 位址；設了就多 web_search／browser_open 兩個工具
+# browser = "http://127.0.0.1:9377"   # 地端 camofox 位址；設了就能上網查資料、找圖片，網頁右側也能開網頁
 # browser_approval = true              # false 讓這兩個工具不走審批（瀏覽器已在節點自己的機器上）
 # desktop_control = false              # true 讓模型看這台電腦的畫面、操作滑鼠鍵盤（desktop_look／desktop_act，macOS 與 Windows）
 #                                      # macOS 要在「系統設定 > 隱私權與安全性」開「輔助使用」，截圖另需「螢幕錄製」；
@@ -289,4 +289,4 @@ model = "your-model-id"
 # join_minutes = 10            # 跨對話的組對組：等其他對話加入的時限
 # turn_minutes = 15            # 等別台代表發言的時限
 # [web]
-# public_url = "http://192.168.10.70:3080"   # 別台連得到的位址（討論廳邀請碼用）
+# public_url = "http://192.168.10.70:3080"   # 別台連得到的位址（討論廳邀請碼、分享連結、GitHub的Webhook用）
