@@ -126,6 +126,9 @@ def test_seen_is_kept_per_person_and_ignores_bad_ids():
     alice.mark("../../etc", 99.0)
     assert alice.load() == {"20261206-010203-abcdef": 50.0}
     assert bob.load() == {}
+    alice.mark("20261206-010203-abcdef", None)     # put back to not seen
+    alice.mark("20261206-010203-abcdef", None)
+    assert alice.load() == {}
 
 
 # --- the web app -----------------------------------------------------------------------------
@@ -344,12 +347,10 @@ class FailingLead(Fake):
         return AssistantTurn(content="整合好了：總額少算100元。" if self.healed else "", usage=Usage(5, 5))
 
 
-def test_members_results_survive_a_failed_integration_and_can_be_integrated_again(tmp_path):
-    from xharness.agent import EMPTY_REPLY_STOP
+def app_with_members(tmp_path, llm, user):
     from xharness.subagent import subagent_plugin
     from xharness.tools.fs import fs_tools_plugin
     app, _ = make_app(tmp_path)
-    llm = FailingLead()
     factory = app.harness_factory
 
     def with_subagents(resume, user=None):
@@ -360,8 +361,27 @@ def test_members_results_survive_a_failed_integration_and_can_be_integrated_agai
         return h
 
     app.harness_factory = with_subagents
-    app.save_colleague(ALICE, fields(name="a", prompt="你是甲。"))
-    app.save_colleague(ALICE, fields(name="b", prompt="你是乙。", section=""))
+    app.save_colleague(user, fields(name="a", prompt="你是甲。"))
+    app.save_colleague(user, fields(name="b", prompt="你是乙。", section=""))
+    return app
+
+
+def test_a_member_is_done_even_without_accounts_and_a_workspace_of_ones_own(tmp_path, monkeypatch):
+    from xharness.web import OPERATOR
+    monkeypatch.chdir(tmp_path)
+    app = app_with_members(tmp_path, FailingLead(), OPERATOR)
+    conv = app.open_chat(OPERATOR, {"kind": "group", "name": "核對組", "lead": "a", "members": ["b"]})
+    assert conv.agent.options.cwd is None
+    app.send(conv, "核對計畫書的金額")
+    wait_idle(conv)
+    item = conv.current_work()[0]
+    assert item["state"] == "done" and (tmp_path / item["file"]).is_file()
+
+
+def test_members_results_survive_a_failed_integration_and_can_be_integrated_again(tmp_path):
+    from xharness.agent import EMPTY_REPLY_STOP
+    llm = FailingLead()
+    app = app_with_members(tmp_path, llm, ALICE)
     conv = app.open_chat(ALICE, {"kind": "group", "name": "核對組", "lead": "a", "members": ["b"]})
     cwd = conv.agent.options.cwd
     with open(os.path.join(cwd, "plan.txt"), "w", encoding="utf-8") as handle:

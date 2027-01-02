@@ -11,7 +11,7 @@ body.area-work .rl-t{flex:1;flex-direction:row;align-items:center;justify-conten
 body.area-work .rl-t b{font-size:16px;font-weight:600}
 body.area-work .rl-s{font-size:14px;overflow:hidden;text-overflow:ellipsis}
 body.area-work .wchats{display:flex;flex-direction:column;flex:1;min-height:0;margin-top:10px}
-.whead{display:flex;align-items:center;justify-content:space-between;flex:none;min-height:34px;padding:0 4px 0 12px;margin-bottom:6px;border-radius:9px;background:var(--step);font-size:14px}
+.whead{display:flex;align-items:center;justify-content:space-between;flex:none;min-height:34px;padding:0 4px 0 12px;margin-bottom:6px;border-radius:14px;background:var(--surface-2);font-size:14px}
 .whead .iconbtn{width:30px;height:30px;border-radius:8px}
 .wchats .clist{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 @media (min-width:1024px){
@@ -40,7 +40,7 @@ body.area-work .wchats{display:flex;flex-direction:column;flex:1;min-height:0;ma
 @container (max-width:760px){.conv-head .use{display:none}.conv-head #btn-export,.conv-head #btn-del{font-size:0;gap:0;padding:8px 10px}}
 body.landing .conv-head{container-type:normal;display:flex;position:absolute;top:0;right:0;width:auto;max-width:none;margin:0}
 body.landing .conv-head>*:not(#btn-review){display:none}
-.pgrip{position:absolute;left:-5px;top:0;bottom:0;width:10px;z-index:3;cursor:col-resize;touch-action:none}
+.pgrip{position:absolute;left:0;top:0;bottom:0;width:10px;z-index:3;cursor:col-resize;touch-action:none}
 .pgrip:hover{background:var(--tint-2)}
 .ptop{display:flex;align-items:center;gap:2px;flex:none;min-height:50px;padding:0 8px;background:var(--surface-2)}
 .ptop .grow{flex:1}
@@ -171,7 +171,7 @@ body.panel-max .pgrip{display:none}
 /* ---- code review ------------------------------------------------------------------ */
 .fgrid{display:grid;grid-template-columns:340px minmax(0,1fr);gap:20px;height:calc(100vh - var(--top) - 150px);min-height:420px}
 .fgrid:has(>[hidden]){display:none}
-.fglist,.fgmain{min-height:0;border-radius:14px;background:var(--surface);box-shadow:var(--shadow-xs)}
+.fglist,.fgmain{min-height:0;border-radius:20px;background:var(--surface);box-shadow:inset 0 1px 1px var(--rim),var(--shadow-sm)}
 .fglist{display:flex;flex-direction:column;padding:12px}
 .fglist .seg{margin:0 0 8px}
 .fgitems{flex:1;min-height:0;overflow-y:auto}
@@ -221,7 +221,7 @@ body.panel-max .pgrip{display:none}
 html[lang=en]{--font:"Segoe UI",system-ui,"Microsoft JhengHei","PingFang TC","Noto Sans TC",sans-serif}
 #btn-lang span{color:inherit}
 .gate .linkbtn{display:block;margin:10px auto 0}
-.fmade{margin:12px 0;padding:12px 14px;border-radius:15px;background:var(--surface);box-shadow:var(--shadow-sm)}
+.fmade{margin:12px 0;padding:12px 14px;border-radius:18px;background:var(--surface);box-shadow:inset 0 1px 1px var(--rim),var(--shadow-sm)}
 .fmade-h{font-size:15px;font-weight:700;color:var(--ink-2);margin-bottom:6px}
 .fmade-r{display:flex;align-items:center;gap:8px}
 .fmade-o{flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:9px 10px;border:0;border-radius:11px;background:transparent;font:inherit;font-size:16px;color:var(--ink);text-align:left;cursor:pointer}

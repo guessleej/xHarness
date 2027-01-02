@@ -68,3 +68,21 @@ def test_history_report_and_formatting(tmp_path):
     assert report["series"][-2]["total_tokens"] == 500 or any(slot["total_tokens"] == 500 for slot in report["series"])
     day = history(str(tmp_path), since="30d", now=NOW)
     assert day["bucket"] == "day" and len(day["series"]) == 31
+
+
+def test_finished_counts_by_taipei_day_and_compares_with_the_week_before(tmp_path):
+    from xharness.usage import finished
+
+    now = datetime(2027, 1, 2, 3, 0, tzinfo=timezone.utc)                      # 11:00 in Taipei
+    late = datetime(2027, 1, 1, 17, 0, tzinfo=timezone.utc)                    # 01:00 on the 2nd in Taipei
+    write_session(tmp_path, "a", [telemetry(now - timedelta(days=8), 100, 1, 0), telemetry(late, 400, 2, 0),
+                                    telemetry(late + timedelta(hours=1), 500, 3, 0)])
+    write_session(tmp_path, "b", [telemetry(now - timedelta(days=1), 50, 1, 0)])
+    write_session(tmp_path, "old", [telemetry(now - timedelta(days=20), 999, 1, 0)])
+    report = finished(str(tmp_path), now=now)
+    assert [row["day"] for row in report["days"]][::6] == ["2026-12-27", "2027-01-02"]
+    assert [row["tasks"] for row in report["days"]] == [0, 0, 0, 0, 0, 1, 1]
+    assert report["days"][-1]["tokens"] == 400
+    assert len(report["before"]) == 7 and sum(row["tasks"] for row in report["before"]) == 1
+    assert report["done"] == {"a": (late + timedelta(hours=1)).timestamp(), "b": (now - timedelta(days=1)).timestamp()}
+    assert finished(str(tmp_path / "missing"), now=now)["done"] == {}

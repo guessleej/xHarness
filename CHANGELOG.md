@@ -2,6 +2,28 @@
 
 中文 | English below
 
+## 未發布
+
+- **調度台換新版面**：一頁看完今天做了多少、哪些事等你判斷、正在跑什麼、哪些做完等你驗收、最近7天、每組做到哪裡。等你判斷的事一次顯示一件，其他排在下面，切換時打到一半的字不會不見。
+- **新增工作看板**：每件工作排在「等你判斷、進行中、等你驗收、已完成」四欄，看過沒問題就拖到已完成，或直接勾起來；勾錯可以復原。
+- **上方狀態膠囊**：切到別頁也看得到正在跑的工作與時間，做完會提示，按一下就過去。
+- **⌘K搜尋與通知鈴**：找任何一頁、交談或動作；等你判斷與剛做完的事集中在通知裡。
+- **全站換成玻璃外觀**：設定頁的編號步驟不變。手機的大區分頁改放在畫面底部。
+- **說話與朗讀看得到波形**。
+- 修正：沒有開帳號的單機版，組員做完後一直停在「處理中」；組長先讀過檔案再派工時，派工會失敗。
+- 修正：交談開過一次後，人不在那一頁，做完的工作也會被當成看過。
+
+**English**
+
+- **A new desk**: one page shows what today got done, what waits for your decision, what is running, what is finished and waits for acceptance, the last 7 days, and how far each group is. Decisions show one at a time with the rest queued below; switching keeps what you had typed.
+- **A board**: every piece of work sits in one of four columns (waiting for you, in progress, to accept, done). Drag finished work to Done or tick it; a wrong tick can be undone.
+- **A status capsule** on top keeps the running work and its time in sight on every page, and says when it is finished.
+- **⌘K search and a notification bell**: find any page, conversation or action; decisions and freshly finished work gather under the bell.
+- **Glass look across the site**: numbered setup steps stay as they were. On phones the area tabs moved to the bottom.
+- **A voice you can see**: dictation and reading aloud show a waveform.
+- Fixed: without accounts, a member stayed "working" after finishing, and handing work out failed once the lead had read a file.
+- Fixed: once a conversation had been opened, work finishing while you were on another page counted as seen.
+
 ## 2.6.0 — 2027-01-02
 
 功能與操作介面對齊DeepSeek Harness，分四批做完：執行核心、對話操作、外掛與串接、介面。

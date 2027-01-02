@@ -9,6 +9,7 @@ from http.server import ThreadingHTTPServer
 import pytest
 from test_mcp_remote import Remote
 
+from xharness.chats import SeenStore
 from xharness.config import ResolvedConfig, _web
 from xharness.llm import AssistantTurn
 from xharness.presets import build_harness
@@ -227,3 +228,43 @@ def test_no_two_functions_of_the_page_share_a_name():
 
     names = collections.Counter(re.findall(r"^  (?:async )?function (\w+)", INDEX_HTML, re.M))
     assert [name for name, count in names.items() if count > 1] == []
+
+
+def test_what_got_finished_is_each_persons_own(server):
+    app, person = server
+    amy, bob = person("amy"), person("bob")
+    conv = amy.call("/api/conversations", {})[1]
+    amy.call(f"/api/conversations/{conv['id']}/messages", {"text": "hi"})
+    end = time.time() + 10
+    while time.time() < end and not amy.call("/api/desk/finished")[1]["done"]:
+        time.sleep(0.05)
+    mine, other = amy.call("/api/desk/finished")[1], bob.call("/api/desk/finished")[1]
+    assert mine["days"][-1]["tasks"] == 1 and list(mine["done"]) == [conv["session"]]
+    assert other["done"] == {} and sum(day["tasks"] for day in other["days"]) == 0
+    nobody = Browser(amy.port)
+    assert nobody.call("/api/desk/finished")[0] == 401
+    assert nobody.call("/api/chats/seen", {"session": conv["session"], "seen": False})[0] == 401
+
+
+def test_a_finished_chat_can_be_put_back_to_not_seen(server):
+    _app, person = server
+    amy, bob = person("amy"), person("bob")
+    conv = amy.call("/api/conversations", {})[1]
+
+    def store(user):
+        return SeenStore(user).load()
+
+    assert amy.call("/api/chats/seen", {"session": conv["session"]})[0] == 200
+    assert conv["session"] in store("amy") and store("bob") == {}
+    bob.call("/api/chats/seen", {"session": conv["session"], "seen": False})
+    assert conv["session"] in store("amy")
+    amy.call("/api/chats/seen", {"session": conv["session"], "seen": False})
+    assert store("amy") == {}
+
+
+def test_an_open_chat_counts_as_seen_only_while_the_person_looks_at_it():
+    from xharness.web import INDEX_HTML
+
+    poll = INDEX_HTML[INDEX_HTML.index("async function refreshTasks("):].split("function markSeen(", 1)[0]
+    told = next(line for line in poll.splitlines() if "markSeen(convSession)" in line)
+    assert "view==='chat'" in told and "!document.hidden" in told
