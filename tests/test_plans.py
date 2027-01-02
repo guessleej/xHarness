@@ -458,8 +458,11 @@ def test_dark_page_heads_cannot_be_scrolled_sideways():
 
 def test_a_long_request_cannot_push_the_desk_wider_than_the_page():
     from xharness.web import INDEX_HTML
-    # The work card's title does not wrap; without a shrinkable column it widens the whole grid.
-    assert ".wlist{display:grid;grid-template-columns:minmax(0,1fr)" in INDEX_HTML
+    # Titles do not wrap; without shrinkable columns one long request widens the whole grid.
+    for grid in (".dgrid{", ".board{"):
+        rule = INDEX_HTML[INDEX_HTML.index(grid):].split("}", 1)[0]
+        assert "minmax(0,1fr)" in rule
+    assert "min-width:0" in INDEX_HTML[INDEX_HTML.index(".gcard{"):].split("}", 1)[0]
 
 
 def test_two_people_reporting_at_once_both_land(desk):

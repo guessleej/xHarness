@@ -15,6 +15,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from .plans import TAIPEI
 from .session import sessions_dir
 
 RANGE = re.compile(r"^(\d+)([hd])$")
@@ -130,6 +131,29 @@ def history(directory: str | None = None, since: str = "7d", bucket: str | None 
     totals["tasks"] = len(records)
     totals["sessions"] = len({record["session"] for record in records})
     return {"since": since, "bucket": bucket, "from": start.isoformat(), "to": now.isoformat(), "series": series, "totals": totals}
+
+
+def finished(directory: str | None, days: int = 7, now: datetime | None = None) -> dict[str, Any]:
+    """What got finished, by Taipei day: `days` of them and the same number before, to compare with.
+
+    A conversation counts once a day however many times it was spoken to, the way the desk lists it.
+    `done` gives each session's last finish, which a file's own time does not: opening an old chat touches it."""
+    now = (now or datetime.now(timezone.utc)).astimezone(TAIPEI)
+    first = _bucket_start(now, "day") - timedelta(days=2 * days - 1)
+    rows = [{"day": (first + timedelta(days=n)).date().isoformat(), "tasks": 0, "tokens": 0} for n in range(2 * days)]
+    by_day = {row["day"]: row for row in rows}
+    done: dict[str, float] = {}
+    counted = set()
+    for record in task_records(directory, first):
+        stamp = datetime.fromisoformat(record["ts"]).astimezone(TAIPEI)
+        row = by_day.get(stamp.date().isoformat())
+        if row is None:
+            continue
+        row["tasks"] += (row["day"], record["session"]) not in counted
+        counted.add((row["day"], record["session"]))
+        row["tokens"] += record["total_tokens"]
+        done[record["session"]] = stamp.timestamp()
+    return {"days": rows[days:], "before": rows[:days], "done": done}
 
 
 def format_history(report: dict[str, Any], label: str = "local") -> str:

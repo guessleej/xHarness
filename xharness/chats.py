@@ -123,12 +123,16 @@ class SeenStore:
             return {}
         return {k: float(v) for k, v in data.items() if isinstance(v, (int, float))} if isinstance(data, dict) else {}
 
-    def mark(self, session_id: str, when: float) -> None:
+    def mark(self, session_id: str, when: float | None) -> None:
+        """Opened at `when`; None puts the chat back to not seen."""
         if not SESSION_ID_RE.match(session_id or ""):
             return
         with self._lock:
             seen = self.load()
-            seen[session_id] = max(when, seen.get(session_id, 0.0))
+            if when is None:
+                seen.pop(session_id, None)
+            else:
+                seen[session_id] = max(when, seen.get(session_id, 0.0))
             if len(seen) > MAX_SEEN:
                 seen = dict(sorted(seen.items(), key=lambda kv: kv[1])[-MAX_SEEN:])
             os.makedirs(os.path.dirname(self.path), exist_ok=True)

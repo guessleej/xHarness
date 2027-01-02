@@ -383,16 +383,32 @@
     wave.forEach((v,i)=>out.setInt16(44+i*2,Math.max(-1,Math.min(1,v))*32767,true));
     return new Blob([out.buffer],{type:'audio/wav'});
   }
+  // The bars are the sound itself, read straight off the stream; with motion turned off they are not drawn.
+  function drawWave(canvas,sound){
+    const look=sound.context.createAnalyser(),g=canvas.getContext('2d'),bars=canvas.classList.contains('small')?14:56;
+    look.fftSize=256;look.smoothingTimeConstant=.75;sound.connect(look);
+    const level=new Uint8Array(look.frequencyBinCount),color=getComputedStyle(canvas).color;let frame=0;
+    const draw=()=>{
+      frame=requestAnimationFrame(draw);look.getByteFrequencyData(level);
+      const w=canvas.width=canvas.clientWidth*devicePixelRatio,t=canvas.height=canvas.clientHeight*devicePixelRatio,step=w/bars,half=bars/2;
+      g.fillStyle=color;
+      for(let i=0;i<bars;i++){
+        const far=Math.abs(i+.5-half)/half,tall=Math.max(step*.5,level[2+Math.floor(far*46)]/255*(1-far*.45)*t);
+        g.beginPath();g.roundRect(i*step+step*.25,(t-tall)/2,step*.5,tall,step*.25);g.fill();}};
+    if(!calm.matches)draw();
+    return ()=>{cancelAnimationFrame(frame);look.disconnect();};
+  }
   function micLook(state){const b=$('#btn-mic');b.classList.toggle('rec',state==='rec');b.disabled=state==='busy';b.title=state==='rec'?'說完了':'用說的';b.setAttribute('aria-label',b.title);
     hint.textContent=state==='rec'?'正在聽，說完再按一次麥克風。':state==='busy'?'正在轉成文字…':'';}
   async function dictate(){
     if(rec){rec.stop();return;}
     if(!navigator.mediaDevices){toast('瀏覽器只在https網站開放麥克風。請改用https網址，或請管理者到「管理」換上憑證。',true);return;}
     let mic;try{mic=await navigator.mediaDevices.getUserMedia({audio:true});}catch(e){toast(e.name==='NotAllowedError'?'瀏覽器沒有允許使用麥克風，請在網址列左邊的設定打開。':'找不到可以用的麥克風。',true);return;}
-    const parts=[];rec=new MediaRecorder(mic);rec.ondataavailable=e=>parts.push(e.data);
+    const parts=[],ears=new AudioContext(),wave=h('canvas','wave');wave.setAttribute('aria-hidden','true');input.after(wave);
+    const stopWave=drawWave(wave,ears.createMediaStreamSource(mic));rec=new MediaRecorder(mic);rec.ondataavailable=e=>parts.push(e.data);
     const limit=setTimeout(()=>rec&&rec.stop(),120000);
     rec.onstop=async()=>{
-      clearTimeout(limit);mic.getTracks().forEach(t=>t.stop());const kind=rec.mimeType;rec=null;micLook('busy');
+      clearTimeout(limit);stopWave();wave.remove();ears.close();mic.getTracks().forEach(t=>t.stop());const kind=rec.mimeType;rec=null;micLook('busy');
       try{const wav=await toWav(new Blob(parts,{type:kind})),answer=await fetchBlob('/api/speech/listen',{method:'POST',body:wav,headers:{'Content-Type':'audio/wav'}});
         const text=JSON.parse(await answer.text()).text;if(text){input.setRangeText(text,input.selectionStart,input.selectionEnd,'end');autosize();}else toast('沒有聽到說話的聲音，請再說一次。');}
       catch(e){toast('聽不出來：'+e.message,true);}
@@ -403,12 +419,20 @@
   function spoken(el){const c=el.cloneNode(true);c.querySelectorAll('pre,table').forEach(x=>x.remove());c.querySelectorAll('p,li,h3,h4,h5,h6').forEach(x=>x.append('\n'));
     const out=[];(c.textContent.match(/[^。！？!?\n]+[。！？!?\n]*/g)||[]).forEach(s=>{for(s=s.trim();s;s=s.slice(300)){const t=s.slice(0,300),last=out.length-1;if(last>=0&&out[last].length+t.length<200)out[last]+=t;else out.push(t);}});return out;}
   const sayPart=text=>fetchBlob('/api/speech/speak',{method:'POST',body:JSON.stringify({text}),headers:{'Content-Type':'application/json'}});
-  function stopReading(){if(!reading)return;const r=reading;reading=null;r.sound.pause();r.look(false);if(r.end)r.end();}
+  function stopReading(){if(!reading)return;const r=reading;reading=null;r.sound.pause();r.look(false);if(r.hush)r.hush();if(r.end)r.end();}
+  // Routing the sound through a context that has not started would mute it, so the wave waits for that.
+  async function showVoice(r){
+    const ctx=new AudioContext();await Promise.race([ctx.resume(),new Promise(ok=>setTimeout(ok,300))]);
+    if(ctx.state!=='running'||reading!==r){ctx.close();return;}
+    const wave=h('canvas','wave small'),from=ctx.createMediaElementSource(r.sound);wave.setAttribute('aria-hidden','true');
+    from.connect(ctx.destination);r.button.after(wave);const stop=drawWave(wave,from);
+    r.hush=()=>{stop();wave.remove();ctx.close();};
+  }
   async function readAloud(el,button){
     const again=reading&&reading.button===button;stopReading();if(again)return;
     const parts=spoken(el);if(!parts.length){toast('這則回覆沒有可以唸的文字。');return;}
     const look=on=>{button.classList.toggle('on',on);button.title=on?'停止朗讀':'唸給我聽';button.setAttribute('aria-label',button.title);};
-    const mine=reading={button,look,sound:new Audio(),end:null};look(true);
+    const mine=reading={button,look,sound:new Audio(),end:null,hush:null};look(true);showVoice(mine);
     try{
       let next=sayPart(parts[0]);
       for(let i=0;i<parts.length&&reading===mine;i++){

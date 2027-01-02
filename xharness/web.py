@@ -43,7 +43,7 @@ from .config import APPROVAL_MODES, ResolvedConfig
 from .context import Harness
 from .fleet import forward, load_nodes, node_name, poll_all, poll_usage_all
 from .identity import User, UserStore
-from .usage import choose_bucket, history, parse_since
+from .usage import choose_bucket, finished, history, parse_since
 from .memory import MemoryStore, memory_dir
 from .presets import build_harness
 from .quota import QuotaGuard
@@ -864,6 +864,7 @@ class WebApp:
                 added.names = next((list(e.get("names") or []) for e in reversed(logged) if e.get("type") == kind), [])
         holder: dict[str, Conversation] = {}
         cwd = cwd or workspace.ensure(principal_name(user))
+        here = cwd or os.getcwd()
         role = None
         read_by_lead: list[str] = []     # files the lead read, handed to members so they do not start over
         if chat["kind"] in ("colleague", "group"):
@@ -871,14 +872,14 @@ class WebApp:
             # A group is its lead's conversation; resumed old groups without one are led by the first member.
             name = str(chat.get("colleague") or "") if chat["kind"] == "colleague" else \
                 str(chat.get("lead") or (chat.get("members") or [""])[0])
-            role = store.get(name, cwd or os.getcwd()) if store is not None else None
+            role = store.get(name, here) if store is not None else None
             if role is None:
                 raise ValueError(f"找不到同事「{name}」")
             parts = [extra_system, f"## 你是同事「{role.name}」\n\n在這段交談裡，你以「{role.name}」的身分回答，"
                                    f"照下面的說明做事。\n\n{role.prompt}"]
             if chat["kind"] == "group":
                 members = [m for m in chat.get("members") or [] if m != role.name]
-                found = {m: r.public() for m in members if (r := store.get(m, cwd or os.getcwd())) is not None}
+                found = {m: r.public() for m in members if (r := store.get(m, here)) is not None}
                 served = self.config.providers.get(provider or role.model or self.config.provider_name) or {}
                 parts.append(chats.lead_brief({**chat, "members": members}, found, served.get("parallel")))
                 group_rules = RuleStore()
@@ -887,7 +888,7 @@ class WebApp:
                 # Read when each member starts, so a rule made a minute ago reaches the next piece of work.
                 harness.ctx.provide("team_rules", lambda: rules_brief(group_rules.applicable(chat.get("name"))))
                 harness.ctx.provide("team_handoff", lambda: chats.handoff_brief(
-                    [known for path in read_by_lead if (known := fs.file_lines(path, cwd))]))
+                    [known for path in read_by_lead if (known := fs.file_lines(path, here))]))
             extra_system = "\n\n".join(part for part in parts if part)
             provider = provider or role.model
         hidden = exclusions(harness.ctx.get("tools"), role, set()) if role is not None else set()
@@ -917,7 +918,7 @@ class WebApp:
             try:
                 # Without accounts there is no per-user workspace and the agent
                 # works in the server's directory.
-                changes = preview_changes(name, args, cwd or os.getcwd())
+                changes = preview_changes(name, args, here)
             except Exception as error:  # noqa: BLE001 - a preview is cosmetic and must never stop the task
                 print(f"[xharness] change preview failed: {error}", file=sys.stderr)
                 changes = []
@@ -1033,7 +1034,7 @@ class WebApp:
             if chat["kind"] != "group":
                 return
             answer = str(payload.get("answer") or "")
-            saved = save_member_result(cwd, session_id, conv, name, answer) if answer else {}
+            saved = save_member_result(here, session_id, conv, name, answer) if answer else {}
             item = conv.set_work(name, state="done" if payload.get("ok") else "failed", end=time.time(), **saved)
             if item is not None and session:
                 session.append({"type": "work", **item})
@@ -2268,6 +2269,9 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
             if parts[1:] == ["desk"]:
                 self._json(200, app.desk(self.principal))
                 return
+            if parts[1:] == ["desk", "finished"]:
+                self._json(200, finished(sessions_dir(principal_name(self.principal))))
+                return
             if parts[1] == "plans":
                 self._plans("GET", parts[2:], {}, query)
                 return
@@ -2595,7 +2599,8 @@ def make_handler(app: WebApp, token: str | None) -> type[BaseHTTPRequestHandler]
                 return
             if parts[1:] == ["chats", "seen"]:
                 session_id = str(body.get("session") or "")
-                chats.SeenStore(principal_name(self.principal)).mark(session_id, time.time())
+                seen = body.get("seen") is not False
+                chats.SeenStore(principal_name(self.principal)).mark(session_id, time.time() if seen else None)
                 self._json(200, {"ok": True})
                 return
             if parts[1] == "plans":
@@ -3418,30 +3423,35 @@ document.documentElement.dataset.theme=t||'light';})();
 /* ---- tokens: every colour on the page comes from here -------------------- */
 :root{color-scheme:light;
   --brand:#bf181f;--brand-hi:#e0484f;--brand-dk:#9c1218;
-  --bg:#f3f5f8;--surface:#ffffff;--surface-2:#eef1f5;--surface-3:#e1e7ed;
-  --ink:#16202a;--ink-2:#3d4b56;--ink-3:#44525e;
+  --bg:#e6edf4;--surface:rgba(255,255,255,.62);--surface-2:rgba(22,32,42,.065);--surface-3:rgba(22,32,42,.12);--solid:#f9fbfd;
+  --ink:#16202a;--ink-2:#33404a;--ink-3:#3a4751;
   --tint:rgba(191,24,31,.08);--tint-2:rgba(191,24,31,.16);--brand-fill:#bf181f;--step:#e8f1fb;
   --ok:#2e7d32;--ok-tint:rgba(46,125,50,.12);--warn:#a85f05;--warn-tint:rgba(217,119,6,.13);
   --add-bg:rgba(46,125,50,.11);--add-ink:#1f6a24;--del-bg:rgba(191,24,31,.08);--del-ink:#9c1218;
   --sep:rgba(22,32,42,.09);
   --shadow:0 12px 32px rgba(22,32,42,.11);--shadow-sm:0 6px 20px rgba(22,32,42,.07);--shadow-xs:0 1px 3px rgba(22,32,42,.08);
-  --topbar:rgba(255,255,255,.82);--topbar-scrolled:rgba(255,255,255,.96);
+  --pane:rgba(255,255,255,.58);--lens:rgba(255,255,255,.88);--rim:rgba(255,255,255,.95);--glow:rgba(255,255,255,.75);
+  --sky-1:#cfe3f6;--sky-2:#f4e2e1;--sky-3:#e3def6;
+  --c-blue:#2563eb;--c-green:#047857;--c-violet:#7c3aed;--c-amber:#b45309;--c-cyan:#0e7490;--c-pink:#be185d;
   --hero:linear-gradient(158deg,#0d1922,#13242f 56%,#1a3040);
   --code-bg:#0d1922;--code-ink:#dbe4ea;
   --font:"Microsoft JhengHei","PingFang TC","Noto Sans TC",system-ui,sans-serif;
   --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
-  --top:64px;--col:920px;--gut:36px;--ease:cubic-bezier(.22,.8,.3,1);
+  --top:76px;--col:920px;--gut:22px;--ease:cubic-bezier(.22,.8,.3,1);
+  --spring:linear(0,.06 4%,.23 9%,.62 19%,.86 27%,1 36%,1.045 45%,1.04 55%,1.01 70%,1);
 }
 :root[data-theme="dark"]{color-scheme:dark;
   --brand:#e0484f;--brand-dk:#bf181f;
-  --bg:#0e1a22;--surface:#15242e;--surface-2:#1b2d38;--surface-3:#233844;
+  --bg:#0b1119;--surface:rgba(32,45,62,.58);--surface-2:rgba(255,255,255,.075);--surface-3:rgba(255,255,255,.14);--solid:#172230;
   --ink:#e8eef3;--ink-2:#b7c3cc;--ink-3:#b8c2ce;
   --tint:rgba(224,72,79,.14);--tint-2:rgba(224,72,79,.24);--brand-fill:#bf181f;--step:rgba(57,135,229,.18);
   --ok:#7bc47f;--ok-tint:rgba(46,125,50,.24);--warn:#e0a052;--warn-tint:rgba(217,119,6,.2);
   --add-bg:rgba(46,125,50,.22);--add-ink:#9ad99d;--del-bg:rgba(224,72,79,.17);--del-ink:#ffa2a5;
   --sep:rgba(255,255,255,.07);
   --shadow:0 12px 32px rgba(0,0,0,.4);--shadow-sm:0 4px 14px rgba(0,0,0,.3);--shadow-xs:0 1px 3px rgba(0,0,0,.35);
-  --topbar:rgba(21,36,46,.82);--topbar-scrolled:rgba(21,36,46,.96);
+  --pane:rgba(30,42,58,.52);--lens:rgba(255,255,255,.17);--rim:rgba(255,255,255,.18);--glow:rgba(150,190,255,.13);
+  --sky-1:#143252;--sky-2:#33203c;--sky-3:#232a5c;
+  --c-blue:#5b93fb;--c-green:#34d399;--c-violet:#a78bfa;--c-amber:#fbb040;--c-cyan:#38c5dd;--c-pink:#f472b6;
   --code-bg:#08121a;
 }
 *{box-sizing:border-box}
@@ -3458,11 +3468,9 @@ svg.i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stro
 @keyframes drift{0%,100%{transform:translate3d(-4%,0,0) scale(1)}50%{transform:translate3d(6%,4%,0) scale(1.14)}}
 @keyframes blink{50%{opacity:0}}
 
-/* ---- top bar: glass, sticky, one row that never wraps --------------------- */
-.top{position:fixed;inset:0 0 auto 0;height:var(--top);z-index:40;display:flex;align-items:center;gap:8px;padding:0 20px;border-bottom:1px solid var(--sep);
-  background:var(--topbar);backdrop-filter:saturate(1.4) blur(16px);-webkit-backdrop-filter:saturate(1.4) blur(16px);
-  transition:background .25s,box-shadow .25s}
-.top[data-scrolled]{background:var(--topbar-scrolled);box-shadow:var(--shadow-sm)}
+/* ---- top bar: nothing but capsules; pages scroll underneath ---------------- */
+.top{position:fixed;inset:0 0 auto 0;height:var(--top);z-index:40;display:flex;align-items:center;gap:10px;padding:0 16px;pointer-events:none}
+.top>*{pointer-events:auto}
 .iconbtn{position:relative;width:38px;height:38px;border-radius:11px;border:0;background:transparent;color:var(--ink-2);
   display:grid;place-items:center;cursor:pointer;flex:none;transition:background .2s,color .2s}
 .iconbtn:hover{background:var(--tint);color:var(--ink)}
@@ -3489,7 +3497,7 @@ svg.i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stro
 .whobtn{display:flex;align-items:center;gap:8px;font-size:15px;padding:4px 10px 4px 4px;border-radius:999px;border:0;cursor:pointer;background:transparent;white-space:nowrap}
 .whobtn:hover{background:var(--tint)}
 .avatar{width:34px;height:34px;border-radius:50%;background:var(--brand);color:#fff;display:grid;place-items:center;font-size:15px;font-weight:700;flex:none}
-.menu{position:absolute;right:0;top:calc(100% + 8px);min-width:264px;background:var(--surface);border-radius:16px;box-shadow:var(--shadow);padding:8px;display:none;z-index:50}
+.menu{position:absolute;right:0;top:calc(100% + 10px);min-width:264px;background:var(--surface);border-radius:16px;box-shadow:var(--shadow);padding:8px;display:none;z-index:50}
 .menu.open{display:block;animation:rise .2s var(--ease)}
 .menu .mhead{padding:10px 12px 8px}
 .menu .mname{font-weight:700}
@@ -3991,7 +3999,7 @@ body.landing .conv-head{display:none}
 .uform select.field{flex:0 0 140px}
 .err{font-size:15px;color:var(--brand);min-height:20px;margin:4px 0}
 .admseg{display:inline-flex;margin:0;max-width:100%;overflow-x:auto;scrollbar-width:none}
-.chgrid{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
+.chgrid{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr))}
 .chgrid .empty{grid-column:1/-1}
 .chcard{background:var(--surface);border-radius:16px;padding:16px 18px;box-shadow:var(--shadow-sm);display:flex;flex-direction:column;gap:7px}
 .chcard.off{background:var(--surface-2)}
@@ -4007,7 +4015,7 @@ body.landing .conv-head{display:none}
 .shelf{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
 .shelf .sv{display:flex;align-items:center;gap:12px;background:var(--surface);border-radius:14px;padding:12px 16px;box-shadow:var(--shadow-sm)}
 .shelf .sv>div{flex:1;min-width:0}.shelf .sv b{display:block;font-size:16px}.shelf .sv span{font-size:15px;color:var(--ink-2)}
-.plgrid{max-height:min(62vh,640px);overflow:auto;margin:0 -20px;padding:2px 20px 24px}
+.plgrid{max-height:min(62vh,640px);overflow:auto;margin:0 -14px;padding:2px 14px 24px}
 .chform+.chgrid,.chform+#plg-bar{margin-top:16px}
 .srcs{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;margin-bottom:12px;font-size:15px;color:var(--ink-2)}.srcs .field{max-width:260px}
 .keys{font:15px/1.6 var(--mono);word-break:break-all;background:var(--surface-2);border-radius:10px;padding:10px 12px;margin:10px 0}
@@ -4089,6 +4097,7 @@ textarea.field{min-height:64px;resize:vertical;font-family:var(--mono);font-size
 
 /* ---- dispatch desk, a group's work, rules ----------------------------------------- */
 body:not(.view-desk) #desk{display:none}
+body:not(.view-board) #board{display:none}
 body:not(.view-rules) #rules{display:none}
 body:not(.view-plans) #plans{display:none}
 body:not(.view-mcp) #mcp{display:none}
@@ -4177,10 +4186,8 @@ body:not(.view-mcp) #mcp{display:none}
   .proster .pr-row{grid-template-columns:auto minmax(0,1fr)}
   .proster .pr-row .field{grid-column:1/-1}
 }
-.deskgrid{display:grid;align-items:start}
-.deskside{position:sticky;top:0}
 .dq{background:var(--surface);border-radius:18px;box-shadow:var(--shadow);padding:16px 18px}
-.dq .sect,.wcard .sect{margin:0 0 8px}
+.dq .sect{margin:0 0 8px}
 .sect .m{font-size:15px;color:var(--ink-3)}
 .dq-empty{font-size:16px;color:var(--ink-2);padding:6px 0 2px}
 .dcard{padding:12px 0;font-size:16px}
@@ -4206,25 +4213,12 @@ body:not(.view-mcp) #mcp{display:none}
 .chipsel{display:inline-flex;gap:2px;background:var(--surface);border-radius:10px;padding:3px}
 .chipsel button{border:0;background:transparent;font:inherit;font-size:15px;font-weight:600;padding:4px 10px;border-radius:8px;cursor:pointer;color:var(--ink-2)}
 .chipsel button.on{background:var(--tint);color:var(--brand)}
-.wlist{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
-.wcard{background:var(--surface);border-radius:16px;box-shadow:var(--shadow-sm);padding:16px 18px;cursor:pointer;transition:transform .2s var(--ease),box-shadow .2s var(--ease)}
-.wcard:hover{transform:translateY(-2px);box-shadow:var(--shadow)}
-.wcard .wt{display:flex;align-items:center;gap:12px;min-width:0}
-.wcard .wtx{flex:1;min-width:0}
-.wcard .wt h3{margin:0;font-size:18px;line-height:1.35;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.wcard .wt .sub{font-size:15px;color:var(--ink-3)}
-.wnums{display:flex;gap:16px;flex-wrap:wrap;font-size:15px;color:var(--ink-2);margin-top:10px}
-.wnums b{font-size:18px;color:var(--ink);margin-right:3px}
-.wnums .you b{color:var(--brand)}
 .wbar{display:flex;height:8px;border-radius:99px;background:var(--surface-3);overflow:hidden;margin-top:10px}
 .wbar i{display:block;height:100%;transition:width .4s var(--ease)}
 .wbar .d,.wsq.done{background:var(--ok)}
 .wbar .r,.wsq.running{background:#2563eb}
 .wbar .w,.wsq.waiting{background:var(--brand)}
 .wbar .f,.wsq.failed{background:#d97706}
-.wnow{margin-top:10px;display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
-.wnow div{font-size:15px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.wnow b{color:var(--ink)}
 .sp{font-size:15px;font-weight:700;padding:1px 10px;border-radius:99px;white-space:nowrap;background:var(--surface-2);color:var(--ink-2)}
 .sp.running{background:rgba(37,99,235,.11);color:#1d4ed8}
 .sp.waiting{background:var(--tint-2);color:var(--brand-dk)}
@@ -4308,8 +4302,7 @@ body.work-on .conv-head,.conv-head:has(#conv-seg:not([hidden])){max-width:none}
 .rform .acts{display:flex;gap:8px;margin-top:12px;justify-content:flex-end}
 .rform .err{color:var(--brand);font-size:15px;margin-top:6px}
 @media (max-width:1100px){
-  .deskgrid,.wv-grid{grid-template-columns:minmax(0,1fr)}
-  .deskside{position:static;order:-1}
+  .wv-grid{grid-template-columns:minmax(0,1fr)}
   .rrow{grid-template-columns:56px minmax(0,1fr)}
   .rrow>:nth-child(n+3){grid-column:2}
   .rrow .acts{justify-content:flex-start}
@@ -4470,10 +4463,7 @@ button.htile:hover{background:rgba(255,255,255,.13);transform:translateY(-2px)}
 #adm-eb{display:none}
 .page-in.narrow>*:not(.page-head){width:min(820px,100%);margin-left:max(0px,calc((100% - 1440px)/2))}
 
-/* ---- desk: what waits for the person comes first ----------------------------------- */
-.deskgrid{grid-template-columns:minmax(340px,34%) minmax(0,1fr);gap:24px}
-.deskgrid .sect:first-child{margin-top:0}
-@media (max-width:1100px){.deskgrid{grid-template-columns:minmax(0,1fr)}}
+/* ---- the four steps a new desk starts with ------------------------------------------ */
 .dempty p{margin:0 0 14px}
 .dsteps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:18px}
 @media (min-width:1600px){.dsteps{grid-template-columns:repeat(4,minmax(0,1fr))}}
@@ -4498,6 +4488,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
 @media (max-width:640px){
   .chk{align-items:stretch}
 }
+/*glass.css*/
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation:none!important;transition:none!important}
 }
@@ -4524,20 +4515,30 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   </form>
 </div></div>
 
+<div class="sky" aria-hidden="true"><i></i><i></i><i></i></div>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs id="lq-defs"></defs></svg>
 <header class="top" id="top">
   <button class="iconbtn" id="btn-rail" title="選單" aria-label="選單" aria-controls="rail" aria-expanded="false">
     <svg class="i" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
     <span class="badge" id="rail-badge" hidden></span>
   </button>
   <a class="logo" href="#" id="logo"><span class="mark"><svg viewBox="0 0 16 16"><path d="M3 3 13 13M13 3 3 13"/></svg></span><span class="word">xHarness</span></a>
-  <nav class="tabs" id="areas" aria-label="主要">
+  <nav class="tabs glass" id="areas" data-lq aria-label="主要">
     <button class="tab on" id="nav-work" data-area="work">工作<span class="cnt" id="desk-cnt" hidden></span></button>
     <button class="tab" id="nav-team" data-area="team">團隊</button>
     <button class="tab" id="nav-fleet" data-area="fleet">機器<span class="cnt" id="fleet-cnt" hidden></span></button>
     <button class="tab" id="nav-admin" data-area="admin" hidden>管理</button>
   </nav>
   <span class="grow"></span>
+  <div class="isle off" id="isle" role="status"></div>
+  <div class="tools glass" data-lq>
   <span class="modelchip" id="modelchip" title="目前使用的模型"><span class="live"></span><span id="model-name">連線中…</span></span>
+  <button class="find" id="btn-palette" type="button" title="搜尋頁面、交談或動作" aria-label="搜尋頁面、交談或動作"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>搜尋</span><kbd>⌘K</kbd></button>
+  <button class="iconbtn" id="btn-theme" type="button"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M19 5l-1.5 1.5M6.5 17.5 5 19"/></svg></button>
+  <div class="who-wrap">
+    <button class="iconbtn" id="btn-bell" type="button" title="通知" aria-label="通知" aria-haspopup="true" aria-expanded="false"><svg class="i" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0"/></svg><i class="udot" id="bell-dot" hidden></i></button>
+    <div class="menu" id="bell-menu" role="menu"></div>
+  </div>
   <div class="who-wrap">
     <button class="whobtn" id="btn-who" aria-haspopup="true" aria-expanded="false">
       <span class="avatar" id="who-initial">X</span>
@@ -4562,15 +4563,15 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       <button class="mitem" id="btn-pair"><svg class="i" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18h2"/></svg>在手機上開啟</button>
       <button class="mitem" id="btn-devices" hidden><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>已登入的裝置</button>
       <button class="mitem" id="btn-lang"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18"/></svg><span data-other-lang></span></button>
-      <button class="mitem" id="btn-theme"><svg class="i" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg><span id="theme-label">關燈（切換成深色）</span></button>
       <button class="mitem" id="btn-logout" hidden><svg class="i" viewBox="0 0 24 24"><path d="M15 17l5-5-5-5M20 12H9M12 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7"/></svg>登出</button>
     </div>
+  </div>
   </div>
 </header>
 
 <div class="app">
   <div class="rail-back" id="rail-back"></div>
-  <aside class="rail" id="rail" aria-label="這一區的頁面">
+  <aside class="rail" id="rail" data-lq aria-label="這一區的頁面">
     <nav class="rail-areas" id="rail-areas" aria-label="主要"></nav>
     <button class="newtask" id="btn-newchat" type="button"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>新交談</span></button>
     <div class="rail-head"><b id="rail-title">工作</b><span id="rail-sum"></span></div>
@@ -4688,21 +4689,34 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
 
     <section class="page" id="desk">
       <div class="page-in">
-        <div class="page-head"><div><h1>調度台</h1><p>拿不定主意的事，都在這裡等你判斷。</p></div>
-          <span class="grow"></span>
+        <div class="page-head plain"><div><h1 id="desk-hi">調度台</h1><p id="desk-sub"></p></div>
           <button class="btn" id="desk-group">開群組</button>
           <button class="btn primary" id="desk-new">交代一件事</button>
           <div class="htiles" id="desk-tiles"></div></div>
-        <div class="deskgrid">
-          <aside class="deskside"><div class="dq">
-            <div class="sect"><h2>等你判斷</h2><span class="m">按下去，等著的組員就繼續做</span></div>
-            <div id="desk-wait"></div>
-          </div></aside>
-          <div>
-            <div class="sect"><h2>進行中的工作</h2><span class="m">點一件看組員各自在做什麼</span></div>
-            <div class="wlist" id="desk-work"></div>
-          </div>
+        <div id="desk-start"></div>
+        <div class="dgrid">
+          <section class="gcard s4" style="--n:3"><div class="ghead"><div><h2>今天</h2><p>把圈補滿，今天就告一段落</p></div></div>
+            <div class="rings"><svg viewBox="0 0 168 168" id="desk-rings" aria-hidden="true"></svg><ul id="desk-legend"></ul></div></section>
+          <section class="gcard s4 first" style="--n:4"><div class="ghead"><div><h2>等你判斷</h2><p>按下去，等著的組員就繼續做</p></div><span class="gcnt" id="desk-waitn">0</span></div>
+            <div id="desk-wait"></div><ul class="gqueue" id="desk-queue"></ul></section>
+          <section class="gcard s4" style="--n:5"><div class="ghead"><div><h2>正在執行</h2><p>上方膠囊會跟著計時</p></div><div class="gseg" id="run-mode" role="group" aria-label="這件工作不問你就能做到哪裡"></div></div>
+            <div id="desk-run"></div><ul class="glog" id="desk-log"></ul></section>
+          <section class="gcard s5" style="--n:6"><div class="ghead"><div><h2>等你驗收</h2><p>做完的工作，看過沒問題就勾起來</p></div><button class="linkbtn" data-goto="board">看全部</button></div>
+            <ul class="gtodo" id="desk-todo"></ul></section>
+          <section class="gcard s7" style="--n:7"><div class="ghead"><div><h2>最近7天</h2><p>每天做完的工作</p></div><div class="gseg" id="week-unit" role="group" aria-label="看件數或用量"></div></div>
+            <div class="gbig"><b id="week-sum">0</b><span id="week-note"></span></div><div class="gbars" id="week-bars"></div></section>
+          <section class="gcard s7" style="--n:8"><div class="ghead"><div><h2>每組做到哪裡</h2></div><button class="linkbtn" data-goto="board">看板</button></div>
+            <div class="gteam" id="desk-teams"></div></section>
+          <section class="gcard s5" style="--n:9"><div class="ghead"><div><h2>現在</h2></div><div class="gseg" id="now-seg" role="group" aria-label="看組員或動態"></div></div>
+            <ul class="gwho" id="desk-now"></ul></section>
         </div>
+      </div>
+    </section>
+    <section class="page" id="board">
+      <div class="page-in">
+        <div class="page-head plain"><div><h1>工作看板</h1><p>做完的工作拖到「已完成」就是驗收通過；點開看細節。</p></div>
+          <div class="gseg" id="board-scope" role="group" aria-label="看哪些工作"></div></div>
+        <div class="board" id="board-cols"></div>
       </div>
     </section>
     <section class="page" id="plans">
@@ -4943,6 +4957,8 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   const fill=(text,value)=>text.replace('%s',()=>value);   // a whole sentence per literal, so a translation can move the number
   function h(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;}
   const ICONS={
+    board:'<path d="M4 4h5v16H4zM15 4h5v10h-5z"/>',
+    play:'<path d="M8 5l11 7-11 7Z"/>',
     eye:'<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
     pen:'<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
     folder:'<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
@@ -5004,13 +5020,20 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     if(near)following=true;else if(top<lastTop-4)following=false;lastTop=top;},{passive:true});
   function toBottom(force){if(force)following=true;if(force||(following&&!document.body.classList.contains('work-on')))scroller.scrollTop=scroller.scrollHeight;}
 
-  // ---- theme and the glass top bar -------------------------------------------
+  const calm=matchMedia('(prefers-reduced-motion:reduce)');
+  // ---- theme -------------------------------------------
   const root=document.documentElement;
-  function themeLabel(){$('#theme-label').textContent=root.dataset.theme==='dark'?'開燈（切換成淺色）':'關燈（切換成深色）';}
+  function themeLabel(){const b=$('#btn-theme');b.title=root.dataset.theme==='dark'?'開燈（切換成淺色）':'關燈（切換成深色）';b.setAttribute('aria-label',b.title);}
   themeLabel();
-  $('#btn-theme').onclick=()=>{const next=root.dataset.theme==='dark'?'light':'dark';root.dataset.theme=next;try{localStorage.setItem('xh-theme',next)}catch(e){}themeLabel();};
-  // The scrolling happens inside the panes, not the window: listen in the capture phase.
-  document.addEventListener('scroll',e=>{const t=e.target;if(t&&t.scrollTop!=null)$('#top').toggleAttribute('data-scrolled',t.scrollTop>20);},true);
+  function switchTheme(){
+    const next=root.dataset.theme==='dark'?'light':'dark',flip=()=>{root.dataset.theme=next;themeLabel();};
+    try{localStorage.setItem('xh-theme',next)}catch(e){}
+    if(!document.startViewTransition||calm.matches){flip();return;}
+    const b=$('#btn-theme').getBoundingClientRect(),x=b.left+b.width/2,y=b.top+b.height/2,r=Math.hypot(Math.max(x,innerWidth-x),Math.max(y,innerHeight-y));
+    document.startViewTransition(flip).ready.then(()=>root.animate({clipPath:['circle(0 at '+x+'px '+y+'px)','circle('+r+'px at '+x+'px '+y+'px)']},
+      {duration:620,easing:'cubic-bezier(.4,0,.2,1)',pseudoElement:'::view-transition-new(root)'})).catch(()=>{});
+  }
+  $('#btn-theme').onclick=switchTheme;
 
   // ---- api --------------------------------------------------------------------
   async function api(path,opts){
@@ -5985,13 +6008,13 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     bar.append(all,del,quit);return bar;
   }
   async function refreshTasks(){
-    try{const [l,c]=await Promise.all([api('/api/conversations'),api('/api/chats')]);liveConvs=l;chatData=c;}catch(e){return;}
+    try{const [l,c]=await Promise.all([api('/api/conversations'),api('/api/chats')]);liveConvs=l;chatData=c;liveAt=Date.now();}catch(e){return;}
     planWaitN=chatData.plan_waiting||0;setDeskBadge(chatData.items.reduce((n,it)=>n+(it.pending||0),0)+planWaitN);
     setFacts({groups:chatData.items.filter(it=>it.section==='群組').length});
     const open=convSession&&chatData.items.find(it=>it.session===convSession);
     if(open)syncSides(open.sides);
-    if(open&&open.unread&&!document.body.classList.contains('landing')){open.unread=false;markSeen(convSession);}
-    renderChats();
+    if(open&&open.unread&&view==='chat'&&!document.hidden&&!document.body.classList.contains('landing')){open.unread=false;markSeen(convSession);}
+    renderChats();workMoved();
   }
   function markSeen(session){if(session)api('/api/chats/seen',{method:'POST',body:{session}}).catch(()=>{});}
   async function openChat(it){
@@ -6692,7 +6715,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   // ---- dispatch desk, a group's work, rules --------------------------------------------
   // The person directs: work goes to a group's members, and only what no rule settles comes
   // back as a decision. Polled parts are updated in place, keyed, so nothing typed is lost.
-  const DSTATE={running:'進行中',waiting:'等你判斷',done:'已完成'},MSTATE={running:'處理中',waiting:'等你判斷',idle:'空閒'};
+  const MSTATE={running:'處理中',waiting:'等你判斷',idle:'空閒'};
   let leadFailed=false,workItems=[],pendQ={},pendA={},rulesApplied={},ruleCache=null,lastAnswer='',lastRequest='',madeFiles=[],convView='log',selItem=null,deskTimer=null,workRaf=0;
   const HOME=()=>window.innerWidth>=900?'desk':'chat';
   async function loadRules(){try{ruleCache=await api('/api/rules');}catch(e){ruleCache=ruleCache||{items:[],groups:[],admin:false};}return ruleCache;}
@@ -6716,12 +6739,6 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     const bar=h('div','wbar');total=total||0;
     [['d','done'],['r','running'],['w','waiting'],['f','failed']].forEach(([cls,k])=>{const i=h('i',cls);i.style.width=(total?(c[k]||0)/total*100:0)+'%';bar.appendChild(i);});
     return bar;
-  }
-  function countsLine(c){
-    const n=h('div','wnums');
-    [['done','已完成'],['running','處理中'],['waiting','等你判斷'],['failed','沒做完']].forEach(([k,l])=>{
-      if(k==='failed'&&!c[k])return;const s=h('span',k==='waiting'&&c[k]?'you':null);s.append(h('b',null,String(c[k]||0)),document.createTextNode(l));n.appendChild(s);});
-    return n;
   }
   function mateOf(n){return mateData.items.find(m=>m.name===n)||{name:n};}
   function peopleOf(chat){return chat&&chat.kind==='group'?[chat.lead].concat(chat.members||[]).filter((n,i,a)=>n&&a.indexOf(n)===i):[];}
@@ -6781,44 +6798,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     card.append(keepL,opts,own,box,err);return card;
   }
 
-  // ---- the desk page
-  function deskState(w){return w.counts.waiting||w.state==='waiting'?'waiting':w.running?'running':'done';}
-  function workCard(w){
-    const c=h('div','wcard'),t=h('div','wt'),tx=h('div','wtx'),st=deskState(w);
-    const ppl=peopleOf(w.chat);
-    t.appendChild(ppl.length?groupAvatar(ppl.map(mateOf)):avatar(null,44));
-    tx.append(h('h3',null,w.request||w.title),h('div','sub',w.chat&&w.chat.kind==='group'?'「'+w.chat.name+'」・組長'+(w.chat.lead||''):w.title));
-    t.append(tx,h('span','sp '+st,DSTATE[st]));
-    c.append(t,countsLine(w.counts),countsBar(w.counts,w.total));
-    if(w.now.length){const n=h('div','wnow');
-      w.now.slice(0,4).forEach(x=>{const d=h('div');d.append(h('b',null,x.who+'：'),document.createTextNode((x.state==='waiting'?'等你判斷・':'')+x.task));n.appendChild(d);});
-      c.appendChild(n);}
-    c.tabIndex=0;c.setAttribute('role','button');
-    c.onclick=()=>openById(w.conv,w.session);c.onkeydown=e=>{if(e.key==='Enter')c.click();};
-    return c;
-  }
-  function deskEmpty(){
-    const d=h('div','dempty');d.append(h('h3',null,'還沒有進行中的工作'),h('p',null,'調度台是你指揮群組做事的地方，照這四步開始：'));
-    const ol=h('div','dsteps');[['準備同事','到「團隊」新增幾位同事，每位只負責一件事。'],['開群組','選一位組長，帶這幾位組員。'],
-      ['交代工作','在群組說要做什麼，組長拆開分給組員同時做。'],
-      ['判斷例外','規則沒寫到的狀況會來「等你判斷」；勾「記成規則」，下次就照辦。']].forEach(([t,x],i)=>{
-        const st=h('div','dstep');st.style.setProperty('--c','var(--sp-'+(i+1)+')');st.append(h('span','dn',String(i+1)),h('b',null,t),h('span',null,x));ol.appendChild(st);});
-    const a=h('div','acts'),g=h('button','btn primary','開群組'),m=h('button','btn','準備同事'),n=h('button','btn','交代一件事');
-    g.onclick=()=>openGroupForm();m.onclick=()=>{loadMates();showView('team');};n.onclick=()=>newConversation();
-    a.append(g,m,n);d.append(ol,a);return d;
-  }
-  async function renderDesk(){
-    let d;try{d=await api('/api/desk');}catch(e){return;}
-    if(view!=='desk')return;
-    setDeskBadge(d.waiting.length);
-    deskSeen=d;deskTiles();
-    syncKeyed($('#desk-wait'),d.waiting,x=>x.kind+':'+x.conv+':'+x.id,x=>PKIND[x.kind]?planTodo(x):decideCard(x,x.conv,()=>setTimeout(renderDesk,250)),
-      ()=>h('div','dq-empty','現在沒有要你判斷的事。組員遇到規則沒寫到的狀況，會在這裡等你。'));
-    const box=$('#desk-work');
-    if(!d.work.length){if(!box.querySelector('.dempty')){box.textContent='';box.appendChild(deskEmpty());}return;}
-    const empty=box.querySelector('.dempty');if(empty)empty.remove();
-    syncSig(box,d.work,w=>w.conv,w=>JSON.stringify(Object.assign({},w,{last_activity:0})),workCard);
-  }
+/*desk.js*/
   async function openById(convId,session){
     try{let c=liveConvs.find(x=>x.id===convId);
       if(!c){liveConvs=await api('/api/conversations');c=liveConvs.find(x=>x.id===convId);}
@@ -7405,6 +7385,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   const AREAS={
     work:{label:'工作',items:[
       {id:'desk',icon:'list',title:'調度台',why:'進行中的工作一次看完；組員拿不定主意、規則沒寫到的事在這裡等你判斷。'},
+      {id:'board',icon:'board',title:'工作看板',why:'每件工作現在在哪一步：等你判斷、進行中、等你驗收、已完成。'},
       {id:'plans',icon:'check',title:'行動計畫',why:'開會討論出的做法寫成步驟，誰做、先後、期限、做到什麼算完成都清楚，照順序做完。'},
       {id:'forge',icon:'branch',title:'程式審閱',why:'GitHub與GitLab上等你審的變更，在這裡看差異、留言、核准與合併。'}]},
     team:{label:'團隊',setup:true,items:[
@@ -7427,7 +7408,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       {id:'sec',title:'機密防護檢查',why:'確認金鑰與密碼放在對的地方，外人讀不到。'},
       {id:'rep',title:'服務使用報告',why:'多少人在用、花多少、系統健不健康，給主管看的月報。',extra:true}]}
   };
-  const VIEW_AREA={chat:'work',desk:'work',plans:'work',forge:'work',team:'team',group:'team',rules:'team',mcp:'team',fleet:'fleet',agent:'fleet',admin:'admin'};
+  const VIEW_AREA={chat:'work',desk:'work',board:'work',plans:'work',forge:'work',team:'team',group:'team',rules:'team',mcp:'team',fleet:'fleet',agent:'fleet',admin:'admin'};
   const ADM=['mdl','usr','dir','ssh','plg','spk','ch','tls','sec','rep'];
   const VERDICT={pass:'通過',warn:'有建議事項',fail:'有必須修正的項目'};
   const lastIn={};
@@ -7504,6 +7485,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       if(setup&&!r.it.extra&&!r.it.optional&&r.state!=='skip'){total++;if(r.state==='done')done++;else if(!next&&r.state==='now')next=r;}});
     const sum=setup&&total?done+'/'+total+'步完成':'';if($('#rail-sum').textContent!==sum)$('#rail-sum').textContent=sum;
     paintNext(rs,setup,done,total,next);
+    lens($('#rail-list'),$('#rail-list .ri.on'));
   }
   // One line in the page's dark band: how far this area is and the next step. Opening it shows
   // every step with why it matters; the choice is remembered per area.
@@ -7550,15 +7532,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
       ic.innerHTML='<svg class="i" viewBox="0 0 24 24">'+TILE_ICO[t.icon]+'</svg>';tx.append(h('b','hn'),h('span','hl'));el.append(ic,tx);box.appendChild(el);});}
     tiles.forEach((t,i)=>{const el=box.children[i],n=el.querySelector('.hn'),l=el.querySelector('.hl'),v=t.n==null?'0':String(t.n);
       el.style.setProperty('--c',HUE[t.hue]);el.classList.toggle('hot',!!t.hot);el.onclick=t.go||null;
-      if(n.textContent!==v)n.textContent=v;if(l.textContent!==t.label)l.textContent=t.label;});
-  }
-  // Plans and groups come from other polls; the desk tiles follow them as they arrive.
-  function deskTiles(){
-    if(!deskSeen)return;const d=deskSeen,f=railFacts;
-    heroTiles($('#desk-tiles'),[{icon:'bell',hue:'red',n:d.waiting.length,label:'件事等你判斷',hot:d.waiting.length>0},
-      {icon:'work',hue:'blue',n:d.work.length,label:'件工作進行中'},
-      {icon:'plan',hue:'green',n:f.plans==null?'—':f.plans,label:'份計畫進行中',go:()=>go('plans')},
-      {icon:'group',hue:'violet',n:f.groups==null?'—':f.groups,label:'個群組',go:()=>go('chat')}]);
+      roll(n,v);if(l.textContent!==t.label)l.textContent=t.label;});
   }
   function setFacts(part){let changed=false;for(const k in part){if(railFacts[k]!==part[k]){railFacts[k]=part[k];changed=true;}}if(changed){paintRail();deskTiles();}}
   async function loadAdminFacts(force){
@@ -7597,18 +7571,18 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
   let fleetTimer=null;
   function showView(name){
     const moved=view!==name;
-    view=name;['desk','chat','plans','forge','fleet','admin','agent','team','group','rules','mcp'].forEach(k=>document.body.classList.toggle('view-'+k,k===name));
+    view=name;['desk','board','chat','plans','forge','fleet','admin','agent','team','group','rules','mcp'].forEach(k=>document.body.classList.toggle('view-'+k,k===name));
     const a=VIEW_AREA[name];if(name!=='admin')lastIn[a]=name;
-    document.querySelectorAll('#areas .tab').forEach(t=>t.classList.toggle('on',t.dataset.area===a));
+    document.querySelectorAll('#areas .tab').forEach(t=>{const on=t.dataset.area===a;t.classList.toggle('on',on);if(on)lens($('#areas'),t);});
     if(a!==area){area=a;buildRail();}else paintRail();
     if(moved){const page=name==='chat'?null:document.getElementById(name==='group'?'groupnew':name);
-      if(page){page.scrollTop=0;page.classList.remove('enter');void page.offsetWidth;page.classList.add('enter');setTimeout(()=>page.classList.remove('enter'),900);}}
+      if(page){page.scrollTop=0;page.classList.remove('enter');void page.offsetWidth;page.classList.add('enter');setTimeout(()=>page.classList.remove('enter'),1300);}}
     if(a==='admin')loadAdminFacts(false);
     if(a==='team'){loadRules().then(r=>setFacts({rules:r.items.length}));if(name!=='mcp')api('/api/mcp').then(mcpFacts).catch(()=>{});}
     if(name==='team')renderMates();
     if(name==='group')renderGroupForm();
     if(deskTimer){clearInterval(deskTimer);deskTimer=null;}
-    if(name==='desk'){renderDesk();deskTimer=setInterval(()=>{if(!document.hidden&&!gateOn)renderDesk();},3000);}
+    if(name==='desk'||name==='board'){renderDesk();deskTimer=setInterval(()=>{if(!document.hidden&&!gateOn)renderDesk();},3000);}
     if(name==='mcp')loadMcp();
     if(name==='rules'){$('#rule-form').textContent='';renderRules();}
     if(planTimer){clearInterval(planTimer);planTimer=null;}
@@ -7849,7 +7823,7 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
     if(!me)return;
     try{
       const d=await api('/api/me');
-      const q=d.quota&&d.quota.day;
+      const q=d.quota&&d.quota.day;dayQuota=q&&q.limit?q:null;
       if(q&&q.limit){
         const pct=Math.min(100,Math.round(q.used/q.limit*100));
         $('#menu-quota-row').hidden=false;
@@ -8979,5 +8953,5 @@ body.view-chat:not(.landing) .conv{background:var(--surface)}
 </body>
 </html>
 """
-for _name in ("workbench.css", "workbench.js"):
+for _name in ("workbench.css", "glass.css", "workbench.js", "desk.js"):
     INDEX_HTML = INDEX_HTML.replace(f"/*{_name}*/\n", workroutes.asset(_name).decode("utf-8"))
